@@ -344,16 +344,36 @@ class PluginManager(
         pluginStore.setEnabled(packageName, true)
 
         // 10. 缓存 handle
+        // v2 可选扩展：旧插件不实现这些方法，调用会失败，必须回退。
+        val apiVersion = runCatching { iface.pluginApiVersion }.getOrDefault(1)
+        val runtimeInfo = runCatching {
+            iface.runtimeInfoBinder?.let {
+                com.aibox.plugin.IPluginRuntimeInfo.Stub.asInterface(it)
+            }
+        }.getOrNull()
+        val modelImporter = runCatching {
+            iface.modelImporterBinder?.let {
+                com.aibox.plugin.IModelImporter.Stub.asInterface(it)
+            }
+        }.getOrNull()
+
         val handle = PluginHandle(
             info = pluginInfo,
             connection = bind.connection,
             pluginInterface = iface,
-            descriptor = descriptor
+            descriptor = descriptor,
+            apiVersion = apiVersion,
+            runtimeInfo = runtimeInfo,
+            modelImporter = modelImporter
         )
         synchronized(plugins) {
             plugins[packageName] = handle
         }
-        LogSystem.info(logTag, "Plugin enabled: $packageName v${pluginInfo.version}")
+        LogSystem.info(
+            logTag,
+            "Plugin enabled: $packageName v${pluginInfo.version} api=$apiVersion " +
+                "runtime=${runtimeInfo != null} importer=${modelImporter != null}"
+        )
         return Outcome.Success(handle)
     }
 
@@ -833,7 +853,13 @@ data class PluginHandle(
     val connection: ServiceConnection,
     val pluginInterface: com.aibox.plugin.IPluginInterface,
     /** 描述符接口；文本描述符缺失的插件（Binder 只暴露运行时接口）为 null。 */
-    val descriptor: com.aibox.plugin.IPluginDescriptor?
+    val descriptor: com.aibox.plugin.IPluginDescriptor?,
+    /** 插件 API 版本；旧插件为 1。 */
+    val apiVersion: Int = 1,
+    /** 可选运行时信息接口。 */
+    val runtimeInfo: com.aibox.plugin.IPluginRuntimeInfo? = null,
+    /** 可选模型导入器接口。 */
+    val modelImporter: com.aibox.plugin.IModelImporter? = null
 )
 
 /**

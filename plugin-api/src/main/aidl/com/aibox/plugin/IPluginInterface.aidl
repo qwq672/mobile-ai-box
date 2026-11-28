@@ -88,4 +88,16 @@ interface IPluginInterface {
      * [com.aibox.util.log.LogSystem.log]。
      */
     void setLogCallback(in IPluginLogCallback callback);
+
+    // === 可选扩展（v2）===
+    // 旧插件不实现时，宿主调用会得到 unknown transaction，必须 try-catch 并回退。
+
+    /** 运行时信息（设备支持 / 后端版本 / 内存）。 */
+    IBinder getRuntimeInfoBinder();
+
+    /** 模型导入器；插件不支持时返回 null。 */
+    IBinder getModelImporterBinder();
+
+    /** 插件实现的 API 版本；旧插件未知时宿主按 1 处理。 */
+    int getPluginApiVersion();
 }

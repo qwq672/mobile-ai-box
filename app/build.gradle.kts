@@ -179,6 +179,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":plugin-api"))
     // Compose BOM
     val composeBom = platform("androidx.compose:compose-bom:2024.09.02")
     implementation(composeBom)

@@ -16,4 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "AIBox"
 include(":app")
+include(":plugin-api")
 
