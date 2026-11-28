@@ -49,6 +49,7 @@ android {
         // 本工程实现宿主的 IPluginInterface / IPluginDescriptor(双接口),
         // 通过 buildFeatures.aidl = true 让 AGP 自动为 src/main/aidl/**.aidl 生成 Stub 基类。
         aidl = true
+        buildConfig = true
     }
 
     // LiteRT-LM 自带 native .so,自动从 AAR 提取,不需要 externalNativeBuild

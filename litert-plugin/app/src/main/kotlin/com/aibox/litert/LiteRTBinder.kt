@@ -1,5 +1,7 @@
 package com.aibox.litert
 
+import com.aibox.litert.BuildConfig
+
 import com.aibox.plugin.IPluginInterface
 import com.aibox.plugin.IPluginLogCallback
 import com.aibox.plugin.IStreamCallback
@@ -31,11 +33,11 @@ class LiteRTBinder(private val service: LiteRTPluginService) : IPluginInterface.
         val info = PluginInfo()
         info.packageName = service.packageName ?: "com.aibox.litert.backend"
         info.descriptorClass = "com.aibox.litert.LiteRTDescriptor"
-        info.version = "1.0.0"
+        info.version = BuildConfig.VERSION_NAME
         info.displayName = "LiteRT-LM"
-        // sizeBytes 用 plugin.json 中的 sizeBytes(5MB);实际 APK 含 .so 后会更大,
-        // 但本字段是"插件声明的大小",宿主可后续 PackageManager.getPackageInfo 拿真实大小。
-        info.sizeBytes = 5L * 1024 * 1024
+        info.sizeBytes = runCatching {
+            java.io.File(service.applicationInfo.sourceDir).length()
+        }.getOrDefault(0L)
         return info
     }
 

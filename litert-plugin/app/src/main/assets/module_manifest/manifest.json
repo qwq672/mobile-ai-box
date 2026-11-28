@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0.0",
+  "module_id": "com.aibox.litert.backend",
+  "version": "1.0.0",
+  "module_type": "backend_provider",
+  "min_host_api": 2,
+  "abi_filters": ["arm64-v8a"],
+  "exports": ["aibox_litert_v1"],
+  "capabilities": ["backend.litert", "chat_completion", "multimodal"],
+  "native_libs_bundled": []
+}
