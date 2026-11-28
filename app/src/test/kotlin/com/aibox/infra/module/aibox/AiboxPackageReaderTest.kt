@@ -123,6 +123,69 @@ class AiboxPackageReaderTest {
     }
 
     @Test
+    fun `external assets and qnn runtime parse`() {
+        val tokenizer = "{}".toByteArray()
+        val manifest = """
+        {
+          "schema_version": 1,
+          "id": "com.example.qwen35vl.qnn",
+          "type": "model-bundle",
+          "version": "1.0.0",
+          "runtime": {
+            "backend": "qairt",
+            "qnn_version": "2.51",
+            "htp_arch": "v75",
+            "soc": "SM8650",
+            "graphs": {
+              "prefill": "payload/prefill.bin",
+              "decode": "payload/decode.bin"
+            }
+          },
+          "assets": [
+            {
+              "role": "qnn_context_prefill",
+              "kind": "external",
+              "asset_id": "qwen35vl-prefill-v75",
+              "sha256": "${"a".repeat(64)}"
+            },
+            {
+              "role": "tokenizer",
+              "kind": "embedded",
+              "path": "payload/tokenizer.json",
+              "sha256": "${sha256(tokenizer)}"
+            }
+          ]
+        }
+        """.trimIndent()
+        val pkg = makePackage(manifest, mapOf("payload/tokenizer.json" to tokenizer))
+        val result = reader.inspect(pkg)
+        assertTrue(result is AiboxResult.Ok)
+        val inspected = (result as AiboxResult.Ok).value
+        assertEquals("qairt", inspected.manifest.runtime?.backend)
+        assertEquals("v75", inspected.manifest.runtime?.htpArch)
+        assertEquals(2, inspected.manifest.assets.size)
+    }
+
+    @Test
+    fun `external asset without sha rejected`() {
+        val manifest = """
+        {
+          "schema_version": 1,
+          "id": "com.example.badasset",
+          "type": "model-bundle",
+          "version": "1.0.0",
+          "assets": [
+            {"role": "model", "kind": "external", "asset_id": "x"}
+          ]
+        }
+        """.trimIndent()
+        val pkg = makePackage(manifest)
+        val result = reader.inspect(pkg)
+        assertTrue(result is AiboxResult.Err)
+        assertEquals(AiboxErrorCode.MANIFEST_INVALID, (result as AiboxResult.Err).code)
+    }
+
+    @Test
     fun `missing payload file rejected`() {
         val manifest = """
         {

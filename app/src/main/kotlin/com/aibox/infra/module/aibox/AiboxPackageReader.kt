@@ -256,6 +256,9 @@ class AiboxPackageReader(
                         }
                     }
                     val expected = pkg.manifest.payload.firstOrNull { normalizePath(it.path) == path }?.sha256
+                        ?: pkg.manifest.assets.firstOrNull {
+                            it.kind == "embedded" && normalizePath(it.path.orEmpty()) == path
+                        }?.sha256
                     if (!expected.isNullOrBlank() && !expected.equals(digest.digest().toHex(), ignoreCase = true)) {
                         tmp.delete()
                         return AiboxResult.Err(
@@ -314,6 +317,52 @@ class AiboxPackageReader(
                 )
             }
         }
+        for (a in m.assets) {
+            if (a.kind != "embedded" && a.kind != "external") {
+                return AiboxResult.Err(
+                    AiboxErrorCode.MANIFEST_INVALID,
+                    "asset.kind 不合法",
+                    "${a.role}: ${a.kind}"
+                )
+            }
+            if (a.sha256.isNotBlank() && !sha256Regex.matches(a.sha256.lowercase())) {
+                return AiboxResult.Err(
+                    AiboxErrorCode.MANIFEST_INVALID,
+                    "asset.sha256 格式不合法",
+                    "${a.role}: ${a.sha256}"
+                )
+            }
+            if (a.kind == "embedded") {
+                val normalized = normalizePath(a.path.orEmpty())
+                    ?: return AiboxResult.Err(
+                        AiboxErrorCode.UNSAFE_PATH,
+                        "asset 路径不安全",
+                        "${a.role}: ${a.path}"
+                    )
+                if (!paths.add(normalized)) {
+                    return AiboxResult.Err(
+                        AiboxErrorCode.DUPLICATE_ENTRY,
+                        "asset 路径重复",
+                        normalized
+                    )
+                }
+            } else {
+                if (a.assetId.isNullOrBlank()) {
+                    return AiboxResult.Err(
+                        AiboxErrorCode.MANIFEST_INVALID,
+                        "external asset 缺少 asset_id",
+                        a.role
+                    )
+                }
+                if (a.sha256.isBlank()) {
+                    return AiboxResult.Err(
+                        AiboxErrorCode.MANIFEST_INVALID,
+                        "external asset 缺少 sha256",
+                        a.role
+                    )
+                }
+            }
+        }
         return null
     }
 
@@ -346,6 +395,35 @@ class AiboxPackageReader(
                 return AiboxResult.Err(
                     AiboxErrorCode.CHECKSUM_MISMATCH,
                     "payload 校验失败",
+                    path
+                )
+            }
+        }
+        // embedded assets 同样校验；external 由 ModelRegistry 负责。
+        for (a in manifest.assets.filter { it.kind == "embedded" }) {
+            val path = normalizePath(a.path.orEmpty()) ?: continue
+            val entry = zip.getEntry(path)
+                ?: return AiboxResult.Err(
+                    AiboxErrorCode.PAYLOAD_MISSING,
+                    "asset 文件缺失",
+                    path
+                )
+            val expected = a.sha256.ifBlank { checksums[path].orEmpty() }
+            if (expected.isBlank()) continue
+            val actual = zip.getInputStream(entry).use { input ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+                digest.digest().toHex()
+            }
+            if (!expected.equals(actual, ignoreCase = true)) {
+                return AiboxResult.Err(
+                    AiboxErrorCode.CHECKSUM_MISMATCH,
+                    "asset 校验失败",
                     path
                 )
             }

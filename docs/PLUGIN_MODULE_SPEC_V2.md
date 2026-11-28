@@ -753,6 +753,39 @@ apk-payload（交给系统安装）
 - 可选加密（AES-GCM / age）
 - 可选内容寻址与增量
 
+#### 4.8.3.1 大权重与运行时变体
+
+`.aibox` 不应成为“什么都塞”的模型垃圾桶：
+
+```
+.aibox = manifest + 小文件 + 大资产引用
+大权重 = 独立 model asset，内容寻址
+```
+
+manifest 支持：
+
+- `payload`：包内小文件
+- `assets`：
+  - `kind=embedded`：包内文件
+  - `kind=external`：引用 ModelRegistry 的 asset_id + sha256
+- `runtime`：QNN/QAIRT 等强版本约束
+
+QNN/QAIRT 的 context binary 与 `QNN 版本 + HTP arch + SoC` 强绑定，按变体拆：
+
+```
+qwen35vl-qnn251-v75-sm8650.aibox
+qwen35vl-qnn237-v75-sm8650.aibox
+```
+
+插件也按 QNN 版本拆 APK：
+
+```
+qairt-backend-qnn251-v75.apk
+qairt-backend-qnn237-v75.apk
+```
+
+宿主按 `runtime.qnn_version / htp_arch / soc` 精确匹配；不匹配直接拒绝，不做跨版本“也许能用”。
+
 #### 4.8.4 混合形态
 
 想让推理框架独立更新，又不想自建安装体系：

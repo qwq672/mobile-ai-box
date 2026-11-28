@@ -196,7 +196,83 @@ apk-payload
 }
 ```
 
-### 3.6 例子：WASM 工具
+### 3.6 大权重不要塞进 `.aibox`
+
+推荐把 `.aibox` 当“配方”，大权重独立：
+
+```json
+{
+  "schema_version": 1,
+  "id": "com.example.qwen35vl.qnn",
+  "type": "model-bundle",
+  "version": "1.0.0",
+  "runtime": {
+    "backend": "qairt",
+    "qnn_version": "2.51",
+    "htp_arch": "v75",
+    "soc": "SM8650",
+    "graphs": {
+      "prefill": "payload/prefill.bin",
+      "decode": "payload/decode.bin"
+    }
+  },
+  "assets": [
+    {
+      "role": "qnn_context_prefill",
+      "kind": "external",
+      "asset_id": "qwen35vl-prefill-qnn251-v75",
+      "sha256": "..."
+    },
+    {
+      "role": "tokenizer",
+      "kind": "embedded",
+      "path": "payload/tokenizer.json",
+      "sha256": "..."
+    }
+  ]
+}
+```
+
+规则：
+
+- 大权重默认 `external`，由 ModelRegistry 按 `asset_id + sha256` 解析
+- tokenizer / config / prompt 模板可以 `embedded`
+- 需要离线分发时，再打一个“嵌入资产”的发行包
+- 不要把所有模型、所有量化、所有设备版本塞进一个 `.aibox`
+
+### 3.7 QNN / QAIRT 多版本
+
+QNN 的 context binary 和以下三项强绑定：
+
+```
+QNN 版本
+HTP arch
+SoC
+```
+
+所以模型包按运行时变体拆：
+
+```
+qwen35vl-qnn251-v75-sm8650.aibox
+qwen35vl-qnn237-v75-sm8650.aibox
+```
+
+不要：
+
+```
+qwen35vl-all-versions.aibox   ← 巨大且容易装错
+```
+
+插件也按 QNN 版本拆 APK：
+
+```
+qairt-backend-qnn251-v75.apk
+qairt-backend-qnn237-v75.apk
+```
+
+宿主按模型元数据选匹配的插件；不匹配直接拒绝，不回退到“也许能用”。
+
+### 3.8 例子：WASM 工具
 
 ```json
 {

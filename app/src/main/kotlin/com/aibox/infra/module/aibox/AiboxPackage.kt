@@ -47,6 +47,42 @@ data class AiboxPayloadEntry(
     val abi: String? = null
 )
 
+/**
+ * 对外部模型资产的引用。
+ *
+ * 大权重默认 external：由 ModelRegistry 按 assetId + sha256 解析；
+ * 小文件（tokenizer/config）可以 embedded。
+ */
+@Serializable
+data class AiboxAssetRef(
+    val role: String,
+    /** embedded / external */
+    val kind: String = "embedded",
+    /** embedded 时使用。 */
+    val path: String? = null,
+    /** external 时使用，由 ModelRegistry 解析。 */
+    @SerialName("asset_id") val assetId: String? = null,
+    @SerialName("sha256") val sha256: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    val required: Boolean = true
+)
+
+/**
+ * 运行时元数据。用于 QNN/QAIRT 这类强版本绑定的后端。
+ */
+@Serializable
+data class AiboxRuntimeInfo(
+    val backend: String = "",
+    @SerialName("qnn_version") val qnnVersion: String? = null,
+    @SerialName("htp_arch") val htpArch: String? = null,
+    val soc: String? = null,
+    @SerialName("sdk_build") val sdkBuild: String? = null,
+    /** graph 名 -> payload 相对路径。 */
+    val graphs: Map<String, String> = emptyMap(),
+    @SerialName("max_context") val maxContext: Int? = null,
+    @SerialName("image_resolution") val imageResolution: Int? = null
+)
+
 @Serializable
 data class AiboxModuleDependency(
     val id: String,
@@ -78,6 +114,10 @@ data class AiboxManifest(
     val description: String = "",
     val capabilities: List<String> = emptyList(),
     val payload: List<AiboxPayloadEntry> = emptyList(),
+    /** 大权重/外部资产引用；与 payload 二选一或混用。 */
+    val assets: List<AiboxAssetRef> = emptyList(),
+    /** QNN/QAIRT 等运行时版本约束。 */
+    val runtime: AiboxRuntimeInfo? = null,
     val dependencies: AiboxDependencies = AiboxDependencies(),
     val signature: AiboxSignature? = null
 )
