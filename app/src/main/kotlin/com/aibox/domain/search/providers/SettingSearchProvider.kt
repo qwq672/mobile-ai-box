@@ -31,6 +31,8 @@ class SettingSearchProvider : SearchProvider {
                 val keywords = buildList {
                     add(entry.key)
                     addAll(entry.path)
+                    // P4-B：并入口语别名（温度/gguf/联网…），让用户用日常词也能搜到设置项
+                    addAll(entry.aliases)
                 }.map { it.lowercase() }
 
                 val match = scoreMatch(

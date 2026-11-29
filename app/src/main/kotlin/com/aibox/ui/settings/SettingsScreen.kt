@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.RocketLaunch
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Warning
@@ -109,7 +110,9 @@ fun SettingsScreen(
     // 重置设置（独立子页）
     onOpenReset: () -> Unit = {},
     // 数据导入与导出（独立子页）
-    onOpenDataManagement: () -> Unit = {}
+    onOpenDataManagement: () -> Unit = {},
+    // P4-B：全局搜索入口（复用 SearchScreen，含设置项别名命中）
+    onOpenSearch: () -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val cfg = ui.config
@@ -127,7 +130,12 @@ fun SettingsScreen(
                         Icon(Icons.Outlined.Menu, contentDescription = "菜单")
                     }
                 },
-                title = { Text("设置", style = MaterialTheme.typography.titleLarge) }
+                title = { Text("设置", style = MaterialTheme.typography.titleLarge) },
+                actions = {
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(Icons.Outlined.Search, contentDescription = "搜索设置")
+                    }
+                }
             )
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
@@ -174,7 +182,6 @@ fun SettingsScreen(
                             subtitle = "本地模型 / 云端模型 / 下载源与搜索下载",
                             onClick = onOpenModels
                         )
-                        HorizontalDivider()
                         HorizontalDivider()
                         QuickEntryRow(
                             title = "数据导入与导出",

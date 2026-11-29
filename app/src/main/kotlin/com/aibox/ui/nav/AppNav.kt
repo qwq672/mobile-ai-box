@@ -492,7 +492,8 @@ private fun MainNav() {
                         },
                         onOpenInferenceParams = { nav.navigate(Dest.InferenceParams.route) },
                         onOpenReset = { nav.navigate(Dest.ResetSettings.route) },
-                        onOpenDataManagement = { nav.navigate(Dest.DataManagement.route) }
+                        onOpenDataManagement = { nav.navigate(Dest.DataManagement.route) },
+                        onOpenSearch = { nav.navigate(Dest.Search.route) }
                     )
                 }
                 composable(Dest.DataManagement.route) {

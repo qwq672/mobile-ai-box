@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Close
@@ -44,6 +46,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -117,6 +120,11 @@ fun ModelsScreen(
 
     var deleteTarget by remember { mutableStateOf<ModelInfo?>(null) }
 
+    // P4-A：批量管理态。仅作用于已下载的本地模型（云端模型结构不同，保持单删）。
+    var manageMode by remember { mutableStateOf(false) }
+    var selectedLocalIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var batchDeleteConfirm by remember { mutableStateOf(false) }
+
     // 模型侧错误用 snackbar
     LaunchedEffect(ui.error) {
         ui.error?.let { msg ->
@@ -144,6 +152,16 @@ fun ModelsScreen(
                 },
                 title = { Text("模型", style = MaterialTheme.typography.titleLarge) },
                 actions = {
+                    // P4-A：管理态切换。退出管理时清空选中集。
+                    IconButton(onClick = {
+                        manageMode = !manageMode
+                        if (!manageMode) selectedLocalIds = emptySet()
+                    }) {
+                        Icon(
+                            if (manageMode) Icons.Outlined.Check else Icons.Outlined.Edit,
+                            contentDescription = if (manageMode) "退出管理" else "管理模型"
+                        )
+                    }
                     IconButton(onClick = onOpenLogs) {
                         Icon(Icons.Outlined.ReceiptLong, contentDescription = "运行日志")
                     }
@@ -151,11 +169,52 @@ fun ModelsScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                text = { Text("添加模型") },
-                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                onClick = { addSheetOpen = true }
-            )
+            if (!manageMode) {
+                ExtendedFloatingActionButton(
+                    text = { Text("添加模型") },
+                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                    onClick = { addSheetOpen = true }
+                )
+            }
+        },
+        bottomBar = {
+            // P4-A：管理态底部批量操作栏
+            if (manageMode) {
+                Surface(
+                    tonalElevation = 3.dp,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "已选 ${selectedLocalIds.size} 项",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            selectedLocalIds = if (selectedLocalIds.size == ui.models.size) {
+                                emptySet()
+                            } else {
+                                ui.models.map { it.id }.toSet()
+                            }
+                        }) {
+                            Text(if (selectedLocalIds.size == ui.models.size && ui.models.isNotEmpty()) "取消全选" else "全选")
+                        }
+                        FilledTonalButton(
+                            onClick = { if (selectedLocalIds.isNotEmpty()) batchDeleteConfirm = true },
+                            enabled = selectedLocalIds.isNotEmpty()
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("删除")
+                        }
+                    }
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
@@ -245,37 +304,87 @@ fun ModelsScreen(
                 }
             } else {
                 items(items = ui.models, key = { it.id }) { m ->
-                    // 删除按钮与卡片共用一层容器，避免“卡片被挤窄、按钮悬空”
                     val active = ui.activeId == m.id
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (active) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ModelCard(
-                                modifier = Modifier.weight(1f),
-                                model = m,
-                                isActive = active,
-                                loading = ui.loading && ui.activeId == m.id,
-                                onClick = { vm.activate(m.id) }
-                            )
-                            IconButton(
-                                onClick = { deleteTarget = m },
-                                modifier = Modifier.size(40.dp)
+                    if (manageMode) {
+                        // P4-A：管理态——独立行 + 长按/点击切换选中，不触发激活
+                        val selected = m.id in selectedLocalIds
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = {
+                                        selectedLocalIds = if (selected) selectedLocalIds - m.id
+                                        else selectedLocalIds + m.id
+                                    },
+                                    onLongClick = {
+                                        selectedLocalIds = if (selected) selectedLocalIds - m.id
+                                        else selectedLocalIds + m.id
+                                    }
+                                ),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Outlined.Delete,
-                                    contentDescription = "删除",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                // 点击/长按统一由外层 combinedClickable 处理；Checkbox 只做状态显示，
+                                // 避免内外两层都 toggle 导致点勾选框等于没点。
+                                Checkbox(checked = selected, onCheckedChange = {})
+                                Spacer(Modifier.size(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        m.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        listOfNotNull(m.params, m.quant, formatSize(m.sizeMb)).joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            Spacer(Modifier.size(4.dp))
+                        }
+                    } else {
+                        // 普通态——保持原样：删除按钮与卡片共用一层容器
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ModelCard(
+                                    modifier = Modifier.weight(1f),
+                                    model = m,
+                                    isActive = active,
+                                    loading = ui.loading && ui.activeId == m.id,
+                                    onClick = { vm.activate(m.id) }
+                                )
+                                IconButton(
+                                    onClick = { deleteTarget = m },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Delete,
+                                        contentDescription = "删除",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(Modifier.size(4.dp))
+                            }
                         }
                     }
                 }
@@ -423,6 +532,27 @@ fun ModelsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // P4-A：批量删除确认对话框
+    if (batchDeleteConfirm) {
+        val count = selectedLocalIds.size
+        AlertDialog(
+            onDismissRequest = { batchDeleteConfirm = false },
+            title = { Text("批量删除模型？") },
+            text = { Text("将永久删除已选的 $count 个模型。此操作不可撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ui.models.filter { it.id in selectedLocalIds }.forEach { vm.delete(it) }
+                    selectedLocalIds = emptySet()
+                    manageMode = false
+                    batchDeleteConfirm = false
+                }) { Text("删除 $count 项", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { batchDeleteConfirm = false }) { Text("取消") }
             }
         )
     }

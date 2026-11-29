@@ -26,6 +26,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "backend",
             title = "推理后端",
+            aliases = listOf("gpu", "npu", "vulkan", "cpu", "加速"),
             description = "选择 CPU / Vulkan / NPU / OpenCL 后端",
             path = listOf("推理框架", "后端"),
             screen = "settings",
@@ -66,6 +67,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "kv_quant",
             title = "KV Cache 量化",
+            aliases = listOf("gguf", "量化", "kv"),
             description = "F16 / Q8_0 / Q4_0；越低越省内存带宽，质量略降",
             path = listOf("推理框架", "性能"),
             screen = "settings",
@@ -74,6 +76,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "context_len",
             title = "上下文长度",
+            aliases = listOf("ctx", "记忆", "窗口"),
             description = "模型可保留的对话历史长度",
             path = listOf("推理框架", "性能"),
             screen = "settings",
@@ -92,6 +95,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "temperature",
             title = "Temperature",
+            aliases = listOf("温度", "随机性", "创造性"),
             description = "采样温度；越高越发散，越低越保守",
             path = listOf("推理框架", "采样"),
             screen = "settings",
@@ -116,6 +120,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "repeat_penalty",
             title = "Repeat Penalty",
+            aliases = listOf("重复", "复读", "车轱辘"),
             description = "重复惩罚；抑制模型复读",
             path = listOf("推理框架", "采样"),
             screen = "settings",
@@ -136,6 +141,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "thinking_mode",
             title = "思考模式",
+            aliases = listOf("推理", "思考强度", "深度思考"),
             description = "Qwen3 /think 标志；让模型先思考再回答",
             path = listOf("对话", "通用"),
             screen = "settings",
@@ -178,6 +184,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "dl_source",
             title = "下载源",
+            aliases = listOf("联网", "网络", "下载", "huggingface"),
             description = "HfMirror / HuggingFace / ModelScope",
             path = listOf("下载", "通用"),
             screen = "settings",
@@ -212,6 +219,7 @@ object SettingRegistry {
         register(SettingEntry(
             key = "opt.preloadModel",
             title = "模型预加载",
+            aliases = listOf("预热", "加载", "秒开"),
             description = "App 启动时异步加载常用模型，避开冷启动延迟",
             path = listOf("推理框架", "优化", "TTFT"),
             screen = "optimization",
@@ -357,7 +365,9 @@ data class SettingEntry(
     val description: String,
     val path: List<String>,
     val screen: String,
-    val sectionAnchor: String
+    val sectionAnchor: String,
+    /** P4-B：口语/别名关键词，如"温度/gguf/联网"，并入搜索 keywords。 */
+    val aliases: List<String> = emptyList()
 ) {
     /** 把 path 列表拼接成 UI 显示字符串。 */
     fun pathDisplay(): String = path.joinToString(" > ")
