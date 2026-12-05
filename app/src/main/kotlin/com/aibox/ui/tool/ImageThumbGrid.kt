@@ -1,0 +1,116 @@
+package com.aibox.ui.tool
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.aibox.ui.theme.Colors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * 工具结果里的图片缩略图网格（v261206-2）。
+ *
+ * 图片是工具执行时已落盘的本地路径（filesDir/images/），这里直接 BitmapFactory 解码，
+ * 不依赖网络。点缩略图弹全屏大图。
+ */
+@Composable
+fun ImageThumbGrid(paths: List<String>, modifier: Modifier = Modifier) {
+    if (paths.isEmpty()) return
+    var previewPath by remember { mutableStateOf<String?>(null) }
+
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(paths) { path ->
+            val bitmap by produceState<Bitmap?>(initialValue = null, path) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                }
+            }
+            Box(
+                Modifier
+                    .size(88.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { previewPath = path },
+                contentAlignment = Alignment.Center
+            ) {
+                if (bitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = "图片缩略图",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        Icons.Outlined.Image,
+                        contentDescription = "图片加载失败",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    )
+                }
+            }
+        }
+    }
+
+    previewPath?.let { path ->
+        Dialog(
+            onDismissRequest = { previewPath = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable { previewPath = null },
+                contentAlignment = Alignment.Center
+            ) {
+                val full by produceState<Bitmap?>(initialValue = null, path) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                    }
+                }
+                if (full != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = full!!.asImageBitmap(),
+                        contentDescription = "图片大图",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    )
+                } else {
+                    Text("图片无法加载", color = Colors.error, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}

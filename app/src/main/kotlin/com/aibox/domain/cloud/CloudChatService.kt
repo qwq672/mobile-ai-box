@@ -214,6 +214,7 @@ class CloudChatService(
                 val output: String
                 var success: Boolean
                 var hits: List<ToolHit> = emptyList()
+                var toolImages: List<String> = emptyList()
                 when (outcome) {
                     is Outcome.Success -> {
                         success = outcome.value.success
@@ -222,6 +223,7 @@ class CloudChatService(
                             ?.filterIsInstance<SearchResultItem>()
                             ?.map { ToolHit(it.title, it.url, it.snippet) }
                             ?: emptyList()
+                        toolImages = outcome.value.images
                     }
                     is Outcome.Failure -> {
                         success = false
@@ -233,9 +235,22 @@ class CloudChatService(
                     success = success,
                     // UI 只展示摘要；完整输出仍通过 history 回给模型
                     output = output.take(4000),
-                    hits = hits
+                    hits = hits,
+                    images = toolImages
                 )) + "\n\n")
                 history.add(CloudMsg("tool", output, toolCallId = call.id))
+                // 中途看图：工具抓的图转 data URL 注入，供多模态模型下一轮参考。
+                // 单轮最多 MAX_TOOL_IMAGES 张，控制 token；本地/纯文本模型会忽略图片字段。
+                if (toolImages.isNotEmpty()) {
+                    val dataUrls = toolImages.take(MAX_TOOL_IMAGES).mapNotNull(::toDataUrl)
+                    if (dataUrls.isNotEmpty()) {
+                        history.add(CloudMsg(
+                            "user",
+                            "上面工具结果里附带的图片（请结合图片内容回答；若你不支持看图请忽略）。",
+                            images = dataUrls
+                        ))
+                    }
+                }
             }
             rounds++
 
@@ -408,6 +423,8 @@ class CloudChatService(
         /** 累计轮次硬上限，防止用户一直点继续导致无限循环。 */
         const val MAX_ROUNDS_HARD = 12
         const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
+        /** 中途看图：单轮工具结果最多注入几张图，控制 token 成本。 */
+        const val MAX_TOOL_IMAGES = 3
 
         /**
          * 会话标题生成专用 system prompt。

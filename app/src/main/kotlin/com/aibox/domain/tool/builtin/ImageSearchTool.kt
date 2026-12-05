@@ -24,10 +24,13 @@ import java.util.concurrent.TimeUnit
 /**
  * ImageSearchTool（免 API 图源）。
  *
- * 按关键词检索公开/免版权图片，**无需用户填任何 key**，开箱即用：
+ * 按关键词检索图片，**无需用户填任何 key**，开箱即用。源顺序（首个拿到结果的即用）：
+ * - Bing 图片（国内可达，首位）
  * - Wikimedia Commons（科普实体图，多为 CC，带署名）
  * - Openverse（CC 聚合搜索）
  * - LoremFlickr（关键词随机图，最终兜底）
+ *
+ * 搜到的图片经 [ImageStore] 落盘，返回本地路径供 UI 缩略图与 vision 注入。
  *
  * 多源**顺序降级**（不是并发竞速，避免浪费请求）：首个拿到结果的源即用，
  * 全失败返回带提示的空结果，不抛异常、不裂图。国内可达性不确定 → 不绑定单一源。
@@ -41,7 +44,8 @@ import java.util.concurrent.TimeUnit
  *   （url=图片直链，title=标题，snippet=来源/许可）
  */
 class ImageSearchTool(
-    private val toolSettingsRepository: ToolSettingsRepository? = null
+    private val toolSettingsRepository: ToolSettingsRepository? = null,
+    private val imageStore: ImageStore? = null
 ) : Tool {
     override val id: String = "image_search"
     override val displayName: String = "图片搜索"
@@ -115,24 +119,28 @@ class ImageSearchTool(
             )
         }
 
+        // 落盘：把搜到的图片 URL 下载到本地，UI 与 vision 用本地路径，绕开二次网络加载失败
+        val localPaths = imageStore?.saveAll(results.map { it.url }, maxResults).orEmpty()
+
         val output = buildString {
             appendLine("图片搜索「$query」（来源: $usedSource，共 ${results.size} 张）：")
             results.forEachIndexed { i, img ->
                 appendLine("${i + 1}. ${img.title}")
-                appendLine("   图片: ${img.url}")
+                appendLine("   图片URL: ${img.url}")
                 if (img.snippet.isNotBlank()) appendLine("   来源: ${img.snippet}")
                 appendLine("   Markdown: ![${img.title}](${img.url})")
             }
-            appendLine("提示：如适合，可在回答中用上面的 Markdown 图片链接把图片放进正文。")
+            appendLine("提示：如适合，可在回答中用上面的 Markdown 图片链接把图片放进正文；图片也可在结果卡片里直接查看。")
         }
 
-        LogSystem.info(TAG, "ImageSearch done: source=$usedSource, count=${results.size}")
+        LogSystem.info(TAG, "ImageSearch done: source=$usedSource, count=${results.size}, saved=${localPaths.size}")
 
         Outcome.Success(
             ToolResult(
                 success = true,
                 output = output,
-                structuredData = results
+                structuredData = results,
+                images = localPaths
             )
         )
     }
@@ -141,6 +149,34 @@ class ImageSearchTool(
     private interface ImageSource {
         val name: String
         fun fetch(query: String, max: Int): List<SearchResultItem>
+    }
+
+    /**
+     * Bing 图片（国内可达、免 key，首位源）。
+     *
+     * 图片搜索页 HTML 里每张图以 JSON 片段出现，`"murl":"原始图直链"` 即原图地址。
+     * 用正则提取并去重；解析失败返回空让下一源接手。
+     */
+    private object BingImageSource : ImageSource {
+        override val name = "Bing 图片"
+        override fun fetch(query: String, max: Int): List<SearchResultItem> {
+            val url = "https://www.bing.com/images/search?q=${URLEncoder.encode(query, "UTF-8")}" +
+                "&form=HDRSC2&first=1"
+            val doc = org.jsoup.Jsoup.parse(fetchText(url))
+            // Bing 每张图是一个 <a class="iusc" m="{...json...}">；jsoup 会把 &quot; 解码成引号
+            val out = mutableListOf<SearchResultItem>()
+            val seen = HashSet<String>()
+            doc.select("a.iusc[m]").forEach { a ->
+                if (out.size >= max) return@forEach
+                val meta = runCatching { JSONObject(a.attr("m")) }.getOrNull() ?: return@forEach
+                val imageUrl = meta.optString("murl").ifBlank { meta.optString("turl") }
+                if (!imageUrl.startsWith("http")) return@forEach
+                if (!seen.add(imageUrl)) return@forEach
+                val title = meta.optString("t").ifBlank { query }
+                out += SearchResultItem(title = title, url = imageUrl, snippet = "Bing 图片 · $query")
+            }
+            return out
+        }
     }
 
     private object WikimediaSource : ImageSource {
@@ -212,7 +248,9 @@ class ImageSearchTool(
 
     companion object {
         private const val TAG = "aibox.tool.image_search"
-        private val SOURCES: List<ImageSource> = listOf(WikimediaSource, OpenverseSource, LoremFlickrSource)
+        private val SOURCES: List<ImageSource> = listOf(
+            BingImageSource, WikimediaSource, OpenverseSource, LoremFlickrSource
+        )
         private const val TIMEOUT_MS = 10_000
         private const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) " +

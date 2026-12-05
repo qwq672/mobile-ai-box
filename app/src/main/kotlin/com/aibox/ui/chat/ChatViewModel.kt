@@ -754,6 +754,7 @@ class ChatViewModel : ViewModel() {
                 var success = false
                 var output = ""
                 var hits: List<ToolHit> = emptyList()
+                var images: List<String> = emptyList()
                 when (outcome) {
                     is Outcome.Success -> {
                         success = outcome.value.success
@@ -762,6 +763,7 @@ class ChatViewModel : ViewModel() {
                             ?.filterIsInstance<SearchResultItem>()
                             ?.map { ToolHit(it.title, it.url, it.snippet) }
                             ?: emptyList()
+                        images = outcome.value.images
                     }
                     is Outcome.Failure -> {
                         success = false
@@ -772,15 +774,20 @@ class ChatViewModel : ViewModel() {
                     running = false,
                     success = success,
                     output = output.take(4000),
-                    hits = hits
+                    hits = hits,
+                    images = images
                 )
                 _ui.value = _ui.value.copy(streamParts = parts.toList())
 
-                // 回填本轮输出与工具结果，让模型继续基于真实结果作答
+                // 回填本轮输出与工具结果，让模型继续基于真实结果作答。
+                // 图片以元数据形式告知（本地模型无 vision 也能"知道有图"）；云端链路另走 data URL 注入。
+                val imageNote = if (images.isNotEmpty()) {
+                    "\n[本轮工具已获取 ${images.size} 张图片，已在聊天里显示为图片卡片；如需引用请描述其内容或让用户查看。]"
+                } else ""
                 conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
                 conv += ChatMessage(
                     role = "user",
-                    content = "[工具 ${call.name} 执行结果]\n$output",
+                    content = "[工具 ${call.name} 执行结果]\n$output$imageNote",
                     sessionId = sid
                 )
                 rounds++

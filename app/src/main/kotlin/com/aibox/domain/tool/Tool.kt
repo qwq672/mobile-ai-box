@@ -185,7 +185,9 @@ data class ToolResult(
     val output: String,
     val structuredData: Any? = null,
     val error: String? = null,
-    val executionTimeMs: Long = 0
+    val executionTimeMs: Long = 0,
+    /** 工具抓到并已落盘的图片本地路径（filesDir/images/），供 UI 缩略图与 vision 注入。默认空，不影响现有工具。 */
+    val images: List<String> = emptyList()
 )
 
 /**

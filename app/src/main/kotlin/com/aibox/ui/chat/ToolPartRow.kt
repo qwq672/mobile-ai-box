@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.aibox.data.model.MsgPart
 import com.aibox.domain.tool.builtin.SearchResultItem
 import com.aibox.ui.theme.Colors
+import com.aibox.ui.tool.ImageThumbGrid
 import com.aibox.ui.tool.SearchHits
 import com.aibox.ui.tool.toolIcon
 
@@ -108,6 +109,9 @@ fun ToolPartRow(part: MsgPart) {
                         style = MaterialTheme.typography.bodySmall,
                         color = dim.copy(alpha = 0.8f)
                     )
+                }
+                if (part.images.isNotEmpty()) {
+                    ImageThumbGrid(part.images)
                 }
                 if (hits.isNotEmpty()) {
                     SearchHits(hits)

@@ -51,7 +51,8 @@ import org.jsoup.nodes.Document
  * - 链接文本可能为空（如 `<a href="..."><img></a>`），保留但不输出空 text
  */
 class UrlReaderTool(
-    private val toolSettingsRepository: ToolSettingsRepository? = null
+    private val toolSettingsRepository: ToolSettingsRepository? = null,
+    private val imageStore: ImageStore? = null
 ) : Tool {
     override val id: String = "url_reader"
     override val displayName: String = "URL 阅读器"
@@ -158,6 +159,8 @@ class UrlReaderTool(
             } else {
                 emptyList()
             }
+            // 落盘：抓到的页面图下载到本地，供 UI 缩略图与 vision 注入
+            val localImages = imageStore?.saveAll(images.map { it.url }, MAX_IMAGES).orEmpty()
 
             val output = buildString {
                 appendLine("标题: $title")
@@ -189,7 +192,7 @@ class UrlReaderTool(
                 }
             }
 
-            LogSystem.info(TAG, "UrlReader done: title='$title', textLen=${text.length}, links=${links.size}, images=${images.size}")
+            LogSystem.info(TAG, "UrlReader done: title='$title', textLen=${text.length}, links=${links.size}, images=${images.size}, saved=${localImages.size}")
 
             Outcome.Success(
                 ToolResult(
@@ -202,7 +205,8 @@ class UrlReaderTool(
                         "links" to links,
                         "images" to images
                     ),
-                    executionTimeMs = 0
+                    executionTimeMs = 0,
+                    images = localImages
                 )
             )
         } catch (e: Throwable) {

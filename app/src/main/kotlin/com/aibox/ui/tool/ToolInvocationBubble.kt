@@ -128,6 +128,10 @@ fun ToolInvocationBubble(
                     color = dim.copy(alpha = 0.8f)
                 )
 
+                val images = invocation.result?.images.orEmpty()
+                if (images.isNotEmpty()) {
+                    ImageThumbGrid(images)
+                }
                 if (hits.isNotEmpty()) {
                     SearchHits(hits)
                 } else if (invocation.state == ToolState.SUCCESS) {
