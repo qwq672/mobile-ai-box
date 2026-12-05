@@ -34,11 +34,12 @@ import org.jsoup.nodes.Document
  * - 零异常约定：网络 / 解析失败转 [Outcome.Failure]，含原因
  * - IO 走 [Dispatchers.IO]（Jsoup 同步 connect 不阻塞主线程）
  * - 不抓取需要 JS 渲染的 SPA 站点（Jsoup 只解析静态 HTML；若 LLM 想要 SPA 内容应换 WebSearchTool）
- * - 不下载图片 / 视频 / 二进制（仅 text/html + application/xhtml+xml）
+ * - 不下载图片 / 视频 / 二进制本体（仅 text/html + application/xhtml+xml）；但可抓页面图片 **URL**（见下）
  *
  * 输出：
- * - [ToolResult.output]：多行文本，含 标题 + URL + 正文（按 max_length 截断）+ 相关链接（可选）
- * - [ToolResult.structuredData]：Map<String, Any>，含 `title` / `url` / `text` / `links`
+ * - [ToolResult.output]：多行文本，含 标题 + URL + 正文（按 max_length 截断）+ 相关链接 + 页面图片 URL（可选）
+ * - [ToolResult.structuredData]：Map<String, Any>，含 `title` / `url` / `text` / `links` / `images`
+ *   （`images` 为 [List]<[SearchResultItem]>，url=图片直链，供配图引用）
  *
  * 失败场景：
  * - url 为空 → [Outcome.Failure] ("Missing url")
@@ -75,6 +76,13 @@ class UrlReaderTool(
             description = "是否把页面前 10 个链接附在结果里，便于模型继续探索",
             type = ToolOptionType.BOOLEAN,
             defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "include_images",
+            title = "附带页面图片",
+            description = "是否抓取页面 og:image / 正文图片 URL（3-5 张），供配图引用。不下载图片本体",
+            type = ToolOptionType.BOOLEAN,
+            defaultValue = "true"
         )
     )
 
@@ -98,6 +106,12 @@ class UrlReaderTool(
                 type = ParamType.BOOLEAN,
                 description = "是否包含链接列表,默认 true",
                 default = true
+            ),
+            ParamSpec(
+                name = "include_images",
+                type = ParamType.BOOLEAN,
+                description = "是否附带页面图片 URL（3-5 张）,默认 true",
+                default = true
             )
         )
     )
@@ -113,12 +127,14 @@ class UrlReaderTool(
         val opts = runCatching { toolSettingsRepository?.getOptions(id) }.getOrNull().orEmpty()
         val optionMax = opts["max_length"]?.toIntOrNull()?.coerceIn(1000, 10000) ?: 5000
         val optionLinks = opts["include_links"]?.toBooleanStrictOrNull() ?: true
+        val optionImages = opts["include_images"]?.toBooleanStrictOrNull() ?: true
 
         val maxLength = (params["max_length"] as? Number)?.toInt()?.coerceAtLeast(1) ?: optionMax
         val includeLinks = (params["include_links"] as? Boolean) ?: optionLinks
+        val includeImages = (params["include_images"] as? Boolean) ?: optionImages
 
         return try {
-            LogSystem.info(TAG, "UrlReader: url=$url, max=$maxLength, includeLinks=$includeLinks")
+            LogSystem.info(TAG, "UrlReader: url=$url, max=$maxLength, includeLinks=$includeLinks, includeImages=$includeImages")
 
             val doc = withContext(Dispatchers.IO) {
                 Jsoup.connect(url)
@@ -134,6 +150,11 @@ class UrlReaderTool(
             val text = doc.body()?.text()?.take(maxLength) ?: ""
             val links = if (includeLinks) {
                 extractLinks(doc, MAX_LINKS)
+            } else {
+                emptyList()
+            }
+            val images = if (includeImages) {
+                extractImages(doc, MAX_IMAGES)
             } else {
                 emptyList()
             }
@@ -158,9 +179,17 @@ class UrlReaderTool(
                         }
                     }
                 }
+                if (includeImages && images.isNotEmpty()) {
+                    appendLine()
+                    appendLine("页面图片（${images.size} 张，供配图引用）:")
+                    images.forEach { img ->
+                        appendLine("- ${img.title}: ${img.url}")
+                        appendLine("  Markdown: ![](${img.url})")
+                    }
+                }
             }
 
-            LogSystem.info(TAG, "UrlReader done: title='$title', textLen=${text.length}, links=${links.size}")
+            LogSystem.info(TAG, "UrlReader done: title='$title', textLen=${text.length}, links=${links.size}, images=${images.size}")
 
             Outcome.Success(
                 ToolResult(
@@ -170,7 +199,8 @@ class UrlReaderTool(
                         "title" to title,
                         "url" to url,
                         "text" to text,
-                        "links" to links
+                        "links" to links,
+                        "images" to images
                     ),
                     executionTimeMs = 0
                 )
@@ -179,6 +209,44 @@ class UrlReaderTool(
             LogSystem.error(TAG, "UrlReader error: ${e.message}", e)
             Outcome.Failure("UrlReaderTool error: ${e.message}", e)
         }
+    }
+
+    /**
+     * 抓取页面图片 URL（og:image / twitter:image / 正文 <img>），最多 [max] 张。
+     *
+     * - 用 jsoup 的 `abs:src` / `abs:content` 把相对路径绝对化
+     * - 过滤 data:/blob:/javascript: 等非 http URL（不下载本体，只取链接）
+     * - 按 URL 去重；alt / og:title 作为展示标题
+     * - 返回 [SearchResultItem]，url=图片直链、snippet=来源页，便于 UI 与模型引用
+     */
+    private fun extractImages(doc: Document, max: Int): List<SearchResultItem> {
+        val result = mutableListOf<SearchResultItem>()
+        val seen = HashSet<String>()
+
+        fun add(url: String, title: String) {
+            if (result.size >= max) return
+            val u = url.trim()
+            if (u.isBlank() || !(u.startsWith("http://") || u.startsWith("https://"))) return
+            if (!seen.add(u)) return
+            result += SearchResultItem(
+                title = title.trim().ifBlank { "图片 ${result.size + 1}" },
+                url = u,
+                snippet = doc.title().trim().ifBlank { "页面图片" }
+            )
+        }
+
+        // 社交分享图优先（通常是页面主图）
+        doc.select("meta[property=og:image], meta[name=twitter:image]").forEach { meta ->
+            add(meta.attr("abs:content"), meta.attr("content").ifBlank { doc.title() })
+        }
+        // 正文图片：过滤明显的追踪像素 / 图标（宽或高 ≤ 2 的跳过）
+        doc.select("img[src]").forEach { img ->
+            val w = img.attr("width").toIntOrNull()
+            val h = img.attr("height").toIntOrNull()
+            if ((w != null && w <= 2) || (h != null && h <= 2)) return@forEach
+            add(img.attr("abs:src"), img.attr("alt"))
+        }
+        return result
     }
 
     /** 提取前 [max] 个绝对路径链接（过滤页内锚 # 和 javascript:）。 */
@@ -202,6 +270,7 @@ class UrlReaderTool(
         private const val TIMEOUT_MS = 10_000
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024   // 5MB HTTP body 上限，避免抓大文件
         private const val MAX_LINKS = 10
+        private const val MAX_IMAGES = 5   // 抓图 3~5 张，用户拍板不限制来源
         private const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/126.0.0.0 Mobile Safari/537.36"

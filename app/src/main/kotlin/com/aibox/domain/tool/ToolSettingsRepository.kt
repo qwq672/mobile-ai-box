@@ -163,6 +163,7 @@ class ToolSettingsRepository(private val context: Context) {
         "calculator",
         "web_search",
         "url_reader",
+        "image_search",
         "device_info_basic"
     )
 

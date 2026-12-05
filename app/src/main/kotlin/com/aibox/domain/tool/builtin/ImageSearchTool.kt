@@ -1,0 +1,235 @@
+package com.aibox.domain.tool.builtin
+
+import com.aibox.domain.tool.ParamSpec
+import com.aibox.domain.tool.ParamType
+import com.aibox.domain.tool.Tool
+import com.aibox.domain.tool.ToolCategory
+import com.aibox.domain.tool.ToolContext
+import com.aibox.domain.tool.ToolOptionSpec
+import com.aibox.domain.tool.ToolOptionType
+import com.aibox.domain.tool.ToolParameterSchema
+import com.aibox.domain.tool.ToolResult
+import com.aibox.domain.tool.ToolSettingsRepository
+import com.aibox.util.log.LogSystem
+import com.aibox.util.outcome.Outcome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * ImageSearchTool（免 API 图源）。
+ *
+ * 按关键词检索公开/免版权图片，**无需用户填任何 key**，开箱即用：
+ * - Wikimedia Commons（科普实体图，多为 CC，带署名）
+ * - Openverse（CC 聚合搜索）
+ * - LoremFlickr（关键词随机图，最终兜底）
+ *
+ * 多源**顺序降级**（不是并发竞速，避免浪费请求）：首个拿到结果的源即用，
+ * 全失败返回带提示的空结果，不抛异常、不裂图。国内可达性不确定 → 不绑定单一源。
+ *
+ * - 工具 ID：`image_search`（默认启用）
+ * - 分类：[ToolCategory.BASIC]，自动执行（只读检索，无副作用）
+ *
+ * 输出：
+ * - [ToolResult.output]：图片 markdown（`![](url)`）+ 标题 + 来源，供 LLM 引用写进正文
+ * - [ToolResult.structuredData]：[List]<[SearchResultItem]>，UI 直接渲染可点卡片
+ *   （url=图片直链，title=标题，snippet=来源/许可）
+ */
+class ImageSearchTool(
+    private val toolSettingsRepository: ToolSettingsRepository? = null
+) : Tool {
+    override val id: String = "image_search"
+    override val displayName: String = "图片搜索"
+    override val description: String =
+        "搜索公开/免版权图片，返回图片直链和来源，无需 API key。当回答需要配图、示意图或实体照片时调用。"
+    override val category: ToolCategory = ToolCategory.BASIC
+    override val icon: String = "🖼"
+
+    override val options: List<ToolOptionSpec> = listOf(
+        ToolOptionSpec(
+            key = "max_results",
+            title = "默认图片数",
+            description = "每次搜索返回的图片数量（3-5）",
+            type = ToolOptionType.INTEGER,
+            defaultValue = "4",
+            min = 3,
+            max = 5
+        )
+    )
+
+    override fun getParameterSchema(): ToolParameterSchema = ToolParameterSchema(
+        required = listOf(
+            ParamSpec(
+                name = "query",
+                type = ParamType.STRING,
+                description = "图片搜索关键词"
+            )
+        ),
+        optional = listOf(
+            ParamSpec(
+                name = "max_results",
+                type = ParamType.INTEGER,
+                description = "返回图片数量，3-5，默认 4",
+                default = 4
+            )
+        )
+    )
+
+    override suspend fun execute(
+        params: Map<String, Any>,
+        context: ToolContext
+    ): Outcome<ToolResult> = withContext(Dispatchers.IO) {
+        val query = (params["query"] as? String)?.takeIf { it.isNotBlank() }
+            ?: return@withContext Outcome.Failure("Missing query")
+
+        val opts = runCatching { toolSettingsRepository?.getOptions(id) }.getOrNull().orEmpty()
+        val optionMax = opts["max_results"]?.toIntOrNull()?.coerceIn(3, 5) ?: 4
+        val maxResults = (params["max_results"] as? Number)?.toInt()?.coerceIn(3, 5) ?: optionMax
+
+        LogSystem.info(TAG, "ImageSearch: query=$query, max=$maxResults")
+
+        var usedSource = ""
+        var results: List<SearchResultItem> = emptyList()
+        for (source in SOURCES) {
+            val r = runCatching { source.fetch(query, maxResults) }.getOrElse { emptyList() }
+            if (r.isNotEmpty()) {
+                results = r
+                usedSource = source.name
+                break
+            }
+        }
+
+        if (results.isEmpty()) {
+            LogSystem.warn(TAG, "ImageSearch: all sources failed for query=$query")
+            return@withContext Outcome.Success(
+                ToolResult(
+                    success = false,
+                    output = "图片搜索未找到结果（所有免 API 图源均不可用）。请改用文字描述，或跳过配图。",
+                    structuredData = emptyList<SearchResultItem>()
+                )
+            )
+        }
+
+        val output = buildString {
+            appendLine("图片搜索「$query」（来源: $usedSource，共 ${results.size} 张）：")
+            results.forEachIndexed { i, img ->
+                appendLine("${i + 1}. ${img.title}")
+                appendLine("   图片: ${img.url}")
+                if (img.snippet.isNotBlank()) appendLine("   来源: ${img.snippet}")
+                appendLine("   Markdown: ![${img.title}](${img.url})")
+            }
+            appendLine("提示：如适合，可在回答中用上面的 Markdown 图片链接把图片放进正文。")
+        }
+
+        LogSystem.info(TAG, "ImageSearch done: source=$usedSource, count=${results.size}")
+
+        Outcome.Success(
+            ToolResult(
+                success = true,
+                output = output,
+                structuredData = results
+            )
+        )
+    }
+
+    /** 一个免 key 图源。顺序降级，首个非空结果即用。 */
+    private interface ImageSource {
+        val name: String
+        fun fetch(query: String, max: Int): List<SearchResultItem>
+    }
+
+    private object WikimediaSource : ImageSource {
+        override val name = "Wikimedia Commons"
+        override fun fetch(query: String, max: Int): List<SearchResultItem> {
+            val url = "https://commons.wikimedia.org/w/api.php?action=query" +
+                "&generator=search&gsrsearch=${URLEncoder.encode(query, "UTF-8")}" +
+                "&gsrnamespace=6&gsrlimit=$max&prop=imageinfo&iiprop=url%7Cextmetadata" +
+                "&iiurlwidth=800&format=json"
+            val json = JSONObject(fetchText(url))
+            val pages = json.optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+            val out = mutableListOf<SearchResultItem>()
+            val keys = pages.keys()
+            while (keys.hasNext() && out.size < max) {
+                val page = pages.getJSONObject(keys.next())
+                val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val imageUrl = info.optString("thumburl").ifBlank { info.optString("url") }
+                if (imageUrl.isBlank() || !imageUrl.startsWith("http")) continue
+                val title = page.optString("title").removePrefix("File:").ifBlank { query }
+                val meta = info.optJSONObject("extmetadata")
+                val license = meta?.optJSONObject("LicenseShortName")?.optString("value").orEmpty()
+                out += SearchResultItem(
+                    title = title,
+                    url = imageUrl,
+                    snippet = listOf("Wikimedia Commons", license).filter { it.isNotBlank() }.joinToString(" · ")
+                )
+            }
+            return out
+        }
+    }
+
+    private object OpenverseSource : ImageSource {
+        override val name = "Openverse"
+        override fun fetch(query: String, max: Int): List<SearchResultItem> {
+            val url = "https://api.openverse.org/v1/images/?q=${URLEncoder.encode(query, "UTF-8")}" +
+                "&page_size=$max&license_type=commercial,modification"
+            val json = JSONObject(fetchText(url))
+            val arr: JSONArray = json.optJSONArray("results") ?: return emptyList()
+            val out = mutableListOf<SearchResultItem>()
+            for (i in 0 until arr.length()) {
+                if (out.size >= max) break
+                val item = arr.optJSONObject(i) ?: continue
+                val imageUrl = item.optString("url").ifBlank { item.optString("thumbnail") }
+                if (imageUrl.isBlank() || !imageUrl.startsWith("http")) continue
+                val title = item.optString("title").ifBlank { query }
+                val license = item.optString("license").ifBlank { "CC" }
+                out += SearchResultItem(title = title, url = imageUrl, snippet = "Openverse · $license")
+            }
+            return out
+        }
+    }
+
+    private object LoremFlickrSource : ImageSource {
+        override val name = "LoremFlickr"
+        override fun fetch(query: String, max: Int): List<SearchResultItem> {
+            // 单关键词随机图，作为最终兜底；lock 参数让同一会话内多次请求尽量一致、避免刷屏
+            val tag = query.split(Regex("\\s+")).firstOrNull().orEmpty()
+                .ifBlank { "nature" }
+            val encoded = URLEncoder.encode(tag, "UTF-8")
+            return (1..max).map { i ->
+                SearchResultItem(
+                    title = "$query (${i})",
+                    url = "https://loremflickr.com/800/600/$encoded?lock=$i",
+                    snippet = "LoremFlickr · 关键词兜底"
+                )
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "aibox.tool.image_search"
+        private val SOURCES: List<ImageSource> = listOf(WikimediaSource, OpenverseSource, LoremFlickrSource)
+        private const val TIMEOUT_MS = 10_000
+        private const val BROWSER_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        private val client = OkHttpClient.Builder()
+            .connectTimeout(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+
+        /** 同步 GET 文本，失败抛异常由调用方 runCatching 兜底。 */
+        private fun fetchText(url: String): String {
+            val request = Request.Builder().url(url).header("User-Agent", BROWSER_UA).build()
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                return resp.body?.string().orEmpty()
+            }
+        }
+    }
+}

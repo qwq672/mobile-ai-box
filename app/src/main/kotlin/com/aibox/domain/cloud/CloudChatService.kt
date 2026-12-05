@@ -325,7 +325,8 @@ class CloudChatService(
         "（直观表达）可用轻量可视化让回答更清楚，但只在有助理解时用，别每轮都塞，也不要用图代替文字：" +
             "值得解释的词写成 {{?术语|一句话释义}}（App 渲染成可点虚线词）；" +
             "步骤/对比/利弊分别用 ```aibox:steps / aibox:compare / aibox:proscons 代码块；" +
-            "数值比例写成 {{bar:70}}；层级关系优先用 ```mermaid 的 mindmap 语法，其它 mermaid 图本机不支持请改用结构卡或表格。"
+            "数值比例写成 {{bar:70}}；层级关系优先用 ```mermaid 的 mindmap 语法，其它 mermaid 图本机不支持请改用结构卡或表格；" +
+            "需要真实配图时可调用「图片搜索」工具按关键词找公开图、或用「URL 阅读器」抓网页图片链接，拿到直链后用 ![描述](图片URL) 放进正文，只在有助理解时配图、别堆图。"
 
     /** 本地文件 / content URI → data URL；已是 data:/http(s) 直接返回。 */
     private fun toDataUrl(pathOrUri: String): String? {

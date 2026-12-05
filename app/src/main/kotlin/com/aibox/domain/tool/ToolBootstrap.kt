@@ -10,6 +10,7 @@ import com.aibox.domain.tool.builtin.EmailTool
 import com.aibox.domain.tool.builtin.FileReadTool
 import com.aibox.domain.tool.builtin.FileWriteTool
 import com.aibox.domain.tool.builtin.GpsLocationTool
+import com.aibox.domain.tool.builtin.ImageSearchTool
 import com.aibox.domain.tool.builtin.PhoneControlTool
 import com.aibox.domain.tool.builtin.UrlReaderTool
 import com.aibox.domain.tool.builtin.UserChoiceTool
@@ -70,6 +71,9 @@ class ToolBootstrap(
         okCount += safeRegister("UrlReaderTool") {
             registry.register(UrlReaderTool(toolSettingsRepository))
         }
+        okCount += safeRegister("ImageSearchTool") {
+            registry.register(ImageSearchTool(toolSettingsRepository))
+        }
         okCount += safeRegister("DeviceInfoBasicTool") {
             registry.register(DeviceInfoBasicTool(appContext))
         }
@@ -122,8 +126,8 @@ class ToolBootstrap(
     companion object {
         private const val TAG = "aibox.tool.bootstrap"
 
-        /** 当前已实现工具数：5 个基础 + 7 个高级 = 12。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 12
+        /** 当前已实现工具数：6 个基础 + 7 个高级 = 13。 */
+        private const val EXPECTED_BUILTIN_TOOLS = 13
     }
 }
 

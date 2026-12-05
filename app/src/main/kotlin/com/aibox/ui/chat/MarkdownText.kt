@@ -1,6 +1,8 @@
 package com.aibox.ui.chat
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
@@ -1278,12 +1280,28 @@ private fun latexToAnnotated(tex: String): AnnotatedString {
 
 /* ---------------- 图片 ---------------- */
 
+/**
+ * Markdown 图片内存缓存：按 URL 缓存解码后的 Bitmap。
+ *
+ * LRU 容量 12 张（约几十 MB 上限），滚动回看 / 流式重渲染不再重复下载解码——
+ * [MdImage] 原来每次重组都重新拉网络，是滚动卡顿与流量浪费的来源。
+ */
+private object ImageBitmapCache {
+    private val cache = object : LruCache<String, Bitmap>(12) {
+        override fun sizeOf(key: String, value: Bitmap): Int = 1  // 按张数计，最多 12 张
+    }
+
+    fun get(url: String): Bitmap? = runCatching { cache.get(url) }.getOrNull()
+    fun put(url: String, bitmap: Bitmap) { runCatching { cache.put(url, bitmap) } }
+}
+
 /** 直接解码远程 / 本地图片，避免为 Markdown 引入额外的图片库依赖。 */
 @Composable
 private fun MdImage(block: MdBlock.Image) {
     val ctx = LocalContext.current
-    val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, block.url) {
-        value = withContext(Dispatchers.IO) {
+    val bmp by produceState<android.graphics.Bitmap?>(initialValue = ImageBitmapCache.get(block.url), block.url) {
+        // 命中缓存直接用；未命中才下载，滚动回看不再重复请求
+        value = ImageBitmapCache.get(block.url) ?: withContext(Dispatchers.IO) {
             runCatching {
                 val input = when {
                     block.url.startsWith("http://") || block.url.startsWith("https://") ->
@@ -1293,7 +1311,7 @@ private fun MdImage(block: MdBlock.Image) {
                     else -> ctx.contentResolver.openInputStream(android.net.Uri.parse(block.url))
                 }
                 input?.use { BitmapFactory.decodeStream(it) }
-            }.getOrNull()
+            }.getOrNull()?.also { ImageBitmapCache.put(block.url, it) }
         }
     }
     val image = bmp
