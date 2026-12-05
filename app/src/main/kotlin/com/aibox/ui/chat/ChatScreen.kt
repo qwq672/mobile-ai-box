@@ -562,7 +562,8 @@ fun ChatScreen(
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             state = listState,
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                            // P5 统一边距基准：正文左右 20dp（别家量级），与输入区/页脚对齐同一条竖线
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
                             verticalArrangement = Arrangement.spacedBy(if (ui.docStyle) 18.dp else 8.dp)
                         ) {
                             val lastAssistantIndex = visibleMessages.indexOfLast { it.role == "assistant" }
@@ -1844,26 +1845,29 @@ private fun MessageItem(
     }
 
     // 最后一条助手消息的常驻小操作行（参考 ChatGPT / Claude）
+    // P5：与输入区之间拉开固定呼吸（top 2→12dp），不再贴脸；
+    // t/s 从与图标并列的显眼常驻，降为操作行末尾的弱化后缀（alpha 0.5 + 更间距），
+    // 调试信息不再和操作图标同一视觉权重。
     if (!isUser && showActions) {
         Row(
-            Modifier.padding(top = 2.dp),
+            Modifier.padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 单条消息的真实生成速度（Kotlin 侧按首 token→结束的墙钟时间算）
-            if (m.tokensPerSecond > 0f) {
-                Text(
-                    text = "%.1f t/s".format(m.tokensPerSecond),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 4.dp)
-                )
-            }
             MiniAction(Icons.Outlined.ContentCopy, "复制", onCopy)
             if (onRegenerate != null) {
                 MiniAction(Icons.Outlined.Refresh, "重新生成", onRegenerate)
             }
             MiniAction(Icons.Outlined.MoreHoriz, "更多") { menuOpen = true }
+            // 单条消息生成速度：弱化为末尾后缀，不再抢在图标前面
+            if (m.tokensPerSecond > 0f) {
+                Text(
+                    text = "%.1f t/s".format(m.tokensPerSecond),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
         }
     }
     }
@@ -2033,7 +2037,8 @@ private fun Composer(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
+            // P5 统一边距基准：输入区左右 20dp，与正文对齐同一条竖线，不再贴边
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val inlineTextWidth = maxWidth - 100.dp
@@ -2221,10 +2226,15 @@ private fun ComposerInput(
 
 @Composable
 private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
-    // 无底线性图标按钮：与麦克风同为线性、同粗细，不抢输入区视觉
+    // P5：加号与右侧麦克风/发送按钮成套——同直径 36dp 圆形容器 + 线性图标。
+    // 之前是裸线性图标放无底 Box，和右边实心圆一个细一个重、视觉重量差一截。
+    // 这里加描边圆（不是花哨底色），保持全线性语言，与 ComposerActionButton 同直径。
+    val stroke = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
     Box(
         Modifier
             .size(36.dp)
+            .clip(CircleShape)
+            .border(1.dp, if (enabled) stroke else stroke.copy(alpha = 0.5f), CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -2233,7 +2243,7 @@ private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
             contentDescription = "添加",
             tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(21.dp)
+            modifier = Modifier.size(20.dp)
         )
     }
 }

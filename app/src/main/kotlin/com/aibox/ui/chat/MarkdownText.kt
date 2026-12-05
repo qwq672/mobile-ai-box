@@ -232,7 +232,8 @@ fun MarkdownText(
                             lineHeight = lineHeight.sp,
                             fontFamily = if (block.ordered) FontFamily.Monospace else FontFamily.Default
                         ),
-                        modifier = Modifier.width(if (block.ordered) 30.dp else 20.dp)
+                        // P5：编号缩进从 30/20dp 收窄到 22/16dp，正文左边界不再飘出去一大截
+                        modifier = Modifier.width(if (block.ordered) 22.dp else 16.dp)
                     )
                     Text(
                         styled(block.text, index),
@@ -343,10 +344,9 @@ fun MarkdownText(
 
                 is MdBlock.Html -> HtmlPreview(block.code)
 
-                MdBlock.Divider -> HorizontalDivider(
-                    Modifier.padding(vertical = 2.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
+                // P5：去掉正文里的通栏硬分隔线——线比文字宽、把阅读节奏切断。
+                // 段落分层靠留白，不靠线。保留一个空块占位，间距由父级 spacedBy 提供。
+                MdBlock.Divider -> Spacer(Modifier.height(12.dp))
 
                 is MdBlock.Table -> MdTable(block, stableAskTerm)
 
