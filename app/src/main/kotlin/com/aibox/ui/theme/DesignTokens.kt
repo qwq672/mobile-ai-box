@@ -43,6 +43,8 @@ object DesignTokens {
     val spacing12: Dp = 12.dp
     /** 16dp。基础间距，用于页面水平边距、ListItem 主体缩进。 */
     val spacing16: Dp = 16.dp
+    /** 20dp。概念稿全局左右边距基准——正文/输入区/页脚/顶栏对齐到同一条竖线（note 15）。 */
+    val spacing20: Dp = 20.dp
     /** 24dp。段落间距，用于 section 之间。 */
     val spacing24: Dp = 24.dp
     /** 32dp。大间距，用于页面分区之间。 */

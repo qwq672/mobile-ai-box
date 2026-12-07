@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -115,15 +118,22 @@ internal fun GreetingCard(modifier: Modifier = Modifier) {
                 }
             }
             Spacer(Modifier.width(DesignTokens.spacing12))
-            // 右侧时段图标：圆形淡色底，让卡片右边不至于空
+            // P6 note 02：去掉"灰圆套 emoji = 默认头像"观感，改成干净的线性符号。
+            // 无底色圆、无 emoji，只用线性图标 + 极淡描边圆，和整套线性图标语言一致。
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(52.dp)
                     .clip(CircleShape)
-                    .background(Colors.primary.copy(alpha = 0.16f)),
+                    .background(Colors.surface.copy(alpha = 0.5f))
+                    .border(1.dp, Colors.outlineVariant.copy(alpha = 0.6f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = period.emoji, style = Type.headingMedium)
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = Colors.onSurfaceVariant,
+                    modifier = Modifier.size(26.dp)
+                )
             }
         }
     }

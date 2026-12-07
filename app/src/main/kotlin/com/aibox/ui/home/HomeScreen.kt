@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.VolumeUp
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,12 +38,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,7 +59,6 @@ import com.aibox.ui.thermal.ThermalMonitorCard
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -118,7 +113,6 @@ fun HomeScreen(
 ) {
     val shortcuts by vm.shortcuts.collectAsStateWithLifecycle()
     val recentModels by vm.recentModels.collectAsStateWithLifecycle()
-    val stats by vm.functionStats.collectAsStateWithLifecycle()
 
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -184,22 +178,19 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(inner),
             state = listState,
-            contentPadding = PaddingValues(vertical = DesignTokens.spacing12),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing16)
+            // P6：全局左右 20dp 基准，整页对齐到同一条竖线（概念稿 note 15）
+            contentPadding = PaddingValues(
+                horizontal = DesignTokens.spacing20,
+                vertical = DesignTokens.spacing12
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing20)
         ) {
-            // ============== 0. 问候卡片（时段问候 + 子问候 + 轮换建议） ==============
+            // ============== 0. 问候卡片（时段问候 + 线性符号 + 轮换建议） ==============
             item(key = "greeting") {
-                GreetingCard(modifier = Modifier.padding(horizontal = DesignTokens.spacing16))
+                GreetingCard()
             }
 
-            // ============== 1. 实时设备状态 ==============
-            item(key = "live_status") {
-                LiveDeviceStatus(
-                    modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
-                )
-            }
-
-            // ============== 2. 快捷方式区 ==============
+            // ============== 1. 快捷方式区（实时状态条已并入底部设备状态卡，去重） ==============
             item(key = "section_shortcuts_header") {
                 SectionHeader(title = "快捷方式")
             }
@@ -232,49 +223,38 @@ fun HomeScreen(
                 }
             }
 
-            // ============== 3. 功能区 ==============
+            // ============== 3. 功能入口（紧凑 4 列图标网格：概念稿 note 01 减法 / note 03 轻 chip） ==============
             item(key = "section_functions_header") {
                 SectionHeader(title = "功能")
             }
-            // 功能区两列网格；用 item 块 + 手动两两分组（避免在 LazyColumn 内嵌 LazyVerticalGrid）
+            // P6：从"两列带副标题大卡（9 项=5 行，头重脚轻）"改成"4 列线性图标小入口（3 行）"。
+            // 功能项一个不删——抽屉只有 5 项，角色/生图/翻译/基准/模块/ASR/TTS 仍依赖这里。
             val functionTiles = buildList {
-                add(FunctionTileData("聊天", Icons.Outlined.Chat, "${stats.chatModelCount} 个模型") { onOpenChat(null) })
-                add(FunctionTileData("角色扮演", Icons.Outlined.SmartToy, "挑一个角色开聊", onOpenRoleplay))
-                add(FunctionTileData("图像生成", Icons.Outlined.Image, "${stats.imageModelCount} 个模型") { onOpenImageGen(null) })
-                add(FunctionTileData("语音识别", Icons.Outlined.Mic, "系统默认", onOpenASR))
-                add(FunctionTileData("语音合成", Icons.Outlined.VolumeUp, "系统默认", onOpenTTS))
-                add(FunctionTileData("翻译", Icons.Outlined.Language, "${stats.translateCount} 个快捷方式", onOpenTranslate))
-                add(FunctionTileData("基准测试", Icons.Outlined.Speed, "${stats.benchmarkCount} 个测试", onOpenBenchmark))
-                add(FunctionTileData("模块管理", Icons.Outlined.Extension, "${stats.moduleCount} 个已安装", onOpenModuleManager))
-                add(FunctionTileData("设置", Icons.Outlined.Settings, "AIBox 配置", onOpenSettings))
+                add(FunctionTileData("聊天", Icons.Outlined.Chat) { onOpenChat(null) })
+                add(FunctionTileData("角色", Icons.Outlined.SmartToy, onOpenRoleplay))
+                add(FunctionTileData("生图", Icons.Outlined.Image) { onOpenImageGen(null) })
+                add(FunctionTileData("识别", Icons.Outlined.Mic, onOpenASR))
+                add(FunctionTileData("合成", Icons.Outlined.VolumeUp, onOpenTTS))
+                add(FunctionTileData("翻译", Icons.Outlined.Language, onOpenTranslate))
+                add(FunctionTileData("基准", Icons.Outlined.Speed, onOpenBenchmark))
+                add(FunctionTileData("模块", Icons.Outlined.Extension, onOpenModuleManager))
+                add(FunctionTileData("设置", Icons.Outlined.Settings, onOpenSettings))
             }
-            // 每 2 个一组渲染为 Row
-            functionTiles.chunked(2).forEachIndexed { idx, pair ->
+            functionTiles.chunked(4).forEachIndexed { idx, group ->
                 item(key = "functions_row_$idx") {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.spacing16),
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
                     ) {
-                        FunctionTile(
-                            title = pair[0].title,
-                            icon = pair[0].icon,
-                            subtitle = pair[0].subtitle,
-                            onClick = pair[0].onClick,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (pair.size > 1) {
-                            FunctionTile(
-                                title = pair[1].title,
-                                icon = pair[1].icon,
-                                subtitle = pair[1].subtitle,
-                                onClick = pair[1].onClick,
+                        group.forEach { tile ->
+                            FunctionChip(
+                                title = tile.title,
+                                icon = tile.icon,
+                                onClick = tile.onClick,
                                 modifier = Modifier.weight(1f)
                             )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
                         }
+                        repeat(4 - group.size) { Spacer(modifier = Modifier.weight(1f)) }
                     }
                 }
             }
@@ -291,8 +271,7 @@ fun HomeScreen(
                 items(items = recentModels, key = { "model_${it.id}" }) { model ->
                     ModelListTile(
                         model = model,
-                        onClick = { onOpenModelDetail(model) },
-                        modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
+                        onClick = { onOpenModelDetail(model) }
                     )
                 }
             }
@@ -302,9 +281,7 @@ fun HomeScreen(
                 SectionHeader(title = "设备状态")
             }
             item(key = "thermal_card") {
-                ThermalMonitorCard(
-                    modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
-                )
+                ThermalMonitorCard()
             }
 
             // 底部安全间距
@@ -324,7 +301,7 @@ private fun SectionHeader(title: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacing16, vertical = DesignTokens.spacing4),
+            .padding(vertical = DesignTokens.spacing4),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
     ) {
@@ -352,9 +329,7 @@ private fun SectionHeader(title: String) {
 @Composable
 private fun EmptyShortcutsHint(onAdd: () -> Unit) {
     UnifiedCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacing16),
+        modifier = Modifier.fillMaxWidth(),
         tone = UnifiedCardTone.SURFACE_LOW,
         onClick = onAdd
     ) {
@@ -386,7 +361,7 @@ private fun EmptyModelsHint() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacing16, vertical = DesignTokens.spacing8),
+            .padding(vertical = DesignTokens.spacing8),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -438,91 +413,44 @@ private fun dispatchShortcutClick(
 private data class FunctionTileData(
     val title: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val subtitle: String,
     val onClick: () -> Unit
 )
 
 /**
- * 首页实时设备状态条：温度 / CPU / GPU / 内存 / 电量。
- *
- * 数据全部来自 [com.aibox.util.ThermalMonitor] 的 StateFlow，采样周期由设置页控制（默认 2s）。
- * 右上角显示「x 秒前」，超过 2 个周期没更新会变红 —— 用户能一眼看出是数据没动还是界面卡了。
+ * P6 功能入口 chip：概念稿 note 03 的"带图标轻 chip"。
+ * 线性图标 + 无底（不用 primaryContainer 实心方块），标题一行；整体比旧的两列大卡轻一档，
+ * 4 列并排、3 行收纳 9 个入口，首页不再头重脚轻。图标全线性、同粗细（note 05）。
  */
 @Composable
-private fun LiveDeviceStatus(modifier: Modifier = Modifier) {
-    val monitor = AIBoxApp.instance.container.thermalMonitor
-    val celsius by monitor.celsius.collectAsStateWithLifecycle()
-    val cpuUsage by monitor.cpuUsage.collectAsStateWithLifecycle()
-    val cpuFreqKhz by monitor.cpuFreqKhz.collectAsStateWithLifecycle()
-    val gpuUsage by monitor.gpuUsage.collectAsStateWithLifecycle()
-    val memUsage by monitor.memUsage.collectAsStateWithLifecycle()
-    val batteryLevel by monitor.batteryLevel.collectAsStateWithLifecycle()
-    val lastUpdate by monitor.lastUpdateMs.collectAsStateWithLifecycle()
-    val interval by monitor.intervalMs.collectAsStateWithLifecycle()
-
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
-    val agoSec = if (lastUpdate > 0L) ((nowMs - lastUpdate) / 1000).coerceAtLeast(0) else -1L
-    val stale = agoSec < 0 || agoSec > (interval / 1000 + 2)
-
-    UnifiedCard(modifier = modifier, tone = UnifiedCardTone.SURFACE_LOW) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (stale) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.primary
-                    )
-            )
-            Spacer(Modifier.size(DesignTokens.spacing8))
-            Text(
-                "设备实时状态",
-                style = Type.labelLarge,
-                color = Colors.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = if (agoSec < 0) "采样中…" else "${agoSec}s 前",
-                style = Type.labelSmall,
-                color = if (stale) MaterialTheme.colorScheme.error else Colors.onSurfaceVariant
-            )
-        }
-        Spacer(Modifier.height(DesignTokens.spacing8))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            LiveMetric("温度", if (celsius > 0) String.format("%.1f°C", celsius) else "--")
-            LiveMetric("CPU", if (cpuUsage in 0..100) "$cpuUsage%" else "--", cpuFreqKhz)
-            LiveMetric("GPU", if (gpuUsage in 0..100) "$gpuUsage%" else "--")
-            LiveMetric("内存", if (memUsage in 0..100) "$memUsage%" else "--")
-            LiveMetric("电量", if (batteryLevel in 0..100) "$batteryLevel%" else "--")
-        }
+private fun FunctionChip(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(DesignTokens.shapeCard)
+            .background(Colors.surfaceContainerLow)
+            .clickable(onClick = onClick)
+            .padding(vertical = DesignTokens.spacing12, horizontal = DesignTokens.spacing4),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Colors.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = title,
+            style = Type.labelMedium,
+            color = Colors.onSurface,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
-@Composable
-private fun LiveMetric(title: String, value: String, freqKhz: Long = 0L) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = Type.labelLarge, color = Colors.onSurface)
-        if (freqKhz > 0) {
-            Text(
-                String.format("%.1fGHz", freqKhz / 1_000_000f),
-                style = Type.labelSmall,
-                color = Colors.onSurfaceVariant
-            )
-        }
-        Text(title, style = Type.labelSmall, color = Colors.onSurfaceVariant)
-    }
-}
 
