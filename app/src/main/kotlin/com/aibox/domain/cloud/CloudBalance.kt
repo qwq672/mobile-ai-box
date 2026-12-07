@@ -121,8 +121,8 @@ object CloudBalance {
 
     private fun parseOpenRouter(root: JsonObject): Balance? {
         val data = root["data"] as? JsonObject ?: return null
-        val limit = (data["limit"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull ?: return null
-        val usage = (data["usage"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull ?: 0.0
+        val limit = (data["limit"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return null
+        val usage = (data["usage"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: 0.0
         val remain = limit - usage
         val limitText = String.format("%.2f", limit)
         val remainText = String.format("%.2f", remain)
