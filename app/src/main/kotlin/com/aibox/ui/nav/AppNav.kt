@@ -386,6 +386,14 @@ private fun MainNav() {
                                 launchSingleTop = true
                                 restoreState = true
                             }
+                        },
+                        onOpenModels = {
+                            // P4-C：顶部「当前模型」胶囊入口
+                            nav.navigate(Dest.Models.route) {
+                                popUpTo(Dest.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
                         }
                     )
                 }

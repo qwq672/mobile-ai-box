@@ -518,9 +518,10 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 实验功能 ============== */
+            /* ============== 实验功能（开发者组·弱化） ============== */
             item {
-                SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能")
+                DeveloperHeader("实验功能")
+                SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能", muted = true)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -544,9 +545,10 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== HTML 即时预览 ============== */
+            /* ============== HTML 即时预览（开发者组·弱化） ============== */
             item {
-                SectionHeader(icon = Icons.Outlined.FormatAlignLeft, title = "HTML 预览")
+                DeveloperHeader("页面预览")
+                SectionHeader(icon = Icons.Outlined.FormatAlignLeft, title = "HTML 预览", muted = true)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -654,9 +656,10 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 诊断 ============== */
+            /* ============== 诊断（开发者组·弱化） ============== */
             item {
-                SectionHeader(icon = Icons.Outlined.Info, title = "诊断")
+                DeveloperHeader("诊断")
+                SectionHeader(icon = Icons.Outlined.Info, title = "诊断", muted = true)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -726,9 +729,10 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 推理框架（LiteRT / ONNX / MNN） ============== */
+            /* ============== 推理框架（开发者组·弱化） ============== */
             item {
-                SectionHeader(icon = Icons.Outlined.Memory, title = "推理框架")
+                DeveloperHeader("推理框架")
+                SectionHeader(icon = Icons.Outlined.Memory, title = "推理框架", muted = true)
                 val frameworkDiagnostics by produceState(
                     initialValue = emptyList<com.aibox.infra.plugin.PluginDiagnostic>()
                 ) {
@@ -743,9 +747,10 @@ fun SettingsScreen(
                 )
             }
 
-            /* ============== 调试 ============== */
+            /* ============== 调试（开发者组·弱化） ============== */
             item {
-                SectionHeader(icon = Icons.Outlined.Info, title = "调试")
+                DeveloperHeader("调试")
+                SectionHeader(icon = Icons.Outlined.Info, title = "调试", muted = true)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -809,9 +814,10 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 日志 ============== */
+            /* ============== 日志（开发者组·弱化） ============== */
             item {
-                SectionHeader(icon = Icons.Outlined.Edit, title = "日志")
+                DeveloperHeader("日志")
+                SectionHeader(icon = Icons.Outlined.Edit, title = "日志", muted = true)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -956,7 +962,10 @@ private fun QuickEntryRow(
 /* ---------------- Section Header ---------------- */
 
 @Composable
-private fun SectionHeader(icon: ImageVector, title: String) {
+private fun SectionHeader(icon: ImageVector, title: String, muted: Boolean = false) {
+    // muted：开发者/实验类分组整体弱化一档（灰阶，不引入蓝色强调色）。
+    val tint = if (muted) MaterialTheme.colorScheme.onSurfaceVariant
+    else MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -967,14 +976,33 @@ private fun SectionHeader(icon: ImageVector, title: String) {
         Icon(
             icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = tint,
             modifier = Modifier.size(20.dp)
         )
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold
+            style = if (muted) MaterialTheme.typography.titleSmall
+            else MaterialTheme.typography.titleMedium,
+            color = tint,
+            fontWeight = if (muted) FontWeight.Normal else FontWeight.SemiBold
+        )
+    }
+}
+
+/** 开发者分组的统一弱化标题：实验 / 诊断 / 框架 / 调试 / 日志统一归口为低频组。 */
+@Composable
+private fun DeveloperHeader(title: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            "开发者 · $title",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

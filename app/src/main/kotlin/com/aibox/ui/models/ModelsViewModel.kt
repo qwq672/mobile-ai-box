@@ -443,4 +443,12 @@ class ModelsViewModel : ViewModel() {
             }.onFailure { LogSystem.warn("aibox.ui.models", "deleteCloud failed: ${it.message}") }
         }
     }
+
+    /** 切换云端模型的显示/隐藏（Provider 化：仅改本地 visible 偏好，不删配置）。 */
+    fun setCloudVisible(id: Long, visible: Boolean) {
+        viewModelScope.launch {
+            runCatching { container.cloudModelRepository.setVisible(id, visible) }
+                .onFailure { LogSystem.warn("aibox.ui.models", "setCloudVisible failed: ${it.message}") }
+        }
+    }
 }

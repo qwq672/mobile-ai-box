@@ -40,6 +40,9 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -171,7 +174,7 @@ fun ModelsScreen(
         floatingActionButton = {
             if (!manageMode) {
                 ExtendedFloatingActionButton(
-                    text = { Text("添加模型") },
+                    text = { Text("添加模型/供应商") },
                     icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                     onClick = { addSheetOpen = true }
                 )
@@ -239,15 +242,17 @@ fun ModelsScreen(
                 }
             }
 
-            // ===== Section 0: 云端模型 =====
+            // ===== Section 0: 云端 LLM（按供应商分组，Provider 化）=====
             stickyHeader(key = "header_cloud") {
                 SectionHeader(
                     icon = Icons.Outlined.Cloud,
-                    title = "云端模型",
-                    count = ui.cloudModels.size
+                    title = "云端 LLM",
+                    count = ui.cloudModels.count { !it.isImage }
                 )
             }
-            if (ui.cloudModels.isEmpty()) {
+            val llmByProvider = ui.cloudModels.filter { !it.isImage }
+                .groupBy { it.displayProviderName }
+            if (llmByProvider.isEmpty()) {
                 item(key = "empty_cloud") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -260,40 +265,89 @@ fun ModelsScreen(
                             Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Text("还没有云端供应商", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "还没有云端模型",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                "可以把 DeepSeek / OpenAI / Ollama 等配置成独立模型，和本地模型一起切换。",
+                                "添加一个模型供应商（DeepSeek / OpenRouter / OpenAI 等），填一次 Key 即可拉出模型列表，和本地模型一起切换。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             FilledTonalButton(onClick = onAddCloudModel) {
                                 Icon(Icons.Outlined.Add, contentDescription = null)
                                 Spacer(Modifier.size(6.dp))
-                                Text("添加云端模型")
+                                Text("添加模型供应商")
                             }
                         }
                     }
                 }
             } else {
-                items(items = ui.cloudModels, key = { "cloud_${it.id}" }) { profile ->
-                    CloudModelCard(
-                        profile = profile,
-                        isActive = ui.activeCloudId == profile.id,
-                        onActivate = { vm.activateCloud(profile) },
-                        onEdit = { onEditCloudModel(profile.id) },
-                        onDelete = { vm.deleteCloud(profile) }
-                    )
+                llmByProvider.forEach { (providerName, profiles) ->
+                    stickyHeader(key = "provider_$providerName") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                providerName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                    }
+                    items(items = profiles, key = { "cloud_${it.id}" }) { profile ->
+                        CloudModelCard(
+                            profile = profile,
+                            isActive = ui.activeCloudId == profile.id,
+                            onActivate = { vm.activateCloud(profile) },
+                            onEdit = { onEditCloudModel(profile.id) },
+                            onDelete = { vm.deleteCloud(profile) },
+                            onToggleVisible = { vm.setCloudVisible(profile.id, !profile.visible) }
+                        )
+                    }
                 }
             }
 
-            // ===== Section 1: 已下载模型 =====
+            // ===== Section 0b: 生图模型分组（占位骨架，本期不接生图管线）=====
+            val imageModels = ui.cloudModels.filter { it.isImage }
+            stickyHeader(key = "header_cloud_image") {
+                SectionHeader(
+                    icon = Icons.Outlined.Image,
+                    title = "云端生图",
+                    count = imageModels.size
+                )
+            }
+            item(key = "image_group_placeholder") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Text(
+                        "生图供应商分组已预留，生图管线尚未接入（本期不生成图片）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+            items(items = imageModels, key = { "cloud_img_${it.id}" }) { profile ->
+                CloudModelCard(
+                    profile = profile,
+                    isActive = ui.activeCloudId == profile.id,
+                    onActivate = { vm.activateCloud(profile) },
+                    onEdit = { onEditCloudModel(profile.id) },
+                    onDelete = { vm.deleteCloud(profile) },
+                    onToggleVisible = { vm.setCloudVisible(profile.id, !profile.visible) }
+                )
+            }
+
+            // ===== Section 1: 本地 LLM（已下载模型）=====
             stickyHeader(key = "header_local") {
                 SectionHeader(
                     icon = Icons.Outlined.Memory,
-                    title = "已下载模型",
+                    title = "本地 LLM · 已下载",
                     count = ui.models.size
                 )
             }
@@ -411,6 +465,30 @@ fun ModelsScreen(
                 )
             }
 
+            // ===== Section 2b: 本地生图分组（占位骨架，本期不接生图管线）=====
+            stickyHeader(key = "header_local_image") {
+                SectionHeader(
+                    icon = Icons.Outlined.Image,
+                    title = "本地生图"
+                )
+            }
+            item(key = "local_image_placeholder") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Text(
+                        "本地生图模型分组已预留，生图管线尚未接入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
             // ===== Section 3: 下载设置 =====
             stickyHeader(key = "header_dl") {
                 SectionHeader(
@@ -492,8 +570,8 @@ fun ModelsScreen(
                 )
                 AddModelAction(
                     icon = Icons.Outlined.Cloud,
-                    title = "添加云端模型",
-                    subtitle = "DeepSeek / OpenAI / Ollama 等 API 服务"
+                    title = "添加模型供应商",
+                    subtitle = "DeepSeek / OpenRouter / OpenAI 等，一次配好自动拉模型"
                 ) {
                     addSheetOpen = false
                     onAddCloudModel()
@@ -1035,7 +1113,8 @@ private fun CloudModelCard(
     isActive: Boolean,
     onActivate: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onToggleVisible: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier
@@ -1075,6 +1154,7 @@ private fun CloudModelCard(
                     if (profile.supportsAudio) add("音频")
                     if (profile.builtinWebSearch) add("自带联网")
                     if (profile.builtinUrlReader) add("自带URL阅读")
+                    if (!profile.visible) add("已隐藏")
                 }
                 if (badges.isNotEmpty()) {
                     Text(
@@ -1090,6 +1170,12 @@ private fun CloudModelCard(
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
+            }
+            IconButton(onClick = onToggleVisible) {
+                Icon(
+                    if (profile.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                    contentDescription = if (profile.visible) "隐藏此模型" else "显示此模型"
+                )
             }
             IconButton(onClick = onEdit) {
                 Icon(Icons.Outlined.Edit, contentDescription = "编辑")

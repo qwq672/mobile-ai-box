@@ -35,8 +35,21 @@ data class CloudModelProfile(
     val supportsAudio: Boolean = false,
     val builtinWebSearch: Boolean = false,
     val builtinUrlReader: Boolean = false,
+    // ==== Provider 化新增字段（全部带默认值，向后兼容历史配置/备份）====
+    /** 供应商 id（deepseek / openrouter / openai / custom …），用于分组与余额端点探测。 */
+    val providerId: String = "custom",
+    /** 用户自定义的供应商显示名（可改）；为空时回退到 name 或预设 label。 */
+    val providerName: String = "",
+    /** 是否在模型选择器/管理页显示（本地偏好，不删除配置、不影响历史会话引用）。 */
+    val visible: Boolean = true,
+    /** 模型类别：llm（文本） / image（生图，本期仅目录占位，不接管线）。 */
+    val kind: String = "llm",
     val createdAt: Long = System.currentTimeMillis()
-)
+) {
+    /** 展示名：优先自定义供应商名，其次配置名。 */
+    val displayProviderName: String get() = providerName.ifBlank { name }
+    val isImage: Boolean get() = kind == "image"
+}
 
 private val Context.cloudModelsDataStore by preferencesDataStore("cloud_models")
 
@@ -94,6 +107,18 @@ class CloudModelRepository(private val context: Context) {
     suspend fun setActive(id: Long) {
         context.cloudModelsDataStore.edit { it[activeKey] = id.toString() }
     }
+
+    /** 切换云端模型的显示/隐藏（仅改 visible 字段，保留其余配置）。 */
+    suspend fun setVisible(id: Long, visible: Boolean) {
+        context.cloudModelsDataStore.edit { p ->
+            val current = decode(p[profilesKey])
+            val next = current.map { if (it.id == id) it.copy(visible = visible) else it }
+            p[profilesKey] = json.encodeToString(next)
+        }
+    }
+
+    /** 仅可见的模型（供选择器用；管理页用 list() 看全部）。 */
+    suspend fun listVisible(): List<CloudModelProfile> = list().filter { it.visible }
 
     /** 转成引擎/设置层使用的 [CloudConfig]。 */
     fun toConfig(profile: CloudModelProfile, enabled: Boolean = true): CloudConfig = CloudConfig(

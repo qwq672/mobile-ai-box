@@ -1,6 +1,7 @@
 package com.aibox.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +64,7 @@ import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -102,6 +105,8 @@ fun HomeScreen(
     onOpenSearch: () -> Unit,
     onOpenShortcutEditor: (String?) -> Unit,
     onOpenModelDetail: (ModelInfo) -> Unit,
+    // P4-C：顶部「当前模型」胶囊入口，点击直达模型管理页
+    onOpenModels: () -> Unit = {},
     vm: HomeViewModel = viewModel(
         factory = HomeViewModelFactory(
             shortcutRepository = AIBoxApp.instance.container.shortcutRepository,
@@ -119,6 +124,21 @@ fun HomeScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val listState = rememberLazyListState()
 
+    // P4-C：当前激活模型名。云端启用时优先显示云端模型名，否则取最近加载的本地模型名。
+    val container = AIBoxApp.instance.container
+    val currentModelLabel by produceState(initialValue = "选择模型") {
+        val cloud = runCatching { container.settingsRepository.cloudConfig.first() }.getOrNull()
+        val label = when {
+            cloud?.enabled == true && cloud.model.isNotBlank() -> cloud.model
+            else -> {
+                val id = runCatching { container.settingsRepository.lastModelId.first() }.getOrDefault(-1L)
+                val local = if (id > 0) runCatching { container.modelRepository.getById(id) }.getOrNull() else null
+                local?.name ?: "选择模型"
+            }
+        }
+        value = label
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -128,11 +148,25 @@ fun HomeScreen(
                     }
                 },
                 title = {
-                    Text(
-                        "AIBox",
-                        style = Type.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                    // P4-C：标题区展示当前模型胶囊，点击直达模型管理页（云端/本地并列，不区分降级态）
+                    Row(
+                        modifier = Modifier.clickable(onClick = onOpenModels),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                "AIBox",
+                                style = Type.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                currentModelLabel,
+                                style = Type.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 },
                 actions = {
                     IconButton(onClick = onOpenSearch) {

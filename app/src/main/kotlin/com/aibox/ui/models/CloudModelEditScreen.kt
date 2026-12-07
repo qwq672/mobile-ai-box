@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,6 +44,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.aibox.AIBoxApp
 import com.aibox.data.repo.CloudModelProfile
+import com.aibox.domain.cloud.CloudBalance
 import com.aibox.domain.cloud.CloudConfig
 import com.aibox.domain.cloud.CloudPresets
 import com.aibox.domain.cloud.CloudProtocol
@@ -56,9 +55,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * 添加 / 编辑云端模型。
+ * 添加 / 编辑模型供应商（Provider 化）。
  *
- * 每个配置都会作为「一个模型」出现在模型列表里；选中后才写入当前 CloudConfig。
+ * 一个供应商 = 一份 Key + 一组模型：
+ * - 选内置供应商或自定义名 → 填 Key → 自动拉模型列表（也可手动填模型 ID）
+ * - 测试连接（验 Key + 验对话）、查余额（支持则显示，不支持静默降级）
+ * - 保存后该供应商下的模型出现在模型列表，可按类别/供应商分组、显示/隐藏。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,6 +72,8 @@ fun CloudModelEditScreen(
     val scope = rememberCoroutineScope()
 
     var loaded by remember { mutableStateOf(profileId <= 0L) }
+    var providerId by remember { mutableStateOf("deepseek") }
+    var providerName by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var baseUrl by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
@@ -81,6 +85,9 @@ fun CloudModelEditScreen(
     var testing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<CloudProbeResult?>(null) }
     var probeMessage by remember { mutableStateOf<String?>(null) }
+    var balance by remember { mutableStateOf<CloudBalance.Balance?>(null) }
+    var balanceLoading by remember { mutableStateOf(false) }
+    var balanceUnsupported by remember { mutableStateOf(false) }
     var vision by remember { mutableStateOf(false) }
     var audio by remember { mutableStateOf(false) }
     var builtinWeb by remember { mutableStateOf(false) }
@@ -90,6 +97,8 @@ fun CloudModelEditScreen(
     LaunchedEffect(profileId) {
         if (profileId > 0L) {
             repo.get(profileId)?.let { p ->
+                providerId = p.providerId
+                providerName = p.providerName
                 name = p.name
                 baseUrl = p.baseUrl
                 model = p.model
@@ -104,6 +113,21 @@ fun CloudModelEditScreen(
         }
     }
 
+    // 选供应商预设：填 baseUrl / 默认模型 / 供应商名 / 能力默认值
+    fun applyPreset(presetId: String) {
+        val preset = CloudPresets.byId(presetId) ?: return
+        providerId = preset.id
+        baseUrl = preset.baseUrl
+        protocol = CloudProtocol.OPENAI_CHAT
+        if (model.isBlank()) model = preset.model
+        if (providerName.isBlank()) providerName = preset.label
+        if (name.isBlank()) name = preset.label
+        builtinWeb = preset.builtinWeb
+        balance = null
+        balanceUnsupported = false
+        probeResult = null
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -112,7 +136,7 @@ fun CloudModelEditScreen(
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                     }
                 },
-                title = { Text(if (profileId > 0L) "编辑云端模型" else "添加云端模型") }
+                title = { Text(if (profileId > 0L) "编辑模型供应商" else "添加模型供应商") }
             )
         }
     ) { inner ->
@@ -121,13 +145,13 @@ fun CloudModelEditScreen(
                 .fillMaxSize()
                 .padding(inner)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                "常用服务",
+                "选择供应商",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(
                 Modifier
@@ -137,29 +161,39 @@ fun CloudModelEditScreen(
             ) {
                 CloudPresets.all.forEach { preset ->
                     FilterChip(
-                        selected = baseUrl == preset.baseUrl && model == preset.model,
-                        onClick = {
-                            baseUrl = preset.baseUrl
-                            model = preset.model
-                            protocol = CloudProtocol.OPENAI_CHAT
-                            if (name.isBlank()) name = preset.label
-                        },
+                        selected = providerId == preset.id,
+                        onClick = { applyPreset(preset.id) },
                         label = { Text(preset.label) }
                     )
                 }
+                FilterChip(
+                    selected = providerId == "custom",
+                    onClick = {
+                        providerId = "custom"
+                        balance = null
+                        balanceUnsupported = false
+                    },
+                    label = { Text("自定义") }
+                )
             }
 
             OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
+                value = providerName,
+                onValueChange = { providerName = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("显示名称") },
-                placeholder = { Text("例：DeepSeek 主力") },
+                label = { Text("供应商名称（可自定义）") },
+                placeholder = { Text("例：主力 DS / 公司的中转") },
                 singleLine = true
             )
+            Text(
+                "名称只用于分组展示，不会改变接口协议；协议在下方单独选择。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             OutlinedTextField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it },
+                onValueChange = { baseUrl = it; probeResult = null; balance = null },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Base URL") },
                 placeholder = { Text("https://api.deepseek.com/v1") },
@@ -168,7 +202,7 @@ fun CloudModelEditScreen(
             Text(
                 "接口格式",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(
                 Modifier
@@ -192,6 +226,35 @@ fun CloudModelEditScreen(
                     color = MaterialTheme.colorScheme.error
                 )
             }
+
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it; probeResult = null; probeMessage = null; balance = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("API Key") },
+                placeholder = { Text("sk-…（本地 Ollama 可留空）") },
+                singleLine = true,
+                visualTransformation = if (keyVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { keyVisible = !keyVisible }) {
+                        Icon(
+                            if (keyVisible) Icons.Outlined.VisibilityOff
+                            else Icons.Outlined.Visibility,
+                            contentDescription = if (keyVisible) "隐藏 API Key" else "显示 API Key"
+                        )
+                    }
+                }
+            )
+
+            Text(
+                "模型",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -201,8 +264,8 @@ fun CloudModelEditScreen(
                     value = model,
                     onValueChange = { model = it; probeResult = null; probeMessage = null },
                     modifier = Modifier.weight(1f),
-                    label = { Text("模型 ID") },
-                    placeholder = { Text("deepseek-chat") },
+                    label = { Text("模型 ID（可手动添加）") },
+                    placeholder = { Text("deepseek-v4-flash") },
                     singleLine = true
                 )
                 OutlinedButton(
@@ -240,11 +303,13 @@ fun CloudModelEditScreen(
                 }
             }
             if (models.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(models) { id ->
+                    models.forEach { id ->
                         FilterChip(
                             selected = model == id,
                             onClick = { model = id; probeResult = null },
@@ -253,74 +318,75 @@ fun CloudModelEditScreen(
                     }
                 }
             }
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it; probeResult = null; probeMessage = null },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("API Key") },
-                placeholder = { Text("sk-…（本地 Ollama 可留空）") },
-                singleLine = true,
-                visualTransformation = if (keyVisible) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                trailingIcon = {
-                    IconButton(onClick = { keyVisible = !keyVisible }) {
-                        Icon(
-                            if (keyVisible) Icons.Outlined.VisibilityOff
-                            else Icons.Outlined.Visibility,
-                            contentDescription = if (keyVisible) "隐藏 API Key" else "显示 API Key"
-                        )
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val base = baseUrl.trim().trimEnd('/')
+                        if (base.isBlank() || model.isBlank()) {
+                            probeMessage = "Base URL 与模型 ID 不能为空"
+                            return@OutlinedButton
+                        }
+                        testing = true
+                        probeResult = null
+                        probeMessage = null
+                        scope.launch {
+                            val result = try {
+                                CloudProbe.probe(
+                                    CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = model.trim())
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                CloudProbeResult(
+                                    error = com.aibox.domain.cloud.CloudProbeError(
+                                        com.aibox.domain.cloud.CloudProbeErrorKind.OTHER,
+                                        null,
+                                        (t.message ?: t.javaClass.simpleName).take(300)
+                                    )
+                                )
+                            }
+                            probeResult = result
+                            result.detectedProtocol?.let { protocol = it }
+                            testing = false
+                        }
+                    },
+                    enabled = !testing,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (testing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("测试连接")
                     }
                 }
-            )
-
-            OutlinedButton(
-                onClick = {
-                    val base = baseUrl.trim().trimEnd('/')
-                    if (base.isBlank() || model.isBlank()) {
-                        probeMessage = "Base URL 与模型 ID 不能为空"
-                        return@OutlinedButton
-                    }
-                    testing = true
-                    probeResult = null
-                    probeMessage = null
-                    scope.launch {
-                        val result = try {
-                            CloudProbe.probe(
-                                CloudConfig(
-                                    baseUrl = base,
-                                    apiKey = apiKey.trim(),
-                                    model = model.trim()
-                                )
-                            )
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            CloudProbeResult(
-                                error = com.aibox.domain.cloud.CloudProbeError(
-                                    com.aibox.domain.cloud.CloudProbeErrorKind.OTHER,
-                                    null,
-                                    (t.message ?: t.javaClass.simpleName).take(300)
-                                )
-                            )
+                OutlinedButton(
+                    onClick = {
+                        val base = baseUrl.trim()
+                        if (base.isBlank() || apiKey.isBlank()) {
+                            probeMessage = "余额查询需要填写 Base URL 与 API Key"
+                            return@OutlinedButton
                         }
-                        probeResult = result
-                        // 自动识别成功时回填协议，避免用户手选错格式
-                        result.detectedProtocol?.let { protocol = it }
-                        testing = false
+                        balanceLoading = true
+                        balanceUnsupported = false
+                        balance = null
+                        scope.launch {
+                            balance = CloudBalance.query(providerId, base, apiKey.trim())
+                            if (balance == null) balanceUnsupported = true
+                            balanceLoading = false
+                        }
+                    },
+                    enabled = !balanceLoading,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (balanceLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("查询余额")
                     }
-                },
-                enabled = !testing,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (testing) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.size(8.dp))
-                    Text("测试中…")
-                } else {
-                    Text("测试连接")
                 }
             }
             probeResult?.let { r ->
@@ -331,6 +397,21 @@ fun CloudModelEditScreen(
                     else MaterialTheme.colorScheme.error
                 )
             }
+            balance?.let { b ->
+                Text(
+                    b.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (b.available) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.error
+                )
+            }
+            if (balanceUnsupported) {
+                Text(
+                    "该供应商暂不支持余额查询（或接口不可达），不影响保存与对话。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             probeMessage?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
@@ -338,7 +419,7 @@ fun CloudModelEditScreen(
             Text(
                 "能力与内置工具",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
             )
             CapabilitySwitch("支持图片输入（多模态）", vision) { vision = it }
@@ -375,7 +456,11 @@ fun CloudModelEditScreen(
                                     supportsVision = vision,
                                     supportsAudio = audio,
                                     builtinWebSearch = builtinWeb,
-                                    builtinUrlReader = builtinUrl
+                                    builtinUrlReader = builtinUrl,
+                                    providerId = providerId,
+                                    providerName = providerName.trim(),
+                                    visible = true,
+                                    kind = "llm"
                                 )
                             )
                         }.onSuccess { onBack() }
@@ -386,7 +471,7 @@ fun CloudModelEditScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-            ) { Text("保存") }
+            ) { Text("保存供应商") }
             Spacer(Modifier.height(16.dp))
         }
     }

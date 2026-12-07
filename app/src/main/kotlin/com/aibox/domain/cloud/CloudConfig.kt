@@ -85,23 +85,34 @@ data class CloudTurn(
     val finishReason: String
 )
 
-/** 常见 provider 预设，仅用于设置页一键填充。 */
+/**
+ * 常见 provider 预设（供应商级），用于「添加模型供应商」页一键填充。
+ *
+ * [balancePath] 为相对 baseUrl 的余额查询路径（`""` 表示该供应商暂时没有可用的余额端点）；
+ * 余额查询由 [CloudBalance] 统一处理，失败静默降级，不阻塞保存与对话。
+ */
 data class CloudPreset(
     val id: String,
     val label: String,
     val baseUrl: String,
     val model: String,
-    val needsKey: Boolean = true
+    val needsKey: Boolean = true,
+    /** 余额端点相对路径；deepseek=/user/balance（跨域去掉 /v1），openrouter=/auth/key。 */
+    val balancePath: String = "",
+    /** 供应商自带联网搜索（用于默认勾选能力开关）。 */
+    val builtinWeb: Boolean = false
 )
 
 object CloudPresets {
     val all: List<CloudPreset> = listOf(
-        CloudPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+        CloudPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-v4-flash",
+            balancePath = "/user/balance"),
         CloudPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
         CloudPreset("moonshot", "Kimi（Moonshot）", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
         CloudPreset("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
         CloudPreset("dashscope", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
-        CloudPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+        CloudPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini",
+            balancePath = "/auth/key"),
         CloudPreset("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"),
         CloudPreset("ollama", "Ollama（本机）", "http://127.0.0.1:11434/v1", "qwen2.5:7b", needsKey = false)
     )
