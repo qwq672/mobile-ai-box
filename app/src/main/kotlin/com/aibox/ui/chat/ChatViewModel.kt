@@ -755,6 +755,7 @@ class ChatViewModel : ViewModel() {
                 var output = ""
                 var hits: List<ToolHit> = emptyList()
                 var images: List<String> = emptyList()
+                var imageCredits: List<String> = emptyList()
                 when (outcome) {
                     is Outcome.Success -> {
                         success = outcome.value.success
@@ -764,6 +765,7 @@ class ChatViewModel : ViewModel() {
                             ?.map { ToolHit(it.title, it.url, it.snippet) }
                             ?: emptyList()
                         images = outcome.value.images
+                        imageCredits = outcome.value.imageCredits
                     }
                     is Outcome.Failure -> {
                         success = false
@@ -775,7 +777,8 @@ class ChatViewModel : ViewModel() {
                     success = success,
                     output = output.take(4000),
                     hits = hits,
-                    images = images
+                    images = images,
+                    imageCredits = imageCredits
                 )
                 _ui.value = _ui.value.copy(streamParts = parts.toList())
 

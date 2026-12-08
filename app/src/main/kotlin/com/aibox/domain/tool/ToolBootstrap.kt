@@ -12,6 +12,7 @@ import com.aibox.domain.tool.builtin.FileWriteTool
 import com.aibox.domain.tool.builtin.GpsLocationTool
 import com.aibox.domain.tool.builtin.ImageSearchTool
 import com.aibox.domain.tool.builtin.ImageStore
+import com.aibox.domain.tool.builtin.SessionSandbox
 import com.aibox.domain.tool.builtin.PhoneControlTool
 import com.aibox.domain.tool.builtin.UrlReaderTool
 import com.aibox.domain.tool.builtin.UserChoiceTool
@@ -62,6 +63,8 @@ class ToolBootstrap(
 
         // 图片落盘通道：图源 / URL 阅读共用，抓到的图下载到 filesDir/images/
         val imageStore = runCatching { ImageStore(appContext) }.getOrNull()
+        // 逻辑会话沙盒：文件工具路径白名单（Agent 愿景 §4 第一步）
+        val sandbox = runCatching { SessionSandbox(appContext) }.getOrNull()
 
         // ===================================================
         // 基础工具（自动执行，默认开启）
@@ -88,8 +91,8 @@ class ToolBootstrap(
         // 高级工具（需用户确认，默认关闭）
         // C1-C4 已实现并注册；用户需在工具设置面板手动启用
         // ===================================================
-        okCount += safeRegister("FileReadTool") { registry.register(FileReadTool()) }
-        okCount += safeRegister("FileWriteTool") { registry.register(FileWriteTool()) }
+        okCount += safeRegister("FileReadTool") { registry.register(FileReadTool(sandbox)) }
+        okCount += safeRegister("FileWriteTool") { registry.register(FileWriteTool(sandbox)) }
         okCount += safeRegister("EmailTool") { registry.register(EmailTool(appContext)) }
         okCount += safeRegister("DeviceInfoAdvancedTool") {
             registry.register(DeviceInfoAdvancedTool(appContext, toolSettingsRepository))

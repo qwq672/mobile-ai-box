@@ -5,10 +5,12 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,7 +45,11 @@ import kotlinx.coroutines.withContext
  * 不依赖网络。点缩略图弹全屏大图。
  */
 @Composable
-fun ImageThumbGrid(paths: List<String>, modifier: Modifier = Modifier) {
+fun ImageThumbGrid(
+    paths: List<String>,
+    credits: List<String> = emptyList(),
+    modifier: Modifier = Modifier
+) {
     if (paths.isEmpty()) return
     var previewPath by remember { mutableStateOf<String?>(null) }
 
@@ -52,30 +58,45 @@ fun ImageThumbGrid(paths: List<String>, modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(paths) { path ->
-            val bitmap by produceState<Bitmap?>(initialValue = null, path) {
-                value = withContext(Dispatchers.IO) {
-                    runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+            val index = paths.indexOf(path)
+            val credit = credits.getOrNull(index).orEmpty()
+            Column(horizontalAlignment = Alignment.Start) {
+                val bitmap by produceState<Bitmap?>(initialValue = null, path) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                    }
                 }
-            }
-            Box(
-                Modifier
-                    .size(88.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { previewPath = path },
-                contentAlignment = Alignment.Center
-            ) {
-                if (bitmap != null) {
-                    androidx.compose.foundation.Image(
-                        bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = "图片缩略图",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        Icons.Outlined.Image,
-                        contentDescription = "图片加载失败",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                Box(
+                    Modifier
+                        .size(88.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { previewPath = path },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (bitmap != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bitmap!!.asImageBitmap(),
+                            contentDescription = "图片缩略图",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.Image,
+                            contentDescription = "图片加载失败",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
+                }
+                // CC-BY 署名：弱化小字，贴合灰阶调性（Agent 愿景 §1）
+                if (credit.isNotBlank()) {
+                    Text(
+                        credit,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 88.dp).padding(top = 2.dp)
                     )
                 }
             }

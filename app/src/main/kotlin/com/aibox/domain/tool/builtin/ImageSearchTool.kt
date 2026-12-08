@@ -140,7 +140,8 @@ class ImageSearchTool(
                 success = true,
                 output = output,
                 structuredData = results,
-                images = localPaths
+                images = localPaths,
+                imageCredits = results.take(localPaths.size).map { it.snippet }
             )
         )
     }

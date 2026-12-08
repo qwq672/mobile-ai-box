@@ -43,7 +43,7 @@ import java.io.File
  * - 无读权限 → "Cannot read"
  * - 编码不支持 / IO 错误 → [Outcome.Failure] 含原因
  */
-class FileReadTool : Tool {
+class FileReadTool(private val sandbox: SessionSandbox? = null) : Tool {
     override val id: String = "file_read"
     override val displayName: String = "读取文件"
     override val description: String =
@@ -82,10 +82,17 @@ class FileReadTool : Tool {
         val path = (params["path"] as? String)?.takeIf { it.isNotBlank() }
             ?: return Outcome.Failure("Missing path")
 
+        // 逻辑沙盒白名单：与 FileWrite 一致，拒绝应用私有目录外与 .. 穿越
+        val resolved = if (sandbox != null) {
+            sandbox.resolveAllowed(path) ?: return Outcome.Failure(
+                "路径不在允许范围：只能读取应用私有目录（filesDir/cacheDir），且不能包含 .. 穿越。"
+            )
+        } else File(path).canonicalFile
+
         return try {
             LogSystem.info(TAG, "FileRead: path=$path")
             withContext(Dispatchers.IO) {
-                val file = File(path)
+                val file = resolved
                 if (!file.exists()) return@withContext Outcome.Failure("File not found: $path")
                 if (!file.isFile) return@withContext Outcome.Failure("Not a file: $path")
                 if (!file.canRead()) return@withContext Outcome.Failure("Cannot read: $path")

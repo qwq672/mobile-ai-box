@@ -24,7 +24,9 @@ data class MsgPart(
     val output: String = "",
     val hits: List<ToolHit> = emptyList(),
     /** 工具抓到并落盘的图片本地路径（filesDir/images/），UI 据此渲染缩略图网格。默认空，兼容历史会话。 */
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(),
+    /** 与 [images] 一一对应的来源/许可署名（CC-BY 等），缩略图下弱化小字展示。默认空，兼容历史会话。 */
+    val imageCredits: List<String> = emptyList()
 ) {
     companion object {
         const val KIND_TEXT = "text"
@@ -41,7 +43,8 @@ data class MsgPart(
             success: Boolean = true,
             output: String = "",
             hits: List<ToolHit> = emptyList(),
-            images: List<String> = emptyList()
+            images: List<String> = emptyList(),
+            imageCredits: List<String> = emptyList()
         ) = MsgPart(
             kind = KIND_TOOL,
             toolId = toolId,
@@ -51,7 +54,8 @@ data class MsgPart(
             success = success,
             output = output,
             hits = hits,
-            images = images
+            images = images,
+            imageCredits = imageCredits
         )
     }
 }

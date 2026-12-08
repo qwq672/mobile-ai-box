@@ -296,7 +296,7 @@ fun ChatScreen(
     var contentVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { contentVisible = true }
     // note 14：统一动效 token（ease-out + 340ms）；尊重减弱动效，直接到终态不动画
-    val motionSpec = tween(
+    val motionSpec = tween<Float>(
         durationMillis = com.aibox.ui.theme.DesignTokens.durationEmphasis,
         easing = com.aibox.ui.theme.DesignTokens.easingOut
     )
@@ -308,7 +308,7 @@ fun ChatScreen(
     // 输入栏稍晚一点出现，让「内容 → 输入」有层次而不是一起闪出来
     val composerProgress by animateFloatAsState(
         targetValue = if (contentVisible || ui.reduceMotion) 1f else 0f,
-        animationSpec = if (ui.reduceMotion) motionSpec else tween(
+        animationSpec = if (ui.reduceMotion) motionSpec else tween<Float>(
             durationMillis = com.aibox.ui.theme.DesignTokens.durationEmphasis,
             delayMillis = 90,
             easing = com.aibox.ui.theme.DesignTokens.easingOut

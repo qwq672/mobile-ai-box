@@ -43,7 +43,7 @@ import java.io.File
  * - 父目录不可写 / 创建失败 → [Outcome.Failure]
  * - 写入 IO 异常 → [Outcome.Failure] 含原因
  */
-class FileWriteTool : Tool {
+class FileWriteTool(private val sandbox: SessionSandbox? = null) : Tool {
     override val id: String = "file_write"
     override val displayName: String = "写入文件"
     override val description: String =
@@ -95,6 +95,13 @@ class FileWriteTool : Tool {
         }
         val encoding = (params["encoding"] as? String)?.takeIf { it.isNotBlank() } ?: DEFAULT_ENCODING
 
+        // 逻辑沙盒白名单：路径必须在应用私有目录内且无 .. 穿越（Agent 愿景 §4 第一步）
+        val resolved = if (sandbox != null) {
+            sandbox.resolveAllowed(path) ?: return Outcome.Failure(
+                "路径不在允许范围：只能写入应用私有目录（filesDir/cacheDir），且不能包含 .. 穿越。请改用应用内路径。"
+            )
+        } else File(path).canonicalFile
+
         return try {
             LogSystem.info(TAG, "FileWrite: path=$path mode=$mode contentLen=${content.length}")
             withContext(Dispatchers.IO) {
@@ -104,7 +111,7 @@ class FileWriteTool : Tool {
                     return@withContext Outcome.Failure("Unsupported encoding: $encoding")
                 }
 
-                val file = File(path)
+                val file = resolved
                 val existedBefore = file.exists()
 
                 // 创建父目录(已存在 no-op；不可写时抛 SecurityException 被外层兜)
