@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -121,6 +124,18 @@ fun SettingsScreen(
     val snackbarHost = remember { SnackbarHostState() }
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
     val scope = rememberCoroutineScope()
+    // P7：设置页整理——开发者选项默认折叠；列表状态用于顶部导航锚点跳转
+    var devExpanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    // 段锚点：各段首个 item 的 key，导航 chip 点击后滚动定位
+    val sectionAnchors = listOf(
+        "常用" to "sec_common",
+        "外观" to "sec_appearance",
+        "对话" to "sec_chat",
+        "设备" to "sec_device",
+        "开发者" to "sec_dev",
+        "关于" to "sec_about"
+    )
 
     Scaffold(
         topBar = {
@@ -144,11 +159,53 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner),
+            state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            /* ============== 顶部导航锚点（P7 整理：一眼可见的分组入口） ============== */
+            stickyHeader(key = "sec_nav") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    sectionAnchors.forEach { (label, key) ->
+                        OutlinedButton(
+                            onClick = {
+                                if (key == "sec_dev") devExpanded = true
+                                scope.launch {
+                                    val idx = listState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.key == key }?.index
+                                        ?: -1
+                                    // 目标不可见时按段的固定顺序估算 index
+                                    val estimated = when (key) {
+                                        "sec_common" -> 1
+                                        "sec_appearance" -> 2
+                                        "sec_chat" -> 3
+                                        "sec_device" -> 5
+                                        "sec_dev" -> 7
+                                        "sec_about" -> if (devExpanded) 14 else 8
+                                        else -> 0
+                                    }
+                                    val target = if (idx >= 0) idx else estimated
+                                    val maxIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    listState.animateScrollToItem(target.coerceIn(0, maxIndex))
+                                }
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
+            }
+
             /* ============== 常用（所有子页入口统一走箭头） ============== */
-            item {
+            item(key = "sec_common") {
                 SectionHeader(icon = Icons.Outlined.Tune, title = "常用")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -199,7 +256,7 @@ fun SettingsScreen(
             }
 
             /* ============== 外观 ============== */
-            item {
+            item(key = "sec_appearance") {
                 SectionHeader(icon = Icons.Outlined.Palette, title = "外观")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -375,7 +432,7 @@ fun SettingsScreen(
 
 
             /* ============== 对话 ============== */
-            item {
+            item(key = "sec_chat") {
                 SectionHeader(icon = Icons.Outlined.ChatBubbleOutline, title = "对话")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -518,53 +575,6 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 实验功能（开发者组·弱化） ============== */
-            item {
-                DeveloperHeader("实验功能")
-                SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能", muted = true)
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    SwitchRow(
-                        title = "Beta：aibox:choices 选项卡片",
-                        subtitle = "让模型把 2–4 个选项渲染成按钮。离线小模型容易滥用，出现满屏 A/B/C，默认关闭",
-                        checked = ui.choicesBeta,
-                        onCheckedChange = vm::onChoicesBetaChange
-                    )
-                    SwitchRow(
-                        title = "Beta：直观表达",
-                        subtitle = "引导模型用思维导图、步骤/对比卡、可点释义词和进度条，让回答更直观。离线小模型可能滥用，默认关闭",
-                        checked = ui.richAnswer,
-                        onCheckedChange = vm::onRichAnswerChange
-                    )
-                }
-            }
-
-            /* ============== HTML 即时预览（开发者组·弱化） ============== */
-            item {
-                DeveloperHeader("页面预览")
-                SectionHeader(icon = Icons.Outlined.FormatAlignLeft, title = "HTML 预览", muted = true)
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    SwitchRow(
-                        title = "html 代码块即时预览",
-                        subtitle = "在 ```html 围栏下方直接渲染预览。WebView 已禁用脚本与外链，默认关闭",
-                        checked = ui.htmlPreview,
-                        onCheckedChange = vm::onHtmlPreviewChange
-                    )
-                }
-            }
-
             /* ============== 权限 ============== */
             item {
                 SectionHeader(icon = Icons.Outlined.Lock, title = "权限")
@@ -572,7 +582,7 @@ fun SettingsScreen(
             }
 
             /* ============== 设备状态（A2 ThermalMonitorCard + 综合状态） ============== */
-            item {
+            item(key = "sec_device") {
                 SectionHeader(icon = Icons.Outlined.Thermostat, title = "设备状态")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -656,236 +666,304 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 诊断（开发者组·弱化） ============== */
-            item {
-                DeveloperHeader("诊断")
-                SectionHeader(icon = Icons.Outlined.Info, title = "诊断", muted = true)
+            /* ============== 开发者选项（默认折叠，展开后含实验/HTML/诊断/推理/调试/日志） ============== */
+            item(key = "sec_dev") {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = { devExpanded = !devExpanded }),
                     shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DiagnosticRow("SoC", ui.socName.ifBlank { "未知" })
-                        DiagnosticRow("大核数", ui.bigCores.toString())
-                        DiagnosticRow("原生库", ui.nativeVersion.ifBlank { "未加载" })
-                        DiagnosticRow(
-                            "后端可用",
-                            buildString {
-                                append("Vulkan ")
-                                append(if (ui.vulkanAvailable) "✓" else "✗")
-                                append(" · NPU ")
-                                append(if (ui.npuAvailable) "✓" else "✗")
-                                append(" · OpenCL ")
-                                append(if (ui.openclAvailable) "✓" else "✗")
-                            }
-                        )
-                        HorizontalDivider()
-                        DiagnosticRow("当前模型", ui.runtimeModel.ifBlank { "未加载" })
-                        DiagnosticRow("生效后端", ui.runtimeBackend.ifBlank { "--" })
-                        DiagnosticRow(
-                            "KV 请求 → 实际",
-                            "${ui.requestedKv} → ${ui.effectiveKv}" +
-                                if (ui.requestedKv != ui.effectiveKv &&
-                                    ui.effectiveKv != "unknown"
-                                ) "（已降级）" else ""
-                        )
-                        DiagnosticRow("FlashAttention", if (ui.effectiveFlashAttn) "开" else "关")
-                        DiagnosticRow("实际线程", if (ui.effectiveThreads > 0) ui.effectiveThreads.toString() else "--")
-                        DiagnosticRow("上下文", if (ui.runtimeContextMax > 0) ui.runtimeContextMax.toString() else "--")
-                        if (ui.requestedKv != ui.effectiveKv && ui.effectiveKv != "unknown") {
-                            Text(
-                                "KV 量化请求 ${ui.requestedKv}，实际生效 ${ui.effectiveKv}：KV 量化需要 FlashAttention；" +
-                                    "当前模型或后端未启用 FA，K 与 V 整体降级为 f16 以保证能加载。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("开发者选项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("实验功能 · 页面预览 · 诊断 · 推理框架 · 调试 · 日志（6 项）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (!ui.npuAvailable) {
-                            DiagnosticRow(
-                                "NPU 说明",
-                                "当前安装包未包含 ggml-hexagon 后端（普通 CI 包）。NPU 版需要在装有 Hexagon SDK 的自托管 runner 上构建。"
-                            )
-                        }
-                        if (ui.lastNativeError.isNotBlank()) {
-                            Text(
-                                "最近一次原生错误",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                ui.lastNativeError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                        OutlinedButton(onClick = { vm.refreshDiagnostics() }) {
-                            Text("刷新诊断信息")
-                        }
+                        Text(if (devExpanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
-
-            /* ============== 推理框架（开发者组·弱化） ============== */
-            item {
-                DeveloperHeader("推理框架")
-                SectionHeader(icon = Icons.Outlined.Memory, title = "推理框架", muted = true)
-                val frameworkDiagnostics by produceState(
-                    initialValue = emptyList<com.aibox.infra.plugin.PluginDiagnostic>()
-                ) {
-                    value = withContext(Dispatchers.IO) {
-                        runCatching {
-                            com.aibox.AIBoxApp.instance.container.pluginManager.diagnoseKnown()
-                        }.getOrDefault(emptyList())
-                    }
-                }
-                FrameworkStatusCard(
-                    diagnostics = frameworkDiagnostics.filter { it.installed }
-                )
-            }
-
-            /* ============== 调试（开发者组·弱化） ============== */
-            item {
-                DeveloperHeader("调试")
-                SectionHeader(icon = Icons.Outlined.Info, title = "调试", muted = true)
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        ListItem(
-                            leadingContent = {
-                                Icon(
-                                    Icons.Outlined.Info,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            headlineContent = { Text("纯净聊天") },
-                            supportingContent = {
-                                Text(
-                                    "不注入 system 提示 / 工具 / choices / 角色设定，" +
-                                        "用于对比判断复读与幻觉来源"
-                                )
-                            },
-                            trailingContent = {
-                                Icon(
-                                    androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            modifier = Modifier.clickable { onOpenDebugChat() }
-                        )
-                        HorizontalDivider()
-                        ListItem(
-                            leadingContent = {
-                                Icon(
-                                    Icons.Outlined.FormatAlignLeft,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            headlineContent = { Text("运行日志") },
-                            supportingContent = {
-                                Text("实时查看推理 / 工具 / 插件 / 模块日志，可按级别与 tag 过滤、复制")
-                            },
-                            trailingContent = {
-                                Icon(
-                                    androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            modifier = Modifier.clickable { onOpenLogs() }
-                        )
-                    }
-                }
-            }
-
-            /* ============== 日志（开发者组·弱化） ============== */
-            item {
-                DeveloperHeader("日志")
-                SectionHeader(icon = Icons.Outlined.Edit, title = "日志", muted = true)
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
+            if (devExpanded) {
+                /* ============== 实验功能（开发者组·弱化） ============== */
+                item {
+                    DeveloperHeader("实验功能")
+                    SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能", muted = true)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
                         SwitchRow(
-                            title = "启用文件日志",
-                            subtitle = "写入外部存储，便于排查问题",
-                            checked = ui.loggingEnabled,
-                            onCheckedChange = vm::onLoggingEnabledChange
+                            title = "Beta：aibox:choices 选项卡片",
+                            subtitle = "让模型把 2–4 个选项渲染成按钮。离线小模型容易滥用，出现满屏 A/B/C，默认关闭",
+                            checked = ui.choicesBeta,
+                            onCheckedChange = vm::onChoicesBetaChange
                         )
-                        HorizontalDivider()
-                        ListItem(
-                            leadingContent = {
-                                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(22.dp))
-                            },
-                            headlineContent = { Text("日志路径", style = MaterialTheme.typography.bodyMedium) },
-                            supportingContent = {
+                        SwitchRow(
+                            title = "Beta：直观表达",
+                            subtitle = "引导模型用思维导图、步骤/对比卡、可点释义词和进度条，让回答更直观。离线小模型可能滥用，默认关闭",
+                            checked = ui.richAnswer,
+                            onCheckedChange = vm::onRichAnswerChange
+                        )
+                    }
+                }
+
+                /* ============== HTML 即时预览（开发者组·弱化） ============== */
+                item {
+                    DeveloperHeader("页面预览")
+                    SectionHeader(icon = Icons.Outlined.FormatAlignLeft, title = "HTML 预览", muted = true)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        SwitchRow(
+                            title = "html 代码块即时预览",
+                            subtitle = "在 ```html 围栏下方直接渲染预览。WebView 已禁用脚本与外链，默认关闭",
+                            checked = ui.htmlPreview,
+                            onCheckedChange = vm::onHtmlPreviewChange
+                        )
+                    }
+                }
+
+                /* ============== 诊断（开发者组·弱化） ============== */
+                item {
+                    DeveloperHeader("诊断")
+                    SectionHeader(icon = Icons.Outlined.Info, title = "诊断", muted = true)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DiagnosticRow("SoC", ui.socName.ifBlank { "未知" })
+                            DiagnosticRow("大核数", ui.bigCores.toString())
+                            DiagnosticRow("原生库", ui.nativeVersion.ifBlank { "未加载" })
+                            DiagnosticRow(
+                                "后端可用",
+                                buildString {
+                                    append("Vulkan ")
+                                    append(if (ui.vulkanAvailable) "✓" else "✗")
+                                    append(" · NPU ")
+                                    append(if (ui.npuAvailable) "✓" else "✗")
+                                    append(" · OpenCL ")
+                                    append(if (ui.openclAvailable) "✓" else "✗")
+                                }
+                            )
+                            HorizontalDivider()
+                            DiagnosticRow("当前模型", ui.runtimeModel.ifBlank { "未加载" })
+                            DiagnosticRow("生效后端", ui.runtimeBackend.ifBlank { "--" })
+                            DiagnosticRow(
+                                "KV 请求 → 实际",
+                                "${ui.requestedKv} → ${ui.effectiveKv}" +
+                                    if (ui.requestedKv != ui.effectiveKv &&
+                                        ui.effectiveKv != "unknown"
+                                    ) "（已降级）" else ""
+                            )
+                            DiagnosticRow("FlashAttention", if (ui.effectiveFlashAttn) "开" else "关")
+                            DiagnosticRow("实际线程", if (ui.effectiveThreads > 0) ui.effectiveThreads.toString() else "--")
+                            DiagnosticRow("上下文", if (ui.runtimeContextMax > 0) ui.runtimeContextMax.toString() else "--")
+                            if (ui.requestedKv != ui.effectiveKv && ui.effectiveKv != "unknown") {
                                 Text(
-                                    ui.logFilePath ?: "(未初始化)",
+                                    "KV 量化请求 ${ui.requestedKv}，实际生效 ${ui.effectiveKv}：KV 量化需要 FlashAttention；" +
+                                        "当前模型或后端未启用 FA，K 与 V 整体降级为 f16 以保证能加载。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        )
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    val path = ui.logFilePath
-                                    if (path.isNullOrBlank()) {
-                                        Toast.makeText(context, "日志路径尚未初始化", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        clipboard.setText(AnnotatedString(path))
-                                        Toast.makeText(context, "已复制日志路径", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            ) {
-                                Text("复制日志路径")
-                            }
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    vm.clearLog()
-                                    Toast.makeText(context, "已清除日志", Toast.LENGTH_SHORT).show()
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
+                            if (!ui.npuAvailable) {
+                                DiagnosticRow(
+                                    "NPU 说明",
+                                    "当前安装包未包含 ggml-hexagon 后端（普通 CI 包）。NPU 版需要在装有 Hexagon SDK 的自托管 runner 上构建。"
                                 )
-                            ) {
-                                Text("清除日志")
+                            }
+                            if (ui.lastNativeError.isNotBlank()) {
+                                Text(
+                                    "最近一次原生错误",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    ui.lastNativeError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            OutlinedButton(onClick = { vm.refreshDiagnostics() }) {
+                                Text("刷新诊断信息")
                             }
                         }
                     }
                 }
-            }
 
+                /* ============== 推理框架（开发者组·弱化） ============== */
+                item {
+                    DeveloperHeader("推理框架")
+                    SectionHeader(icon = Icons.Outlined.Memory, title = "推理框架", muted = true)
+                    val frameworkDiagnostics by produceState(
+                        initialValue = emptyList<com.aibox.infra.plugin.PluginDiagnostic>()
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.aibox.AIBoxApp.instance.container.pluginManager.diagnoseKnown()
+                            }.getOrDefault(emptyList())
+                        }
+                    }
+                    FrameworkStatusCard(
+                        diagnostics = frameworkDiagnostics.filter { it.installed }
+                    )
+                }
+
+                /* ============== 调试（开发者组·弱化） ============== */
+                item {
+                    DeveloperHeader("调试")
+                    SectionHeader(icon = Icons.Outlined.Info, title = "调试", muted = true)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            ListItem(
+                                leadingContent = {
+                                    Icon(
+                                        Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                headlineContent = { Text("纯净聊天") },
+                                supportingContent = {
+                                    Text(
+                                        "不注入 system 提示 / 工具 / choices / 角色设定，" +
+                                            "用于对比判断复读与幻觉来源"
+                                    )
+                                },
+                                trailingContent = {
+                                    Icon(
+                                        androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                modifier = Modifier.clickable { onOpenDebugChat() }
+                            )
+                            HorizontalDivider()
+                            ListItem(
+                                leadingContent = {
+                                    Icon(
+                                        Icons.Outlined.FormatAlignLeft,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                headlineContent = { Text("运行日志") },
+                                supportingContent = {
+                                    Text("实时查看推理 / 工具 / 插件 / 模块日志，可按级别与 tag 过滤、复制")
+                                },
+                                trailingContent = {
+                                    Icon(
+                                        androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                modifier = Modifier.clickable { onOpenLogs() }
+                            )
+                        }
+                    }
+                }
+
+                /* ============== 日志（开发者组·弱化） ============== */
+                item {
+                    DeveloperHeader("日志")
+                    SectionHeader(icon = Icons.Outlined.Edit, title = "日志", muted = true)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            SwitchRow(
+                                title = "启用文件日志",
+                                subtitle = "写入外部存储，便于排查问题",
+                                checked = ui.loggingEnabled,
+                                onCheckedChange = vm::onLoggingEnabledChange
+                            )
+                            HorizontalDivider()
+                            ListItem(
+                                leadingContent = {
+                                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(22.dp))
+                                },
+                                headlineContent = { Text("日志路径", style = MaterialTheme.typography.bodyMedium) },
+                                supportingContent = {
+                                    Text(
+                                        ui.logFilePath ?: "(未初始化)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            )
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        val path = ui.logFilePath
+                                        if (path.isNullOrBlank()) {
+                                            Toast.makeText(context, "日志路径尚未初始化", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            clipboard.setText(AnnotatedString(path))
+                                            Toast.makeText(context, "已复制日志路径", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                ) {
+                                    Text("复制日志路径")
+                                }
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        vm.clearLog()
+                                        Toast.makeText(context, "已清除日志", Toast.LENGTH_SHORT).show()
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    )
+                                ) {
+                                    Text("清除日志")
+                                }
+                            }
+                        }
+                    }
+                }
+
+            }
             /* ============== 关于 ============== */
-            item {
+            item(key = "sec_about") {
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
