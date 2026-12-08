@@ -122,6 +122,9 @@ fun ModelsScreen(
     }
 
     var deleteTarget by remember { mutableStateOf<ModelInfo?>(null) }
+    // note 10：重命名目标与输入
+    var renameTarget by remember { mutableStateOf<ModelInfo?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     // P4-A：批量管理态。仅作用于已下载的本地模型（云端模型结构不同，保持单删）。
     var manageMode by remember { mutableStateOf(false) }
@@ -225,7 +228,7 @@ fun ModelsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ===== 顶部进度条（导入 / 加载时） =====
@@ -426,6 +429,17 @@ fun ModelsScreen(
                                     loading = ui.loading && ui.activeId == m.id,
                                     onClick = { vm.activate(m.id) }
                                 )
+                                // note 10：重命名入口（线性图标，与删除同权、危险色只给删除）
+                                IconButton(
+                                    onClick = { renameTarget = m; renameText = m.name },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "重命名",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                                 IconButton(
                                     onClick = { deleteTarget = m },
                                     modifier = Modifier.size(40.dp)
@@ -594,6 +608,32 @@ fun ModelsScreen(
                 }
             }
         }
+    }
+
+    // note 10：重命名对话框（单例）
+    renameTarget?.let { m ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名模型") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("显示名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (renameText.trim().isNotEmpty()) vm.rename(m, renameText)
+                    renameTarget = null
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            }
+        )
     }
 
     // 删除确认对话框
@@ -1130,12 +1170,25 @@ private fun CloudModelCard(
             Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                Icons.Outlined.Cloud,
-                contentDescription = null,
-                tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.primary
-            )
+            // note 09：与本地模型卡同一套"图标盒"骨架（淡色底 + 线性图标）
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(
+                        if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Cloud,
+                    contentDescription = null,
+                    tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
             Spacer(Modifier.size(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(

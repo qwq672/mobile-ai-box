@@ -174,7 +174,8 @@ fun ChatScreen(
     sessionId: Long = 0L,
     onOpenSearch: () -> Unit = {},
     onOpenShortcutEditor: () -> Unit ={},
-    onOpenToolSettings: () -> Unit = {}
+    onOpenToolSettings: () -> Unit = {},
+    onOpenModels: () -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val enabledTools by vm.enabledToolIds.collectAsStateWithLifecycle()
@@ -294,18 +295,23 @@ fun ChatScreen(
     // 进入页面时内容渐显（导航 → 聊天）：透明度 + 轻微上移，避免只剩一瞬间的淡入
     var contentVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { contentVisible = true }
+    // note 14：统一动效 token（ease-out + 340ms）；尊重减弱动效，直接到终态不动画
+    val motionSpec = tween(
+        durationMillis = com.aibox.ui.theme.DesignTokens.durationEmphasis,
+        easing = com.aibox.ui.theme.DesignTokens.easingOut
+    )
     val contentProgress by animateFloatAsState(
-        targetValue = if (contentVisible) 1f else 0f,
-        animationSpec = tween(durationMillis = 420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        targetValue = if (contentVisible || ui.reduceMotion) 1f else 0f,
+        animationSpec = motionSpec,
         label = "chatFade"
     )
     // 输入栏稍晚一点出现，让「内容 → 输入」有层次而不是一起闪出来
     val composerProgress by animateFloatAsState(
-        targetValue = if (contentVisible) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = 420,
+        targetValue = if (contentVisible || ui.reduceMotion) 1f else 0f,
+        animationSpec = if (ui.reduceMotion) motionSpec else tween(
+            durationMillis = com.aibox.ui.theme.DesignTokens.durationEmphasis,
             delayMillis = 90,
-            easing = androidx.compose.animation.core.FastOutSlowInEasing
+            easing = com.aibox.ui.theme.DesignTokens.easingOut
         ),
         label = "composerFade"
     )
@@ -396,7 +402,8 @@ fun ChatScreen(
                                 modifier = Modifier.size(32.dp)
                             ) { Text("↓", style = MaterialTheme.typography.titleMedium) }
                         }
-                    } else Column {
+                    } else Row(verticalAlignment = Alignment.CenterVertically) {
+                        // note 01/07/12：单行标题 + 一个模型胶囊入口，去掉双行副标题
                         val isRoleplay = ui.mode == "ROLEPLAY" && ui.characterName.isNotBlank()
                         val title = if (isRoleplay) {
                             "${ui.characterEmoji} ${ui.characterName}".trim()
@@ -408,38 +415,34 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        val subtitle = buildString {
-                            if (isRoleplay && ui.personaName.isNotBlank()) {
-                                append("你 · ${ui.personaName} · ")
-                            }
-                            if (ui.modelName.isNotEmpty()) {
-                                append("${ui.modelName} · ${ui.backendName}")
-                            } else {
-                                append("未加载模型")
-                            }
-                        }
-                        Text(
-                            subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (ui.modelName.isNotEmpty()) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.error
+                        Spacer(Modifier.size(8.dp))
+                        // 模型胶囊：紧凑、线性图标、点击进模型页切换（高频入口）
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenModels,
+                            label = {
+                                Text(
+                                    text = ui.modelName.ifEmpty { "选模型" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.SmartToy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { findOpen = !findOpen; if (!findOpen) findQuery = "" }) {
-                        Icon(
-                            if (findOpen) Icons.Outlined.Close else Icons.Outlined.Search,
-                            contentDescription = if (findOpen) "关闭查找" else "页内查找"
-                        )
-                    }
+                    // note 01：顶栏只留一个"更多"入口，页内查找收进菜单
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
                             Icon(Icons.Outlined.MoreVert, contentDescription = "更多")
@@ -449,13 +452,24 @@ fun ChatScreen(
                             onDismissRequest = { menuOpen = false }
                         ) {
                             DropdownMenuItem(
+                                text = { Text(if (findOpen) "关闭页内查找" else "页内查找") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    findOpen = !findOpen
+                                    if (!findOpen) findQuery = ""
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("切换模型") },
                                 leadingIcon = {
                                     Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
-                                    Toast.makeText(context, "请到「模型」页加载", Toast.LENGTH_SHORT).show()
+                                    onOpenModels()
                                 }
                             )
                             DropdownMenuItem(

@@ -59,6 +59,13 @@ class ModelRepository(private val context: Context) {
     suspend fun touchUsed(id: Long) {
         dao.getById(id)?.let { dao.update(it.copy(lastUsedAt = System.currentTimeMillis())) }
     }
+
+    /** note 10：重命名本地模型（只改显示名，不动文件路径/元数据）。 */
+    suspend fun rename(id: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        dao.getById(id)?.let { dao.update(it.copy(name = trimmed)) }
+    }
 }
 
 // ---- mapping ----

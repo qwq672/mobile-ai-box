@@ -137,6 +137,30 @@ fun SettingsScreen(
         "开发者" to "sec_dev",
         "关于" to "sec_about"
     )
+    // note 13：常驻搜索——按段标题+别名匹配，命中段高亮并滚动定位
+    var searchQuery by remember { mutableStateOf("") }
+    val searchAliases = mapOf(
+        "温度" to "sec_device", "电量" to "sec_device", "gguf" to "sec_dev",
+        "联网" to "sec_common", "搜索" to "sec_common", "主题" to "sec_appearance",
+        "字体" to "sec_appearance", "重置" to "sec_about", "日志" to "sec_dev",
+        "思考" to "sec_chat", "提示词" to "sec_chat"
+    )
+    val matchedAnchor = run {
+        val q = searchQuery.trim()
+        val lower = q.lowercase()
+        when {
+            q.isEmpty() -> null
+            else -> {
+                var hit = sectionAnchors.firstOrNull { it.first.contains(q, ignoreCase = true) }?.second
+                if (hit == null) {
+                    for ((alias, key) in searchAliases) {
+                        if (lower.contains(alias) || alias.contains(lower)) { hit = key; break }
+                    }
+                }
+                hit
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -156,51 +180,80 @@ fun SettingsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
+        // note 13：搜索命中段自动滚动定位
+        LaunchedEffect(matchedAnchor, devExpanded) {
+            val key = matchedAnchor ?: return@LaunchedEffect
+            if (key == "sec_dev") devExpanded = true
+            kotlinx.coroutines.delay(80)
+            val idx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.index ?: -1
+            val estimated = when (key) {
+                "sec_common" -> 1; "sec_appearance" -> 2; "sec_chat" -> 3
+                "sec_device" -> 5; "sec_dev" -> 7
+                "sec_about" -> if (devExpanded) 14 else 8; else -> 0
+            }
+            val target = if (idx >= 0) idx else estimated
+            val max = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.animateScrollToItem(target.coerceIn(0, max))
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner),
             state = listState,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             /* ============== 顶部导航锚点（P7 整理：一眼可见的分组入口） ============== */
             stickyHeader(key = "sec_nav") {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .background(MaterialTheme.colorScheme.surface)
                         .padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    sectionAnchors.forEach { (label, key) ->
-                        OutlinedButton(
-                            onClick = {
-                                if (key == "sec_dev") devExpanded = true
-                                scope.launch {
-                                    val idx = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.key == key }?.index
-                                        ?: -1
-                                    // 目标不可见时按段的固定顺序估算 index
-                                    val estimated = when (key) {
-                                        "sec_common" -> 1
-                                        "sec_appearance" -> 2
-                                        "sec_chat" -> 3
-                                        "sec_device" -> 5
-                                        "sec_dev" -> 7
-                                        "sec_about" -> if (devExpanded) 14 else 8
-                                        else -> 0
+                    // note 13：常驻搜索框（段级定位 + 别名命中）
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("搜索设置（温度 / gguf / 联网…）", style = MaterialTheme.typography.labelMedium) },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sectionAnchors.forEach { (label, key) ->
+                            val hit = matchedAnchor == key
+                            OutlinedButton(
+                                onClick = {
+                                    if (key == "sec_dev") devExpanded = true
+                                    scope.launch {
+                                        val idx = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == key }?.index ?: -1
+                                        val estimated = when (key) {
+                                            "sec_common" -> 1; "sec_appearance" -> 2; "sec_chat" -> 3
+                                            "sec_device" -> 5; "sec_dev" -> 7
+                                            "sec_about" -> if (devExpanded) 14 else 8; else -> 0
+                                        }
+                                        val target = if (idx >= 0) idx else estimated
+                                        val maxIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                        listState.animateScrollToItem(target.coerceIn(0, maxIndex))
                                     }
-                                    val target = if (idx >= 0) idx else estimated
-                                    val maxIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    listState.animateScrollToItem(target.coerceIn(0, maxIndex))
-                                }
-                            },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = if (hit) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    containerColor = if (hit) MaterialTheme.colorScheme.primaryContainer
+                                    else Color.Transparent
+                                )
+                            ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                        }
                     }
                 }
             }

@@ -404,6 +404,14 @@ class ModelsViewModel : ViewModel() {
         }
     }
 
+    /** note 10：重命名本地模型（只改显示名）。 */
+    fun rename(m: com.aibox.data.model.ModelInfo, newName: String) {
+        viewModelScope.launch {
+            runCatching { repo.rename(m.id, newName) }
+                .onFailure { LogSystem.error("aibox.ui.models", "rename failed", it) }
+        }
+    }
+
     /** 清除错误提示 */
     fun clearError() {
         _ui.value = _ui.value.copy(error = null)

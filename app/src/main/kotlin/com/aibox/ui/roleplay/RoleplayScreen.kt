@@ -26,8 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Edit
@@ -134,7 +134,7 @@ fun RoleplayScreen(
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
                     }
                 },
                 title = { Text("角色扮演", fontWeight = FontWeight.SemiBold) },
@@ -600,7 +600,7 @@ private fun CharacterEditorPage(
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
                     }
                 },
                 title = { Text(if (isNew) "添加角色" else "编辑角色", fontWeight = FontWeight.SemiBold) },
@@ -791,7 +791,7 @@ private fun CharacterEditorPage(
                         )
                         TextButton(onClick = { confirmDelete = false }) { Text("取消") }
                         IconButton(onClick = { onDelete(initial) }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "确认删除", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Outlined.Delete, contentDescription = "确认删除", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
