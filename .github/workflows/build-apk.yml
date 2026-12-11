@@ -350,18 +350,20 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
-      - name: Install JDK / build tools
+      # 项目所有模块 sourceCompatibility=VERSION_17，必须用 JDK 17。
+      # 容器 apt 源没有 openjdk-17 包，改用 setup-java 装 Temurin 17（与普通 job 一致）。
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install build tools
         run: |
           set -euo pipefail
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            openjdk-17-jdk-headless unzip wget git make build-essential ca-certificates
-          # 项目所有模块 sourceCompatibility=VERSION_17，Gradle toolchain 必须看到 JDK 17；
-          # 之前误装 JDK 21 导致 ':plugin-api:compileReleaseJavaWithJavac' 找不到 toolchain 而失败。
-          JDK_DIR=/usr/lib/jvm/java-17-openjdk-amd64
-          test -x "$JDK_DIR/bin/javac" || JDK_DIR=$(dirname "$(dirname "$(readlink -f "$(which javac)")")")
-          echo "JAVA_HOME=$JDK_DIR" >> "$GITHUB_ENV"
-          echo "$JDK_DIR/bin" >> "$GITHUB_PATH"
+            unzip wget git make build-essential ca-certificates
           java -version
 
       - name: Install Android SDK / NDK / CMake
