@@ -377,7 +377,7 @@ class CloudChatService(
             "数值比例写成 {{bar:70}}；层级关系优先用 ```mermaid 的 mindmap 语法，其它 mermaid 图本机不支持请改用结构卡或表格。"
 
     /** 看图引导（独立于 Beta，默认开）：需要真实配图时主动搜图；操作步骤类问题不必配图。 */
-    private const val IMAGE_AWARE_ENABLED = true
+    private val IMAGE_AWARE_ENABLED = true
     private val IMAGE_AWARE_HINT_CLOUD =
         "（配图）当实体外观、场景示意等确实有助理解时，可调用「图片搜索」工具按关键词找公开图，" +
             "拿到结果后用 ![描述](图片URL) 放进正文，并在回答里注明来源；" +
