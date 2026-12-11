@@ -48,7 +48,10 @@ class VulkanBackend(
         // no_host 路径，防止权重落进 Vulkan_Host buffer 触发闪退）。稳定性优先，即使"自动"档也不上 GPU。
         val gpuLayers = when {
             is1BitModel -> 0
-            config.nGpuLayers == 0 -> 12
+            // 自动档：之前固定 12 层过于保守——联发科机型只有 Vulkan 一条路，
+            // 12 层意味着大部分层仍跑 CPU，体感就是"Vulkan 没加速"。改为按模型体积估算
+            // 全量层数（Q4 约 60~70MB/层），但设保守上限防止 Mali 显存不足触发驱动崩溃。
+            config.nGpuLayers == 0 -> estimateAutoGpuLayers(modelPath)
             else -> config.nGpuLayers
         }
         // 用 try-catch 包裹 native 调用，崩溃时返回 false 触发 fallback
@@ -75,6 +78,19 @@ class VulkanBackend(
         )
         ok
     }
+
+    /**
+     * 自动档的 Vulkan offload 层数估算。
+     * Q4 量化每 layer 权重约 60~70MB，按文件大小粗估层数，留出 30% 显存余量；
+     * 上限 40 层（覆盖常见 7B/9B 的 32~48 层），再大交给用户手动设，避免 Mali 显存不足。
+     * 估算失败（文件不可读）退回原来的保守值 12。
+     */
+    private fun estimateAutoGpuLayers(modelPath: String): Int = runCatching {
+        val sizeMb = java.io.File(modelPath).length() / (1024 * 1024)
+        if (sizeMb <= 0L) return@runCatching 12
+        val layers = (sizeMb / 65f * 0.7f).toInt()
+        layers.coerceIn(12, 40)
+    }.getOrDefault(12)
 
     override fun isLoaded() = loaded
 

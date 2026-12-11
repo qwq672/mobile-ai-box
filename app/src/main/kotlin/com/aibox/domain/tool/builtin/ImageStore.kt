@@ -52,6 +52,13 @@ class ImageStore(private val context: Context) {
                     bytes.size >= 3 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() -> "gif"
                     else -> "jpg"
                 }
+                // 完整性校验：HTTP 200 也可能因超时只下了一半（实测 raw.githubusercontent
+                // 一张 411KB 的 PNG 只回了 393KB 就断开）。裂图喂给 UI 和 vision 都是减分，
+                // 这里按各格式的结束标记判断，截断的直接丢弃。
+                if (!isComplete(bytes, ext)) {
+                    LogSystem.warn(TAG, "save skipped: truncated $ext image ($url, ${bytes.size}B)")
+                    return@withContext null
+                }
                 val file = File(dir, "$base.$ext")
                 if (file.exists() && file.length() > 0) return@withContext file.absolutePath
                 file.writeBytes(bytes)
@@ -87,6 +94,26 @@ class ImageStore(private val context: Context) {
                 f.delete()
             }
         }
+    }
+
+    /** 按格式结束标记判断图片是否完整下载，防 HTTP 200 截断导致的裂图。 */
+    private fun isComplete(bytes: ByteArray, ext: String): Boolean = when (ext) {
+        "png" -> bytes.size >= 12 &&
+            bytes[bytes.size - 8] == 0x49.toByte() && bytes[bytes.size - 7] == 0x45.toByte() &&
+            bytes[bytes.size - 6] == 0x4E.toByte() && bytes[bytes.size - 5] == 0x44.toByte() &&
+            bytes[bytes.size - 4] == 0xAE.toByte() && bytes[bytes.size - 3] == 0x42.toByte() &&
+            bytes[bytes.size - 2] == 0x60.toByte() && bytes[bytes.size - 1] == 0x82.toByte()
+        "jpg" -> bytes.size >= 2 &&
+            bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
+        "gif" -> bytes.isNotEmpty() && bytes[bytes.size - 1] == 0x3B.toByte()
+        "webp" -> runCatching {
+            // RIFF....WEBP：4 字节长度字段 = 文件总长 - 8
+            if (bytes.size < 12) return@runCatching false
+            val declared = (bytes[4].toInt() and 0xFF) or ((bytes[5].toInt() and 0xFF) shl 8) or
+                ((bytes[6].toInt() and 0xFF) shl 16) or ((bytes[7].toInt() and 0xFF) shl 24)
+            declared + 8 == bytes.size
+        }.getOrDefault(false)
+        else -> true
     }
 
     companion object {

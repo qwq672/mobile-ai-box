@@ -9,9 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -95,7 +92,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     vm: SettingsViewModel = viewModel(),
@@ -125,42 +122,11 @@ fun SettingsScreen(
     val snackbarHost = remember { SnackbarHostState() }
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
     val scope = rememberCoroutineScope()
-    // P7：设置页整理——开发者选项默认折叠；列表状态用于顶部导航锚点跳转
+    // 开发者选项默认折叠。
+    // 导航层（常驻搜索框 + 横向 chip）已移除：chip 只定位段头、横向截断制造噪音、
+    // 与右上角全局搜索图标功能重叠——定位能力收进 onOpenSearch 的全局搜索页。
     var devExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    // 段锚点：各段首个 item 的 key，导航 chip 点击后滚动定位
-    val sectionAnchors = listOf(
-        "常用" to "sec_common",
-        "外观" to "sec_appearance",
-        "对话" to "sec_chat",
-        "设备" to "sec_device",
-        "开发者" to "sec_dev",
-        "关于" to "sec_about"
-    )
-    // note 13：常驻搜索——按段标题+别名匹配，命中段高亮并滚动定位
-    var searchQuery by remember { mutableStateOf("") }
-    val searchAliases = mapOf(
-        "温度" to "sec_device", "电量" to "sec_device", "gguf" to "sec_dev",
-        "联网" to "sec_common", "搜索" to "sec_common", "主题" to "sec_appearance",
-        "字体" to "sec_appearance", "重置" to "sec_about", "日志" to "sec_dev",
-        "思考" to "sec_chat", "提示词" to "sec_chat"
-    )
-    val matchedAnchor = run {
-        val q = searchQuery.trim()
-        val lower = q.lowercase()
-        when {
-            q.isEmpty() -> null
-            else -> {
-                var hit = sectionAnchors.firstOrNull { it.first.contains(q, ignoreCase = true) }?.second
-                if (hit == null) {
-                    for ((alias, key) in searchAliases) {
-                        if (lower.contains(alias) || alias.contains(lower)) { hit = key; break }
-                    }
-                }
-                hit
-            }
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -180,21 +146,6 @@ fun SettingsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
-        // note 13：搜索命中段自动滚动定位
-        LaunchedEffect(matchedAnchor, devExpanded) {
-            val key = matchedAnchor ?: return@LaunchedEffect
-            if (key == "sec_dev") devExpanded = true
-            kotlinx.coroutines.delay(80)
-            val idx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.index ?: -1
-            val estimated = when (key) {
-                "sec_common" -> 1; "sec_appearance" -> 2; "sec_chat" -> 3
-                "sec_device" -> 5; "sec_dev" -> 7
-                "sec_about" -> if (devExpanded) 14 else 8; else -> 0
-            }
-            val target = if (idx >= 0) idx else estimated
-            val max = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            listState.animateScrollToItem(target.coerceIn(0, max))
-        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -203,61 +154,6 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            /* ============== 顶部导航锚点（P7 整理：一眼可见的分组入口） ============== */
-            stickyHeader(key = "sec_nav") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // note 13：常驻搜索框（段级定位 + 别名命中）
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("搜索设置（温度 / gguf / 联网…）", style = MaterialTheme.typography.labelMedium) },
-                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodyMedium
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        sectionAnchors.forEach { (label, key) ->
-                            val hit = matchedAnchor == key
-                            OutlinedButton(
-                                onClick = {
-                                    if (key == "sec_dev") devExpanded = true
-                                    scope.launch {
-                                        val idx = listState.layoutInfo.visibleItemsInfo
-                                            .firstOrNull { it.key == key }?.index ?: -1
-                                        val estimated = when (key) {
-                                            "sec_common" -> 1; "sec_appearance" -> 2; "sec_chat" -> 3
-                                            "sec_device" -> 5; "sec_dev" -> 7
-                                            "sec_about" -> if (devExpanded) 14 else 8; else -> 0
-                                        }
-                                        val target = if (idx >= 0) idx else estimated
-                                        val maxIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                        listState.animateScrollToItem(target.coerceIn(0, maxIndex))
-                                    }
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = if (hit) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    containerColor = if (hit) MaterialTheme.colorScheme.primaryContainer
-                                    else Color.Transparent
-                                )
-                            ) { Text(label, style = MaterialTheme.typography.labelMedium) }
-                        }
-                    }
-                }
-            }
-
             /* ============== 常用（所有子页入口统一走箭头） ============== */
             item(key = "sec_common") {
                 SectionHeader(icon = Icons.Outlined.Tune, title = "常用")
@@ -580,21 +476,28 @@ fun SettingsScreen(
                                 shape = MaterialTheme.shapes.small
                             )
                             Spacer(Modifier.size(6.dp))
-                            androidx.compose.foundation.layout.Row(
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf("自动" to 0, "64K" to 65536, "128K" to 131072, "384K" to 393216)
-                                    .forEach { (label, value) ->
+                            // 2×2 网格：之前 4 档挤一行在窄屏把 "64K" 竖排成 6/4/K，
+                            // 这是肉眼可见的硬伤。改成两行各两档，Text 锁 maxLines=1。
+                            val tokenPresets = listOf("自动" to 0, "64K" to 65536, "128K" to 131072, "384K" to 393216)
+                            for (row in 0..1) {
+                                androidx.compose.foundation.layout.Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                                ) {
+                                    for (col in 0..1) {
+                                        val (label, value) = tokenPresets[row * 2 + col]
                                         OutlinedButton(
                                             onClick = {
-                                                // 快捷档位同时刷新输入框文本，否则 state 不带 key 不会随 ui 值更新，
-                                                // 用户点完按钮会看到输入框还是旧值，误以为没生效。
                                                 maxTokensText.value = if (value > 0) value.toString() else ""
                                                 vm.onCloudMaxTokensChange(value)
                                             },
                                             modifier = Modifier.weight(1f)
-                                        ) { Text(label) }
+                                        ) {
+                                            Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
+                                }
+                                if (row == 0) Spacer(Modifier.size(6.dp))
                             }
                         }
                         HorizontalDivider()
@@ -1075,9 +978,15 @@ private fun QuickEntryRow(
     onClick: () -> Unit
 ) {
     ListItem(
-        headlineContent = { Text(title) },
+        headlineContent = { Text(title, maxLines = 1, style = MaterialTheme.typography.titleSmall) },
         supportingContent = {
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         },
         trailingContent = {
             Icon(

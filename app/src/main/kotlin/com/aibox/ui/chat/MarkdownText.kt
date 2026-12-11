@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -105,6 +106,8 @@ fun MarkdownText(
     lineHeight: Int = 24,
     /** 点击 `aibox:choices` 组件按钮时回调，一般用于直接把选项发给模型 */
     onChoice: (String) -> Unit = {},
+    /** 点击选项下方的「其他…自己输入」时回调，由上层弹自定义回答底部面板；null 则不显示该入口 */
+    onCustomChoice: (() -> Unit)? = null,
     /** 点击就地释义词 `{{?术语|释义}}` 时回调：(术语, 释义)，用于就地展开释义卡 */
     onAskTerm: (String, String) -> Unit = { _, _ -> },
     /**
@@ -414,6 +417,16 @@ fun MarkdownText(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
+                        }
+                    }
+                    // 自定义回答入口：选项不完全贴合时用户能自己说。只在最新可点消息显示，
+                    // 点击由上层弹底部面板（不常驻输入框，避免每条选项消息都挂一个输入框）。
+                    if (choicesEnabled && onCustomChoice != null) {
+                        TextButton(
+                            onClick = onCustomChoice,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("其他…自己输入", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

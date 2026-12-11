@@ -168,6 +168,14 @@ class CloudChatService(
         }.toMutableList()
         val richAnswer = runCatching { settings.richAnswer.first() }.getOrDefault(false)
         applyThinkingHint(history, thinkingLevel, richAnswer)
+        // 看图引导独立于"直观表达 Beta"：默认开启，让模型知道需要真实配图时能主动搜图。
+        // 之前挂在 richAnswer 下（默认关），等于功能写了但模型不知道能用。
+        if (IMAGE_AWARE_ENABLED) appendSystemHint(history, IMAGE_AWARE_HINT_CLOUD)
+        // 中途看图的会话级去重：同一张图（按本地路径）只注入一次，避免多轮累积污染上下文。
+        val injectedImages = mutableSetOf<String>()
+        // vision 能力由模型配置声明：不支持看图的多模态注入只会被忽略还白耗 token，
+        // 此时降级为纯文字 note（下面注入块里按此开关分支）。
+        val supportsVision = config.supportsVision
         var rounds = 0
         // 动态轮次上限：撞到 MAX_TOOL_ROUNDS 时询问用户是否继续；
         // 用户选继续则在本轮基础上再放宽 ROUNDS_PER_EXTEND 轮，最多累计 MAX_ROUNDS_HARD 轮防止无限循环。
@@ -215,6 +223,7 @@ class CloudChatService(
                 var success: Boolean
                 var hits: List<ToolHit> = emptyList()
                 var toolImages: List<String> = emptyList()
+                var imageCredits: List<String> = emptyList()
                 when (outcome) {
                     is Outcome.Success -> {
                         success = outcome.value.success
@@ -224,6 +233,7 @@ class CloudChatService(
                             ?.map { ToolHit(it.title, it.url, it.snippet) }
                             ?: emptyList()
                         toolImages = outcome.value.images
+                        imageCredits = outcome.value.imageCredits
                     }
                     is Outcome.Failure -> {
                         success = false
@@ -239,15 +249,35 @@ class CloudChatService(
                     images = toolImages
                 )) + "\n\n")
                 history.add(CloudMsg("tool", output, toolCallId = call.id))
-                // 中途看图：工具抓的图转 data URL 注入，供多模态模型下一轮参考。
-                // 单轮最多 MAX_TOOL_IMAGES 张，控制 token；本地/纯文本模型会忽略图片字段。
+                // 中途看图（完善版）：
+                // 1) 会话级去重，同一张图只注入一次；2) 带 imageCredits，模型能引用来源；
+                // 3) 用明确的"工具图片上下文"标记，不再伪装成用户自己发的图污染对话；
+                // 4) 模型不支持 vision 时降级成纯文字 note，不白耗 token。
                 if (toolImages.isNotEmpty()) {
-                    val dataUrls = toolImages.take(MAX_TOOL_IMAGES).mapNotNull(::toDataUrl)
-                    if (dataUrls.isNotEmpty()) {
+                    val fresh = toolImages.filter { injectedImages.add(it) }
+                    val picked = fresh.take(MAX_TOOL_IMAGES)
+                    if (picked.isNotEmpty() && supportsVision) {
+                        val dataUrls = picked.mapNotNull(::toDataUrl)
+                        if (dataUrls.isNotEmpty()) {
+                            val credits = imageCredits.take(picked.size)
+                                .filter { it.isNotBlank() }.distinct().joinToString("；")
+                            val creditLine = if (credits.isNotBlank()) "\n图片来源/许可：$credits" else ""
+                            history.add(CloudMsg(
+                                "user",
+                                "[工具图片上下文 · 非用户消息] 以下是「${call.name}」工具检索到的图片，" +
+                                    "请结合图片内容回答，引用时注明来源。$creditLine",
+                                images = dataUrls
+                            ))
+                        }
+                    } else if (picked.isNotEmpty()) {
+                        // 纯文本模型：只告知有图及来源，引导模型让用户查看或描述，不注入图片字段。
+                        val credits = imageCredits.take(picked.size)
+                            .filter { it.isNotBlank() }.distinct().joinToString("；")
+                        val creditLine = if (credits.isNotBlank()) " 来源：$credits" else ""
                         history.add(CloudMsg(
                             "user",
-                            "上面工具结果里附带的图片（请结合图片内容回答；若你不支持看图请忽略）。",
-                            images = dataUrls
+                            "[工具图片上下文 · 非用户消息] 工具「${call.name}」已检索到 ${picked.size} 张图片，已在聊天里显示为图片卡片，" +
+                                "但当前模型不支持看图。若回答需要图片信息，请请用户查看卡片或描述内容。$creditLine"
                         ))
                     }
                 }
@@ -326,13 +356,17 @@ class CloudChatService(
         val richHint = if (richAnswer) RICH_ANSWER_HINT_CLOUD else ""
         val finalHint = listOfNotNull(hint, richHint.takeIf { it.isNotBlank() })
             .joinToString("\n\n").takeIf { it.isNotBlank() } ?: return
+        appendSystemHint(history, finalHint)
+    }
+
+    /** 把一段提示追加到 system message（无则新建），供多个独立 hint 复用。 */
+    private fun appendSystemHint(history: MutableList<CloudMsg>, hint: String) {
+        if (hint.isBlank()) return
         val idx = history.indexOfFirst { it.role == "system" }
         if (idx >= 0) {
-            history[idx] = history[idx].copy(
-                content = history[idx].content.trimEnd() + "\n\n" + finalHint
-            )
+            history[idx] = history[idx].copy(content = history[idx].content.trimEnd() + "\n\n" + hint)
         } else {
-            history.add(0, CloudMsg(role = "system", content = finalHint))
+            history.add(0, CloudMsg(role = "system", content = hint))
         }
     }
 
@@ -340,8 +374,14 @@ class CloudChatService(
         "（直观表达）可用轻量可视化让回答更清楚，但只在有助理解时用，别每轮都塞，也不要用图代替文字：" +
             "值得解释的词写成 {{?术语|一句话释义}}（App 渲染成可点虚线词）；" +
             "步骤/对比/利弊分别用 ```aibox:steps / aibox:compare / aibox:proscons 代码块；" +
-            "数值比例写成 {{bar:70}}；层级关系优先用 ```mermaid 的 mindmap 语法，其它 mermaid 图本机不支持请改用结构卡或表格；" +
-            "需要真实配图时可调用「图片搜索」工具按关键词找公开图、或用「URL 阅读器」抓网页图片链接，拿到直链后用 ![描述](图片URL) 放进正文，只在有助理解时配图、别堆图。"
+            "数值比例写成 {{bar:70}}；层级关系优先用 ```mermaid 的 mindmap 语法，其它 mermaid 图本机不支持请改用结构卡或表格。"
+
+    /** 看图引导（独立于 Beta，默认开）：需要真实配图时主动搜图；操作步骤类问题不必配图。 */
+    private const val IMAGE_AWARE_ENABLED = true
+    private val IMAGE_AWARE_HINT_CLOUD =
+        "（配图）当实体外观、场景示意等确实有助理解时，可调用「图片搜索」工具按关键词找公开图，" +
+            "拿到结果后用 ![描述](图片URL) 放进正文，并在回答里注明来源；" +
+            "操作步骤/纯逻辑类问题不必配图，用文字讲清即可，不要为凑图而配图。"
 
     /** 本地文件 / content URI → data URL；已是 data:/http(s) 直接返回。 */
     private fun toDataUrl(pathOrUri: String): String? {

@@ -1647,11 +1647,16 @@ private fun MessageItem(
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
-    // 就地释义卡：点击虚线词后在本条消息下方展开（不打断阅读、不发新消息）
+    // 释义面板：点击虚线词后从底部弹出（与加号菜单/模型添加菜单同款 ModalBottomSheet）。
     var expandedTerm by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val termSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val handleAskTerm: (String, String) -> Unit = { term, gloss ->
-        if (onAskTerm != null) onAskTerm(term, gloss) else expandedTerm = term to gloss
+        expandedTerm = term to gloss
     }
+    // 自定义回答面板：选项下面的「其他…自己输入」走同款底部面板，输入框不常驻。
+    var customChoiceOpen by remember { mutableStateOf(false) }
+    var customChoiceText by remember { mutableStateOf("") }
+    val customChoiceSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 结构化时间线；旧消息没有 parts 时按正文解析（思考 / 工具标记）
     val parts = remember(m.content, m.parts) {
         if (m.parts.isNotEmpty()) m.parts else parseTimeline(m.content)
@@ -1722,6 +1727,7 @@ private fun MessageItem(
                         streaming = animate,
                         reduceMotion = reduceMotion,
                         onChoice = onChoice,
+                        onCustomChoice = { customChoiceOpen = true },
                         onAskTerm = handleAskTerm,
                         choicesEnabled = choicesEnabled,
                         htmlPreview = htmlPreview,
@@ -1751,59 +1757,12 @@ private fun MessageItem(
                                 streaming = animate,
                                 reduceMotion = reduceMotion,
                                 onChoice = onChoice,
+                                onCustomChoice = { customChoiceOpen = true },
                                 onAskTerm = handleAskTerm,
                                 choicesEnabled = choicesEnabled,
                                 htmlPreview = htmlPreview
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // 就地释义卡：点击正文里的虚线词后原地展开，不打断阅读、不发新消息
-        if (!isUser && expandedTerm != null) {
-            val (term, gloss) = expandedTerm!!
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(
-                        term,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (gloss.isNotBlank()) {
-                        Text(
-                            gloss,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    Row(
-                        Modifier.padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            "继续追问",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable {
-                                expandedTerm = null
-                                onChoice("请解释「$term」在这段话里的含义和用法。")
-                            }
-                        )
-                        Text(
-                            "关闭",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { expandedTerm = null }
-                        )
                     }
                 }
             }
@@ -1885,6 +1844,75 @@ private fun MessageItem(
         }
     }
     }
+
+    // 虚线词释义面板：与加号菜单/模型添加菜单同款底部面板，全 App 一种交互形态。
+    if (expandedTerm != null) {
+        val (term, gloss) = expandedTerm!!
+        ModalBottomSheet(
+            onDismissRequest = { expandedTerm = null },
+            sheetState = termSheetState
+        ) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                Text(
+                    "释义 · $term",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+                )
+                if (gloss.isNotBlank()) {
+                    Text(
+                        gloss,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                    )
+                }
+                SheetActionRow(
+                    icon = Icons.Outlined.Psychology,
+                    title = "继续追问",
+                    subtitle = "请模型解释「$term」在这段话里的含义和用法",
+                    onClick = {
+                        expandedTerm = null
+                        onChoice("请解释「$term」在这段话里的含义和用法。")
+                    }
+                )
+            }
+        }
+    }
+
+    // 自定义回答面板：选项不完全贴合时用户自己输入，走和点 A/B/C 同一个 onChoice 发送通道。
+    if (customChoiceOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { customChoiceOpen = false; customChoiceText = "" },
+            sheetState = customChoiceSheetState
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("自定义回答", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = customChoiceText,
+                    onValueChange = { customChoiceText = it },
+                    placeholder = { Text("输入你想回答的内容…") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 6
+                )
+                Button(
+                    onClick = {
+                        val text = customChoiceText.trim()
+                        if (text.isNotBlank()) onChoice(text)
+                        customChoiceOpen = false
+                        customChoiceText = ""
+                    },
+                    enabled = customChoiceText.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("发送") }
+                Spacer(Modifier.padding(bottom = 8.dp))
+            }
+        }
+    }
 }
 
 /** 助手消息时间线：思考 / 工具 / 正文按出现顺序交错渲染。 */
@@ -1894,6 +1922,7 @@ private fun AssistantParts(
     streaming: Boolean,
     reduceMotion: Boolean = false,
     onChoice: (String) -> Unit,
+    onCustomChoice: (() -> Unit)? = null,
     onAskTerm: (String, String) -> Unit = { _, _ -> },
     choicesEnabled: Boolean = true,
     htmlPreview: Boolean = false,
@@ -1915,6 +1944,7 @@ private fun AssistantParts(
                         text = part.text,
                         color = MaterialTheme.colorScheme.onSurface,
                         onChoice = onChoice,
+                        onCustomChoice = onCustomChoice,
                         onAskTerm = onAskTerm,
                         choicesEnabled = choicesEnabled,
                         streaming = streaming,

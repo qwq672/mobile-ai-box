@@ -785,7 +785,10 @@ class ChatViewModel : ViewModel() {
                 // 回填本轮输出与工具结果，让模型继续基于真实结果作答。
                 // 图片以元数据形式告知（本地模型无 vision 也能"知道有图"）；云端链路另走 data URL 注入。
                 val imageNote = if (images.isNotEmpty()) {
-                    "\n[本轮工具已获取 ${images.size} 张图片，已在聊天里显示为图片卡片；如需引用请描述其内容或让用户查看。]"
+                    val credits = imageCredits.filter { it.isNotBlank() }.distinct().joinToString("；")
+                    val creditPart = if (credits.isNotBlank()) " 来源：$credits" else ""
+                    "\n[本轮工具已获取 ${images.size} 张图片，已在聊天里显示为图片卡片；" +
+                        "本地模型无法看图，如需引用请让用户查看卡片或描述内容。$creditPart]"
                 } else ""
                 conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
                 conv += ChatMessage(

@@ -47,7 +47,11 @@ import com.aibox.ui.tool.toolIcon
  */
 @Composable
 fun ToolPartRow(part: MsgPart) {
-    var expanded by remember(part.toolName, part.output) { mutableStateOf(false) }
+    // 有图时默认展开：之前图在折叠区里、默认收起，等于"搜到了但没显示出来"。
+    // 图片是最直观的结果，默认可见；纯文本工具结果仍保持收起，不打断正文。
+    var expanded by remember(part.toolName, part.output, part.images) {
+        mutableStateOf(part.images.isNotEmpty())
+    }
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val hits = remember(part.hits) {
         part.hits.map { SearchResultItem(it.title, it.url, it.snippet) }

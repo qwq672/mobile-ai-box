@@ -88,21 +88,27 @@ class ImageSearchTool(
         params: Map<String, Any>,
         context: ToolContext
     ): Outcome<ToolResult> = withContext(Dispatchers.IO) {
-        val query = (params["query"] as? String)?.takeIf { it.isNotBlank() }
+        val rawQuery = (params["query"] as? String)?.takeIf { it.isNotBlank() }
             ?: return@withContext Outcome.Failure("Missing query")
 
         val opts = runCatching { toolSettingsRepository?.getOptions(id) }.getOrNull().orEmpty()
         val optionMax = opts["max_results"]?.toIntOrNull()?.coerceIn(3, 5) ?: 4
         val maxResults = (params["max_results"] as? Number)?.toInt()?.coerceIn(3, 5) ?: optionMax
 
-        LogSystem.info(TAG, "ImageSearch: query=$query, max=$maxResults")
+        // 查询归一化：模型常把整句问句当 query 传给图源（实测「github怎么用issue」
+        // 在 Bing 图片 0 结果，压成「github issue」后有 24 张）。图源要的是关键词不是问句。
+        val query = normalizeQuery(rawQuery)
+        LogSystem.info(TAG, "ImageSearch: raw=$rawQuery, normalized=$query, max=$maxResults")
 
         var usedSource = ""
         var results: List<SearchResultItem> = emptyList()
         for (source in SOURCES) {
-            val r = runCatching { source.fetch(query, maxResults) }.getOrElse { emptyList() }
-            if (r.isNotEmpty()) {
-                results = r
+            val fetched = runCatching { source.fetch(query, maxResults) }.getOrElse { emptyList() }
+            // 相关性过滤：去掉标题/来源与查询词完全不沾边的结果（实测英文 query
+            // 曾返回「姚晨武林外传」的知乎图）。保留至少一个词命中或 CC 权威源。
+            val filtered = fetched.filter { relevant(it, query) || source.isTrusted }
+            if (filtered.isNotEmpty()) {
+                results = filtered.take(maxResults)
                 usedSource = source.name
                 break
             }
@@ -122,15 +128,22 @@ class ImageSearchTool(
         // 落盘：把搜到的图片 URL 下载到本地，UI 与 vision 用本地路径，绕开二次网络加载失败
         val localPaths = imageStore?.saveAll(results.map { it.url }, maxResults).orEmpty()
 
+        // 随机图兜底（LoremFlickr）是"关键词随机图"，结果并不真的贴合语境——
+        // 只在 UI 卡片里展示给用户参考，绝不写进 Markdown 正文让模型引用，否则"结果对"崩盘。
+        val isFallback = usedSource.contains("LoremFlickr")
         val output = buildString {
             appendLine("图片搜索「$query」（来源: $usedSource，共 ${results.size} 张）：")
             results.forEachIndexed { i, img ->
                 appendLine("${i + 1}. ${img.title}")
                 appendLine("   图片URL: ${img.url}")
                 if (img.snippet.isNotBlank()) appendLine("   来源: ${img.snippet}")
-                appendLine("   Markdown: ![${img.title}](${img.url})")
+                if (!isFallback) appendLine("   Markdown: ![${img.title}](${img.url})")
             }
-            appendLine("提示：如适合，可在回答中用上面的 Markdown 图片链接把图片放进正文；图片也可在结果卡片里直接查看。")
+            if (isFallback) {
+                appendLine("提示：本次仅命中关键词随机图（不是精确配图），结果-card 可供用户参考，但不要在正文里把它当作该主题的准确配图引用。")
+            } else {
+                appendLine("提示：如适合，可在回答中用上面的 Markdown 图片链接把图片放进正文；图片也可在结果卡片里直接查看。")
+            }
         }
 
         LogSystem.info(TAG, "ImageSearch done: source=$usedSource, count=${results.size}, saved=${localPaths.size}")
@@ -150,6 +163,36 @@ class ImageSearchTool(
     private interface ImageSource {
         val name: String
         fun fetch(query: String, max: Int): List<SearchResultItem>
+        /** 权威/CC 图源：自带图注与许可，结果本身就可信，可跳过相关性过滤。 */
+        val isTrusted: Boolean get() = false
+    }
+
+    /**
+     * 查询归一化：把自然语言问句压成适合图片搜索的关键词短语。
+     * 只做保守处理，不猜语义——去掉疑问词/语气词、按空白切词，保留 2~6 个核心词。
+     */
+    private fun normalizeQuery(raw: String): String {
+        var q = raw.trim()
+        // "X怎么用Y" / "X如何使用Y" → "X Y"（实测 github怎么用issue → github issue）
+        q = q.replace(Regex("([\\w\\u4e00-\\u9fa5]+)(怎么用|怎么使用|如何使用|怎样用|的使用)"), "$1 ")
+        q = q.replace(Regex("(怎么用|怎么使用|如何使用|怎样用)([\\w\\u4e00-\\u9fa5]+)"), " $2")
+        val stopWords = listOf(
+            "怎么", "如何", "什么是", "是什么", "为什么", "帮我", "请问", "教程", "怎样", "求解", "呢", "吗", "的"
+        )
+        stopWords.forEach { q = q.replace(it, " ") }
+        // 英文疑问短语
+        q = q.replace(Regex("(?i)\\b(how to|what is|how do i|tutorial|example of)\\b"), " ")
+        val tokens = q.split(Regex("[\\s,，。？?！!、:：]+")).filter { it.length >= 2 }
+        return (tokens.ifEmpty { listOf(raw.trim()) }).take(6).joinToString(" ").ifBlank { raw.trim() }
+    }
+
+    /** 轻量相关性：查询词命中标题/来源任一即保留；纯兜底源（随机图）永不命中。 */
+    private fun relevant(item: SearchResultItem, query: String): Boolean {
+        if (item.snippet.contains("LoremFlickr")) return false
+        val hay = (item.title + " " + item.snippet).lowercase()
+        val terms = query.split(" ").filter { it.length >= 2 }
+        if (terms.isEmpty()) return true
+        return terms.any { hay.contains(it.lowercase()) }
     }
 
     /**
@@ -182,6 +225,7 @@ class ImageSearchTool(
 
     private object WikimediaSource : ImageSource {
         override val name = "Wikimedia Commons"
+        override val isTrusted = true
         override fun fetch(query: String, max: Int): List<SearchResultItem> {
             val url = "https://commons.wikimedia.org/w/api.php?action=query" +
                 "&generator=search&gsrsearch=${URLEncoder.encode(query, "UTF-8")}" +
@@ -211,6 +255,7 @@ class ImageSearchTool(
 
     private object OpenverseSource : ImageSource {
         override val name = "Openverse"
+        override val isTrusted = true
         override fun fetch(query: String, max: Int): List<SearchResultItem> {
             val url = "https://api.openverse.org/v1/images/?q=${URLEncoder.encode(query, "UTF-8")}" +
                 "&page_size=$max&license_type=commercial,modification"
