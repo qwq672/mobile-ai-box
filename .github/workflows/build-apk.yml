@@ -355,9 +355,13 @@ jobs:
           set -euo pipefail
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            openjdk-21-jdk-headless unzip wget git make build-essential ca-certificates
-          JDK_DIR=$(dirname "$(dirname "$(readlink -f "$(which javac)")")")
+            openjdk-17-jdk-headless unzip wget git make build-essential ca-certificates
+          # 项目所有模块 sourceCompatibility=VERSION_17，Gradle toolchain 必须看到 JDK 17；
+          # 之前误装 JDK 21 导致 ':plugin-api:compileReleaseJavaWithJavac' 找不到 toolchain 而失败。
+          JDK_DIR=/usr/lib/jvm/java-17-openjdk-amd64
+          test -x "$JDK_DIR/bin/javac" || JDK_DIR=$(dirname "$(dirname "$(readlink -f "$(which javac)")")")
           echo "JAVA_HOME=$JDK_DIR" >> "$GITHUB_ENV"
+          echo "$JDK_DIR/bin" >> "$GITHUB_PATH"
           java -version
 
       - name: Install Android SDK / NDK / CMake
