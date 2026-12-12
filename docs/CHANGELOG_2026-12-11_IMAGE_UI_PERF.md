@@ -28,3 +28,19 @@
 
 ## 边界
 不碰蓝强调色；不动并行开发者的 infra/plugin 边界；需真机验证的 NPU/NPU 统一包仅列入计划。
+
+---
+
+## 追加：hosted NPU 构建链路实测与修复（2026-12-11 晚）
+
+**背景**：用户要求默认出带 Hexagon 的 APK。核实发现普通包 `AIBOX_NPU=OFF` → `assets/hexagon/` 为空 → `isBackendAvailable(NPU)=false`，选了 NPU 也会被跳过。fallback 链里 NPU 已排第一，只要把 skel 打进包即可零设置走 NPU。但 hosted NPU 路径在本仓库历史 60+ 次 run 中从未跑通过。
+
+**实测过程**（workflow_dispatch `build_npu_hosted=true`）：
+- run 48802434169：Build native (host) 失败——hosted job 装 JDK 21，项目全部模块 `sourceCompatibility=VERSION_17`，Gradle toolchain 找不到 JDK 17。
+- 修复 #1（commit 216ed62）：JDK 21→17 + 硬编码路径。run 48803719990 仍失败——容器 apt 源（Ubuntu 26.04）无 `openjdk-17-jdk-headless` 包（`E: Unable to locate package`）。
+- 修复 #2（commit 7190176）：改用 `actions/setup-java@v4` 装 Temurin 17（与普通构建 job 一致），apt 只装其它构建工具。run 48804481087 全部 16 步 success（含 Build HTP skels / Collect skels / Verify APK）——本仓库历史首次跑通 hosted NPU 构建。产物 aibox-hexagon-hosted-206.apk，内含 5 套 libggml-htp-v{73,75,79,81,85}.so + libggml-hexagon.so，版本 v261209-1。
+
+**关键结论（不盲改默认）**：
+- NPU 只对高通骁龙 + FastRPC 设备生效，非高通设备带 skel 纯增大 APK（v73/v75/v79/v81/v85 五套）。
+- "NPU 更快"在本仓库无真机实测数据；计划笔记注明"需真机对比 PP/TG"。TG 阶段未必优于 Vulkan。
+- 保持普通包为默认；带 Hexagon 的包单独产出供真机对比，确认更快更省后再决定是否切默认。
