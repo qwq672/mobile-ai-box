@@ -190,18 +190,6 @@ fun SettingsScreen(
                             subtitle = "本地模型 / 云端模型 / 下载源与搜索下载",
                             onClick = onOpenModels
                         )
-                        HorizontalDivider()
-                        QuickEntryRow(
-                            title = "数据导入与导出",
-                            subtitle = "备份对话 / 云端模型 / 设置 / 图片；导入 DeepSeek / ChatGPT / AIBox 备份",
-                            onClick = onOpenDataManagement
-                        )
-                        HorizontalDivider()
-                        QuickEntryRow(
-                            title = "重置设置",
-                            subtitle = "按分类重置 / 重置所有设置（带确认）",
-                            onClick = onOpenReset
-                        )
                     }
                 }
             }
@@ -533,12 +521,57 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 权限 ============== */
-            item {
-                SectionHeader(icon = Icons.Outlined.Lock, title = "权限")
+            /* ============== 数据与安全（概念稿 5 组之一：数据导入导出 + 重置 + 权限） ============== */
+            item(key = "sec_data_security") {
+                SectionHeader(icon = Icons.Outlined.Lock, title = "数据与安全")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        QuickEntryRow(
+                            title = "数据导入与导出",
+                            subtitle = "备份对话 / 云端模型 / 设置 / 图片；导入 DeepSeek / ChatGPT / AIBox 备份",
+                            onClick = onOpenDataManagement
+                        )
+                        HorizontalDivider()
+                        QuickEntryRow(
+                            title = "重置设置",
+                            subtitle = "按分类重置 / 重置所有设置（带确认）",
+                            onClick = onOpenReset
+                        )
+                    }
+                }
+                Spacer(Modifier.size(12.dp))
                 PermissionsCard()
             }
 
+            /* ============== 开发者选项入口（默认折叠） ==============
+             * 概念稿分组减法：设备状态 / 热管理 / 实验 / 诊断 / 调试 / 日志都是低频项，
+             * 统一收进这个折叠区；主页只留 常用 / 对话 / 外观 / 数据与安全 / 关于 五个高频组。 */
+            item(key = "sec_dev") {
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = { devExpanded = !devExpanded }),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("开发者选项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("设备状态 · 热管理 · 实验 · 诊断 · 调试 · 日志", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(if (devExpanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if (devExpanded) {
             /* ============== 设备状态（A2 ThermalMonitorCard + 综合状态） ============== */
             item(key = "sec_device") {
                 SectionHeader(icon = Icons.Outlined.Memory, title = "设备状态")
@@ -627,27 +660,7 @@ fun SettingsScreen(
                 }
             }
 
-            /* ============== 开发者选项（默认折叠，展开后含实验/HTML/诊断/推理/调试/日志） ============== */
-            item(key = "sec_dev") {
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = { devExpanded = !devExpanded }),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.size(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("开发者选项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text("实验功能 · 页面预览 · 诊断 · 推理框架 · 调试 · 日志（6 项）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(if (devExpanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-            if (devExpanded) {
-                /* ============== 实验功能（开发者组·弱化） ============== */
+            /* ============== 实验功能（开发者组·弱化） ============== */
                 item {
                     DeveloperHeader("实验功能")
                     SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能", muted = true)

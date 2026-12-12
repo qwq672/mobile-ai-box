@@ -17,7 +17,10 @@ import com.aibox.infra.benchmark.BenchmarkSample
 import com.aibox.infra.benchmark.BenchmarkSpec
 import com.aibox.infra.benchmark.ComparisonProgress
 import com.aibox.util.log.LogSystem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,6 +72,40 @@ class BenchmarkViewModel : ViewModel() {
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    /**
+     * 当前运行任务句柄。用于：
+     * - 用户点「停止」时取消协程（native 推理挂住时 flow.collect 可被取消）；
+     * - 看门狗超时强制收尾，杜绝永远停在"测试中"。
+     */
+    private var runJob: Job? = null
+
+    /**
+     * 看门狗：单次基准最长允许时间。超过即强制复位 running，避免 native 层
+     * 不发 done chunk 时 flow.collect 永久挂住。基础档按后端数放宽，高级档固定。
+     */
+    private fun startWatchdog(job: Job, timeoutMs: Long) {
+        viewModelScope.launch {
+            delay(timeoutMs)
+            if (job.isActive) {
+                LogSystem.warn(TAG, "benchmark watchdog: cancel hung run after ${timeoutMs}ms")
+                job.cancel()
+            }
+        }
+    }
+
+    /** 用户主动停止 / 看门狗触发的收尾。 */
+    fun stop() {
+        val job = runJob ?: return
+        job.cancel()
+        runJob = null
+        system.setRunning(false)
+        _ui.value = _ui.value.copy(
+            running = false,
+            progress = null,
+            infoMessage = "已停止基准测试"
+        )
+    }
 
     init {
         viewModelScope.launch {
@@ -181,7 +218,7 @@ class BenchmarkViewModel : ViewModel() {
         )
         system.setRunning(true)
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
                 val baseConfig = buildConfig()
                 val results = mutableListOf<BenchmarkResult>()
@@ -257,14 +294,22 @@ class BenchmarkViewModel : ViewModel() {
                     latestResults = results.toList(),
                     infoMessage = "完成：${results.size} 项（${results.count { !it.failed }} 成功，${results.count { it.failed }} 失败）"
                 )
+            } catch (t: CancellationException) {
+                // 用户停止或看门狗取消：状态由 stop() 统一收尾，这里不覆盖为错误
+                LogSystem.info(TAG, "run() cancelled")
             } catch (t: Throwable) {
                 LogSystem.error(TAG, "run() threw: ${t.message}", t)
                 _ui.value = _ui.value.copy(errorMessage = "运行失败: ${t.message}")
             } finally {
                 system.setRunning(false)
+                runJob = null
                 _ui.value = _ui.value.copy(running = false, progress = null)
             }
         }
+        runJob = job
+        // 看门狗：按后端数 + PP/TG 规模给上限，最少 3 分钟，防止 native 挂死永久停在"测试中"
+        val budgetMs = (3L * 60 * 1000) + backendNames.size * 60_000L + (pp.toLong() + tg) * 200L
+        startWatchdog(job, budgetMs)
     }
 
     /**
@@ -294,7 +339,7 @@ class BenchmarkViewModel : ViewModel() {
         )
         system.setRunning(true)
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             var loaded: LoadedModel? = null
             try {
                 val backend = container.backendManager.getBackend(backendName)
@@ -344,17 +389,27 @@ class BenchmarkViewModel : ViewModel() {
                     report = report,
                     infoMessage = "高级测试完成：${report.totalSamples} 个采样点",
                 )
+            } catch (t: CancellationException) {
+                LogSystem.info(TAG, "runAdvanced() cancelled")
             } catch (t: Throwable) {
                 LogSystem.error(TAG, "runAdvanced() threw: ${t.message}", t)
                 _ui.value = _ui.value.copy(errorMessage = "高级测试失败: ${t.message}")
             } finally {
                 loaded?.let { handle ->
-                    withContext(Dispatchers.IO) { runCatching { container.backendManager.getBackend(backendName)?.unload(handle) } }
+                    // 取消时 unload 也可能挂住，加 runCatching + 独立上下文，不影响收尾
+                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                        runCatching { container.backendManager.getBackend(backendName)?.unload(handle) }
+                    }
                 }
                 system.setRunning(false)
+                runJob = null
                 _ui.value = _ui.value.copy(running = false, progress = null)
             }
         }
+        runJob = job
+        // 高级档采样耗时更长，看门狗给足上限（至少 4 分钟 + 采样规模）
+        val budgetMs = 4L * 60 * 1000 + (pp.toLong() + tg) * 400L
+        startWatchdog(job, budgetMs)
     }
 
     fun clearHistory() {

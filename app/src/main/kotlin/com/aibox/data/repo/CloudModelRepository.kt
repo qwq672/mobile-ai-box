@@ -105,6 +105,22 @@ class CloudModelRepository(private val context: Context) {
     }
 
     /**
+     * 删除整个供应商分组（providerId + baseUrl）。供应商卡上的"删除"走这里，
+     * 一次删掉该供应商下展开出的所有模型 profile，避免只删一条留下半组孤儿。
+     * 若当前激活项在被删组内，清掉 active。
+     */
+    suspend fun deleteGroup(providerId: String, baseUrl: String) {
+        context.cloudModelsDataStore.edit { p ->
+            val removed = decode(p[profilesKey]).filter {
+                it.providerId == providerId && it.baseUrl.trim() == baseUrl.trim()
+            }
+            val removedIds = removed.map { it.id }.toSet()
+            p[profilesKey] = json.encodeToString(decode(p[profilesKey]).filterNot { it.id in removedIds })
+            if (p[activeKey]?.toLongOrNull() in removedIds) p.remove(activeKey)
+        }
+    }
+
+    /**
      * 取同一供应商下的全部模型（按 providerId + baseUrl 归组）。
      * 编辑页用它回填"多模型列表"，实现"一个供应商配多个模型"。
      */

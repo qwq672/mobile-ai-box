@@ -123,6 +123,11 @@ fun ModelsScreen(
     var renameTarget by remember { mutableStateOf<ModelInfo?>(null) }
     var renameText by remember { mutableStateOf("") }
 
+    // 云端供应商卡的"选模型"底部面板：值为点开的供应商显示名；null=关闭
+    var modelPickerProvider by remember { mutableStateOf<String?>(null) }
+    // 待删除的云端供应商（显示名 + 组），确认后整组删除
+    var cloudDeleteGroup by remember { mutableStateOf<Pair<String, List<com.aibox.data.repo.CloudModelProfile>>?>(null) }
+
     // P4-A：批量管理态。仅作用于已下载的本地模型（云端模型结构不同，保持单删）。
     var manageMode by remember { mutableStateOf(false) }
     var selectedLocalIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -247,7 +252,7 @@ fun ModelsScreen(
                 SectionHeader(
                     icon = Icons.Outlined.Cloud,
                     title = "云端 LLM",
-                    count = ui.cloudModels.count { !it.isImage }
+                    count = ui.cloudModels.filter { !it.isImage }.map { it.displayProviderName }.distinct().size
                 )
             }
             val llmByProvider = ui.cloudModels.filter { !it.isImage }
@@ -280,30 +285,19 @@ fun ModelsScreen(
                     }
                 }
             } else {
-                llmByProvider.forEach { (providerName, profiles) ->
-                    stickyHeader(key = "provider_$providerName") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                providerName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
-                        }
-                    }
-                    items(items = profiles, key = { "cloud_${it.id}" }) { profile ->
-                        CloudModelCard(
-                            profile = profile,
-                            isActive = ui.activeCloudId == profile.id,
-                            onActivate = { vm.activateCloud(profile) },
-                            onEdit = { onEditCloudModel(profile.id) },
-                            onDelete = { vm.deleteCloud(profile) },
-                            onToggleVisible = { vm.setCloudVisible(profile.id, !profile.visible) }
-                        )
-                    }
+                // 一个供应商一张卡（模型页共识 §2/§3）：
+                // 卡片只表达"这个供应商"，点卡片打开底部面板列出它名下的模型供选择当前使用。
+                // 不再把每个模型平铺成一张卡——那会把 DeepSeek 的 flash / pro 拆成两行，
+                // 既和供应商概念重复，也让列表变长、卡片看起来"各玩各的"。
+                items(items = llmByProvider.toList(), key = { "provider_${it.first}" }) { (providerName, profiles) ->
+                    CloudProviderCard(
+                        providerName = providerName,
+                        profiles = profiles,
+                        activeCloudId = ui.activeCloudId,
+                        onOpenPicker = { modelPickerProvider = providerName },
+                        onEdit = { profiles.firstOrNull()?.let { onEditCloudModel(it.id) } },
+                        onDelete = { cloudDeleteGroup = providerName to profiles }
+                    )
                 }
             }
 
@@ -606,6 +600,105 @@ fun ModelsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { batchDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 云端供应商卡 → 选模型底部面板：列出该供应商名下所有模型，点选即设为当前使用
+    modelPickerProvider?.let { providerName ->
+        val group = ui.cloudModels.filter { !it.isImage && it.displayProviderName == providerName }
+        ModalBottomSheet(
+            onDismissRequest = { modelPickerProvider = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    "$providerName · 选择模型",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+                )
+                Text(
+                    "点选后即设为当前使用的模型；隐藏的模型仍保留配置，可随时恢复。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
+                )
+                group.forEach { profile ->
+                    val active = ui.activeCloudId == profile.id
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                vm.activateCloud(profile)
+                                modelPickerProvider = null
+                            }
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                profile.model,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!profile.visible) {
+                                Text(
+                                    "已隐藏",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (active) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = "使用中",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            IconButton(onClick = { vm.setCloudVisible(profile.id, !profile.visible) }) {
+                                Icon(
+                                    if (profile.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                    contentDescription = if (profile.visible) "隐藏" else "显示",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 云端供应商整组删除确认
+    cloudDeleteGroup?.let { (providerName, profiles) ->
+        AlertDialog(
+            onDismissRequest = { cloudDeleteGroup = null },
+            title = { Text("删除供应商「$providerName」？") },
+            text = {
+                Text(
+                    "将删除该供应商下全部 ${profiles.size} 个模型配置；当前若正在使用，会同时关闭云端。" +
+                        "此操作不影响历史会话记录。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    profiles.firstOrNull()?.let { vm.deleteCloudGroup(it.providerId, it.baseUrl) }
+                    cloudDeleteGroup = null
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cloudDeleteGroup = null }) { Text("取消") }
             }
         )
     }
@@ -994,7 +1087,64 @@ internal fun formatSpeed(bytesPerSecond: Long): String = when {
 }
 
 /**
- * 云端模型卡片：三类模型统一骨架（见 UnifiedModelCard）。
+ * 云端供应商卡：一个供应商一张卡（模型页共识 §2/§3）。
+ *
+ * 与旧的 [CloudModelCard] 区别：旧版把同一供应商展开的每个模型平铺成一张卡，
+ * 列表又长又重复；新版一张卡代表一个供应商，点卡片打开底部面板选"当前使用的模型"。
+ * 卡内仍走 [UnifiedModelCard] 骨架，只换槽内内容：
+ * - 副信息槽：模型数 + 当前模型摘要；
+ * - 状态槽：该组有激活模型则"使用中" chip（不独占行）；
+ * - 操作槽：编辑 / 删除整组。
+ */
+@Composable
+private fun CloudProviderCard(
+    providerName: String,
+    profiles: List<com.aibox.data.repo.CloudModelProfile>,
+    activeCloudId: Long,
+    onOpenPicker: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val activeInGroup = profiles.firstOrNull { it.id == activeCloudId }
+    val allHidden = profiles.isNotEmpty() && profiles.all { !it.visible }
+    val subtitle = buildString {
+        append("${profiles.size} 个模型")
+        if (activeInGroup != null) {
+            append(" · 当前 ").append(activeInGroup.model)
+        } else if (profiles.isNotEmpty()) {
+            append(" · ").append(profiles.first().model)
+        }
+    }
+    val status = when {
+        activeInGroup != null -> "使用中"
+        allHidden -> "已隐藏"
+        else -> null
+    }
+    UnifiedModelCard(
+        title = providerName,
+        subtitle = subtitle,
+        icon = Icons.Outlined.Cloud,
+        isActive = activeInGroup != null,
+        statusChip = status,
+        onClick = onOpenPicker,
+        actions = {
+            IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Outlined.Edit, contentDescription = "编辑供应商", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "删除供应商",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    )
+}
+
+/**
+ * 云端模型卡片（保留：供需要"单模型直接展示"的场景复用；当前主列表已改用 [CloudProviderCard]）。
  *
  * 假能力徽章修复（模型页共识 §5）：supportsAudio / builtinWebSearch / builtinUrlReader
  * 运行时全链路无消费，不再作为"能力"展示；只有 supportsVision 是真实契约，

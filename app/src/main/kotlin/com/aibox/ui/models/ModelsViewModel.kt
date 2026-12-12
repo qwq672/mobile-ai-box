@@ -452,6 +452,21 @@ class ModelsViewModel : ViewModel() {
         }
     }
 
+    /** 删除整个供应商分组（供应商卡上的删除：一次删掉该组所有模型）。 */
+    fun deleteCloudGroup(providerId: String, baseUrl: String) {
+        viewModelScope.launch {
+            runCatching {
+                val active = container.cloudModelRepository.list().firstOrNull {
+                    it.id == _ui.value.activeCloudId
+                }
+                val activeInGroup = active != null &&
+                    active.providerId == providerId && active.baseUrl.trim() == baseUrl.trim()
+                container.cloudModelRepository.deleteGroup(providerId, baseUrl)
+                if (activeInGroup) engine.setCloudEnabled(false)
+            }.onFailure { LogSystem.warn("aibox.ui.models", "deleteCloudGroup failed: ${it.message}") }
+        }
+    }
+
     /** 切换云端模型的显示/隐藏（Provider 化：仅改本地 visible 偏好，不删配置）。 */
     fun setCloudVisible(id: Long, visible: Boolean) {
         viewModelScope.launch {

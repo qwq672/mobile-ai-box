@@ -73,6 +73,10 @@ data class HfModelSummary(
 )
 
 internal fun retrofitBuild(baseUrl: String): retrofit2.Retrofit {
+    // 反射版 KotlinJsonAdapterFactory 已移除：release 混淆会裁掉 kotlin builtins，
+    // 反射读 metadata 时崩 "Built-in class kotlin.Any is not found"。
+    // 所有 @JsonClass(generateAdapter = true) 的 data class 由 KSP 在编译期生成
+    // xxxJsonAdapter，Moshi 自动发现（StandardJsonAdapters），零反射、不怕 R8。
     return retrofit2.Retrofit.Builder()
         .baseUrl(if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/")
         .client(
@@ -81,12 +85,8 @@ internal fun retrofitBuild(baseUrl: String): retrofit2.Retrofit {
                 .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
         )
-        // 注册 KotlinJsonAdapterFactory：项目里没启用 moshi-kotlin-codegen（KSP），
-        // 不加这个 Moshi 无法反射构造 Kotlin data class，所有 @JsonClass 注解失效。
         .addConverterFactory(retrofit2.converter.moshi.MoshiConverterFactory.create(
-            com.squareup.moshi.Moshi.Builder()
-                .add(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
-                .build()
+            com.squareup.moshi.Moshi.Builder().build()
         ))
         .build()
 }

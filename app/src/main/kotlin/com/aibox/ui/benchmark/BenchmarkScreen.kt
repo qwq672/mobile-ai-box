@@ -28,6 +28,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -277,6 +278,12 @@ fun BenchmarkScreen(
                                 color = Colors.onSurfaceVariant,
                                 modifier = Modifier.padding(top = DesignTokens.spacing4)
                             )
+                        }
+                        // 手动停止：native 推理万一卡住，看门狗也会在超时后强制收尾
+                        TextButton(onClick = { vm.stop() }) {
+                            Icon(Icons.Outlined.Clear, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(DesignTokens.spacing4))
+                            Text("停止测试")
                         }
                     }
                 }

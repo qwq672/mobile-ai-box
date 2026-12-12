@@ -42,8 +42,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 26121201
-        versionName = "v261212-1"
+        versionCode = 26121202
+        versionName = "v261212-2"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())
@@ -211,8 +211,13 @@ dependencies {
     debugImplementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-moshi:2.11.0")
-    implementation("com.squareup.moshi:moshi-kotlin:1.15.1")
-    implementation("org.jetbrains.kotlin:kotlin-reflect:2.0.20")
+    // 用 Moshi Codegen(KSP) 生成适配器，替代反射版 moshi-kotlin。
+    // 根因：release 混淆 + packaging 排除了 kotlin/**.kotlin_builtins，
+    // KotlinJsonAdapterFactory 反射读 metadata 时崩 "Built-in class kotlin.Any is not found"。
+    // 项目已启用 KSP 插件（Room 在用），@JsonClass(generateAdapter=true) 会生成 xxxJsonAdapter，
+    // 编译期确定、零反射、不受 R8 影响。移除 moshi-kotlin 与 kotlin-reflect 依赖。
+    implementation("com.squareup.moshi:moshi:1.15.1")
+    ksp("com.squareup.moshi:moshi-kotlin-codegen:1.15.1")
 
     implementation("org.jsoup:jsoup:1.18.1")
 

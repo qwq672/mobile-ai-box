@@ -75,7 +75,8 @@ fun UnifiedModelCard(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(DesignTokens.shapeSmall)
+                    // 图标盒跟随全局圆角（原 DesignTokens.shapeSmall 固定 4dp 显方）
+                    .clip(MaterialTheme.shapes.medium)
                     .background(
                         if (isActive) Colors.primary.copy(alpha = 0.22f)
                         else Colors.surfaceContainerHigh
@@ -150,14 +151,16 @@ fun UnifiedModelCard(
     if (onClick != null) {
         Card(
             modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
-            shape = DesignTokens.shapeMedium,
+            // 卡片圆角跟随全局 cornerScale（MaterialTheme.shapes.large=24dp×倍率），
+            // 解决截图里"卡片怎么那么方"——原来固定 DesignTokens.shapeMedium(8dp) 偏小且不随设置变化。
+            shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = container),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) { card() }
     } else {
         Card(
             modifier = modifier.fillMaxWidth(),
-            shape = DesignTokens.shapeMedium,
+            shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = container),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) { card() }
