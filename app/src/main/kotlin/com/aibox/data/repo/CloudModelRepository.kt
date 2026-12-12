@@ -104,6 +104,61 @@ class CloudModelRepository(private val context: Context) {
         }
     }
 
+    /**
+     * 取同一供应商下的全部模型（按 providerId + baseUrl 归组）。
+     * 编辑页用它回填"多模型列表"，实现"一个供应商配多个模型"。
+     */
+    suspend fun listByGroup(providerId: String, baseUrl: String): List<CloudModelProfile> =
+        list().filter {
+            it.providerId == providerId && it.baseUrl.trim() == baseUrl.trim()
+        }
+
+    /**
+     * 差量保存"一个供应商 + 多个模型"。
+     *
+     * - 未变的 model 复用原来的 profile.id（历史会话里存的是 profile.id，全删重建会悬空）；
+     * - 被移除的 model 删除；新增的 model 才分配新 id；
+     * - 共享同一份 baseUrl / apiKey / protocol / 能力 / provider 信息；
+     * - 若当前激活项被移除，回退到组内第一个模型。
+     *
+     * @return 保存后的这一组模型
+     */
+    suspend fun saveGroup(base: CloudModelProfile, modelIds: List<String>): List<CloudModelProfile> {
+        val ids = modelIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val encryptedKey = withContext(Dispatchers.IO) {
+            if (base.apiKey.isBlank()) "" else keyCipher.encrypt(base.apiKey)
+        }
+        context.cloudModelsDataStore.edit { p ->
+            val current = decode(p[profilesKey])
+            val inGroup = current.filter {
+                it.providerId == base.providerId && it.baseUrl.trim() == base.baseUrl.trim()
+            }
+            val outside = current.filterNot {
+                it.providerId == base.providerId && it.baseUrl.trim() == base.baseUrl.trim()
+            }
+            val byModel = inGroup.associateBy { it.model.trim() }
+            val now = System.currentTimeMillis()
+            val newGroup = ids.mapIndexed { idx, model ->
+                val existing = byModel[model]
+                base.copy(
+                    id = existing?.id ?: (now + idx),
+                    model = model,
+                    apiKey = encryptedKey,
+                    createdAt = existing?.createdAt ?: (now + idx)
+                )
+            }
+            p[profilesKey] = json.encodeToString((outside + newGroup).sortedBy { it.createdAt })
+            // 激活项若被移除，回退到组内第一个
+            val active = p[activeKey]?.toLongOrNull()
+            if (active != null && newGroup.none { it.id == active }) {
+                if (newGroup.isEmpty()) p.remove(activeKey)
+                else p[activeKey] = newGroup.first().id.toString()
+            }
+        }
+        // 重新读一次拿解密后的结果
+        return listByGroup(base.providerId, base.baseUrl)
+    }
+
     suspend fun setActive(id: Long) {
         context.cloudModelsDataStore.edit { it[activeKey] = id.toString() }
     }

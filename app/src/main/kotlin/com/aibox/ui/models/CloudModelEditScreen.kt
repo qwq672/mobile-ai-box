@@ -14,6 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -76,18 +78,19 @@ fun CloudModelEditScreen(
     var providerName by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var baseUrl by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("") }
+    // 多模型列表：一个供应商可配多个模型，保存时展开成多条 profile（共享 Key/协议/能力）。
+    var modelIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelInput by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(CloudProtocol.OPENAI_CHAT) }
     var apiKey by remember { mutableStateOf("") }
     var keyVisible by remember { mutableStateOf(false) }
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var fetchingModels by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<CloudProbeResult?>(null) }
     var probeMessage by remember { mutableStateOf<String?>(null) }
     var balance by remember { mutableStateOf<CloudBalance.Balance?>(null) }
     var balanceLoading by remember { mutableStateOf(false) }
-    var balanceUnsupported by remember { mutableStateOf(false) }
     var vision by remember { mutableStateOf(false) }
     var audio by remember { mutableStateOf(false) }
     var builtinWeb by remember { mutableStateOf(false) }
@@ -101,13 +104,14 @@ fun CloudModelEditScreen(
                 providerName = p.providerName
                 name = p.name
                 baseUrl = p.baseUrl
-                model = p.model
                 protocol = CloudProtocol.fromId(p.protocol)
                 apiKey = p.apiKey
                 vision = p.supportsVision
                 audio = p.supportsAudio
                 builtinWeb = p.builtinWebSearch
                 builtinUrl = p.builtinUrlReader
+                // 回填该供应商下所有模型（一个供应商 = 一组模型）
+                modelIds = repo.listByGroup(p.providerId, p.baseUrl).map { it.model }
             }
             loaded = true
         }
@@ -119,12 +123,11 @@ fun CloudModelEditScreen(
         providerId = preset.id
         baseUrl = preset.baseUrl
         protocol = CloudProtocol.OPENAI_CHAT
-        if (model.isBlank()) model = preset.model
+        if (modelIds.isEmpty()) modelIds = listOf(preset.model)
         if (providerName.isBlank()) providerName = preset.label
         if (name.isBlank()) name = preset.label
         builtinWeb = preset.builtinWeb
         balance = null
-        balanceUnsupported = false
         probeResult = null
     }
 
@@ -171,7 +174,6 @@ fun CloudModelEditScreen(
                     onClick = {
                         providerId = "custom"
                         balance = null
-                        balanceUnsupported = false
                     },
                     label = { Text("自定义") }
                 )
@@ -251,7 +253,7 @@ fun CloudModelEditScreen(
             )
 
             Text(
-                "模型",
+                "模型列表（可添加多个）",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -261,59 +263,109 @@ fun CloudModelEditScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it; probeResult = null; probeMessage = null },
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
                     modifier = Modifier.weight(1f),
-                    label = { Text("模型 ID（可手动添加）") },
-                    placeholder = { Text("deepseek-v4-flash") },
+                    label = { Text("模型 ID") },
+                    placeholder = { Text("deepseek-chat") },
                     singleLine = true
                 )
                 OutlinedButton(
                     onClick = {
-                        val base = baseUrl.trim().trimEnd('/')
-                        if (base.isBlank()) {
-                            probeMessage = "请先填写 Base URL"
-                            return@OutlinedButton
-                        }
-                        fetchingModels = true
-                        probeMessage = null
-                        scope.launch {
-                            try {
-                                models = CloudProbe.listModels(
-                                    CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = model.trim())
-                                )
-                                if (models.isEmpty()) probeMessage = "接口没有返回模型列表，可手动填写模型 ID"
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                probeMessage = (t as? CloudProbeFailure)?.error?.display
-                                    ?: (t.message ?: "获取模型列表失败")
-                            } finally {
-                                fetchingModels = false
-                            }
+                        val id = modelInput.trim()
+                        if (id.isNotBlank()) {
+                            if (id !in modelIds) modelIds = modelIds + id
+                            modelInput = ""
                         }
                     },
-                    enabled = !fetchingModels
-                ) {
-                    if (fetchingModels) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text("获取列表")
+                    enabled = modelInput.isNotBlank()
+                ) { Text("添加") }
+            }
+            OutlinedButton(
+                onClick = {
+                    val base = baseUrl.trim().trimEnd('/')
+                    if (base.isBlank()) {
+                        probeMessage = "请先填写 Base URL"
+                        return@OutlinedButton
+                    }
+                    fetchingModels = true
+                    probeMessage = null
+                    scope.launch {
+                        try {
+                            val probeModel = modelIds.firstOrNull() ?: modelInput.trim()
+                            fetchedModels = CloudProbe.listModels(
+                                CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = probeModel)
+                            )
+                            if (fetchedModels.isEmpty()) probeMessage = "接口没有返回模型列表，可手动添加模型 ID"
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            probeMessage = (t as? CloudProbeFailure)?.error?.display
+                                ?: (t.message ?: "获取模型列表失败")
+                        } finally {
+                            fetchingModels = false
+                        }
+                    }
+                },
+                enabled = !fetchingModels,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (fetchingModels) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("从接口获取模型列表")
+                }
+            }
+
+            // 已加入的模型（点 × 移除），可删除
+            if (modelIds.isNotEmpty()) {
+                Text(
+                    "已添加 ${modelIds.size} 个模型",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                modelIds.forEach { id ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            id,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        IconButton(onClick = { modelIds = modelIds - id }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "移除 $id", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
-            if (models.isNotEmpty()) {
+
+            // 接口拉回的候选模型：点 + 追加（不自动全加，避免 OpenRouter 上百个模型灌满）
+            if (fetchedModels.isNotEmpty()) {
+                Text(
+                    "接口返回 ${fetchedModels.size} 个候选（点 + 添加）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    models.forEach { id ->
+                    fetchedModels.forEach { id ->
                         FilterChip(
-                            selected = model == id,
-                            onClick = { model = id; probeResult = null },
-                            label = { Text(id) }
+                            selected = id in modelIds,
+                            onClick = {
+                                modelIds = if (id in modelIds) modelIds - id else modelIds + id
+                            },
+                            label = { Text(id, maxLines = 1) },
+                            leadingIcon = if (id in modelIds) {
+                                { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null
                         )
                     }
                 }
@@ -326,8 +378,9 @@ fun CloudModelEditScreen(
                 OutlinedButton(
                     onClick = {
                         val base = baseUrl.trim().trimEnd('/')
-                        if (base.isBlank() || model.isBlank()) {
-                            probeMessage = "Base URL 与模型 ID 不能为空"
+                        val probeModel = modelIds.firstOrNull() ?: modelInput.trim()
+                        if (base.isBlank() || probeModel.isBlank()) {
+                            probeMessage = "请填 Base URL，并至少添加一个模型"
                             return@OutlinedButton
                         }
                         testing = true
@@ -336,7 +389,7 @@ fun CloudModelEditScreen(
                         scope.launch {
                             val result = try {
                                 CloudProbe.probe(
-                                    CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = model.trim())
+                                    CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = probeModel)
                                 )
                             } catch (ce: CancellationException) {
                                 throw ce
@@ -371,11 +424,14 @@ fun CloudModelEditScreen(
                             return@OutlinedButton
                         }
                         balanceLoading = true
-                        balanceUnsupported = false
                         balance = null
                         scope.launch {
-                            balance = CloudBalance.query(providerId, base, apiKey.trim())
-                            if (balance == null) balanceUnsupported = true
+                            balance = CloudBalance.query(
+                                profileId = providerId,
+                                baseUrl = base,
+                                apiKey = apiKey.trim(),
+                                providerName = providerName.trim()
+                            )
                             balanceLoading = false
                         }
                     },
@@ -399,17 +455,10 @@ fun CloudModelEditScreen(
             }
             balance?.let { b ->
                 Text(
-                    b.summary,
+                    if (b.reason == com.aibox.domain.cloud.CloudBalance.Reason.OK) b.summary else b.hint,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (b.available) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.error
-                )
-            }
-            if (balanceUnsupported) {
-                Text(
-                    "该供应商暂不支持余额查询（或接口不可达），不影响保存与对话。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             probeMessage?.let {
@@ -423,11 +472,17 @@ fun CloudModelEditScreen(
                 modifier = Modifier.padding(top = 4.dp)
             )
             CapabilitySwitch("支持图片输入（多模态）", vision) { vision = it }
-            CapabilitySwitch("支持音频输入", audio) { audio = it }
-            CapabilitySwitch("供应商自带联网搜索", builtinWeb) { builtinWeb = it }
-            CapabilitySwitch("供应商自带 URL 阅读", builtinUrl) { builtinUrl = it }
             Text(
-                "后两项表示该服务自己会联网；开启后仍保留本地工具开关，但可减少重复注入。",
+                "✓ 图片输入已接入：开启后本 App 会真正把图片喂给该模型。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            CapabilitySwitch("支持音频输入（暂未接入，仅记录）", audio) { audio = it }
+            CapabilitySwitch("供应商自带联网（暂未接入，仅记录）", builtinWeb) { builtinWeb = it }
+            CapabilitySwitch("供应商自带 URL 阅读（暂未接入，仅记录）", builtinUrl) { builtinUrl = it }
+            Text(
+                "以上三项当前仅保存声明，App 暂未接入对应链路，不会作为可用能力展示；" +
+                    "联网/URL 阅读统一走受控工具层（白名单 / 脱敏 / 审计）。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -439,19 +494,22 @@ fun CloudModelEditScreen(
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    if (name.isBlank() || baseUrl.isBlank() || model.isBlank()) {
-                        error = "名称、Base URL、模型 ID 都不能为空"
+                    // 输入框里若有未添加的内容，保存时一并带上
+                    val finalIds = (modelIds + modelInput.trim()).map { it.trim() }
+                        .filter { it.isNotBlank() }.distinct()
+                    if (name.isBlank() || baseUrl.isBlank() || finalIds.isEmpty()) {
+                        error = "名称、Base URL 不能为空，且至少添加一个模型"
                         return@Button
                     }
                     scope.launch {
                         runCatching {
-                            repo.upsert(
+                            repo.saveGroup(
                                 CloudModelProfile(
                                     id = profileId,
                                     name = name.trim(),
                                     baseUrl = baseUrl.trim(),
                                     apiKey = apiKey.trim(),
-                                    model = model.trim(),
+                                    model = "", // saveGroup 按 list 逐条写入
                                     protocol = protocol.id,
                                     supportsVision = vision,
                                     supportsAudio = audio,
@@ -461,7 +519,8 @@ fun CloudModelEditScreen(
                                     providerName = providerName.trim(),
                                     visible = true,
                                     kind = "llm"
-                                )
+                                ),
+                                finalIds
                             )
                         }.onSuccess { onBack() }
                             .onFailure { error = "保存失败：${it.message}" }

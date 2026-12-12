@@ -42,11 +42,8 @@ import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -90,7 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aibox.data.model.ModelInfo
 import com.aibox.domain.download.RemoteGgufFile
-import com.aibox.ui.components.ModelCard
+import com.aibox.ui.components.UnifiedModelCard
 import com.aibox.ui.download.DownloadViewModel
 import kotlinx.coroutines.launch
 
@@ -310,41 +307,8 @@ fun ModelsScreen(
                 }
             }
 
-            // ===== Section 0b: 生图模型分组（占位骨架，本期不接生图管线）=====
-            val imageModels = ui.cloudModels.filter { it.isImage }
-            stickyHeader(key = "header_cloud_image") {
-                SectionHeader(
-                    icon = Icons.Outlined.Image,
-                    title = "云端生图",
-                    count = imageModels.size
-                )
-            }
-            item(key = "image_group_placeholder") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Text(
-                        "生图供应商分组已预留，生图管线尚未接入（本期不生成图片）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
-            items(items = imageModels, key = { "cloud_img_${it.id}" }) { profile ->
-                CloudModelCard(
-                    profile = profile,
-                    isActive = ui.activeCloudId == profile.id,
-                    onActivate = { vm.activateCloud(profile) },
-                    onEdit = { onEditCloudModel(profile.id) },
-                    onDelete = { vm.deleteCloud(profile) },
-                    onToggleVisible = { vm.setCloudVisible(profile.id, !profile.visible) }
-                )
-            }
+            // 生图分组本期不接管线，按共识隐藏：不做就别占版面、不暴露内部排期说明。
+            // 保留 isImage 的数据（编辑页仍可存 kind=image），只是不在主列表渲染。
 
             // ===== Section 1: 本地 LLM（已下载模型）=====
             stickyHeader(key = "header_local") {
@@ -411,49 +375,42 @@ fun ModelsScreen(
                             }
                         }
                     } else {
-                        // 普通态——保持原样：删除按钮与卡片共用一层容器
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (active) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainerLow
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ModelCard(
-                                    modifier = Modifier.weight(1f),
-                                    model = m,
-                                    isActive = active,
-                                    loading = ui.loading && ui.activeId == m.id,
-                                    onClick = { vm.activate(m.id) }
-                                )
-                                // note 10：重命名入口（线性图标，与删除同权、危险色只给删除）
+                        // 普通态——与云端卡同一骨架：UnifiedModelCard + 固定操作槽。
+                        // 重命名/删除两个图标放进 actions，卡片高度不再被内容顶变。
+                        UnifiedModelCard(
+                            title = m.name,
+                            subtitle = buildString {
+                                append(listOfNotNull(m.params, m.quant, formatSize(m.sizeMb)).joinToString(" · "))
+                            },
+                            icon = com.aibox.ui.components.ModelFunctionIcons.local((m.arch ?: "") + " " + m.name),
+                            isActive = active,
+                            familyChip = com.aibox.ui.components.detectModelFamily(m.name, m.arch),
+                            loading = ui.loading && ui.activeId == m.id,
+                            onClick = { vm.activate(m.id) },
+                            actions = {
                                 IconButton(
                                     onClick = { renameTarget = m; renameText = m.name },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         Icons.Outlined.Edit,
                                         contentDescription = "重命名",
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = { deleteTarget = m },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         Icons.Outlined.Delete,
                                         contentDescription = "删除",
                                         tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                Spacer(Modifier.size(4.dp))
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -479,29 +436,7 @@ fun ModelsScreen(
                 )
             }
 
-            // ===== Section 2b: 本地生图分组（占位骨架，本期不接生图管线）=====
-            stickyHeader(key = "header_local_image") {
-                SectionHeader(
-                    icon = Icons.Outlined.Image,
-                    title = "本地生图"
-                )
-            }
-            item(key = "local_image_placeholder") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Text(
-                        "本地生图模型分组已预留，生图管线尚未接入。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
+            // 本地生图分组本期不接管线，按共识隐藏（同云端生图）。
 
             // ===== Section 3: 下载设置 =====
             stickyHeader(key = "header_dl") {
@@ -891,132 +826,48 @@ private fun PrefabRow(
     val state = task?.state ?: DownloadViewModel.TaskState.IDLE
     val pct = task?.percent ?: 0
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.shapes.small),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Outlined.Memory,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(22.dp)
-                )
+    // 待下载/下载中模型：三类统一骨架之一（模型页共识 §2）
+    val (subtitle, status, statusWarn) = when (state) {
+        DownloadViewModel.TaskState.RUNNING -> {
+            val total = task?.total ?: -1
+            val speed = task?.speed ?: 0L
+            val s = buildString {
+                if (total > 0) append("${formatBytes(task?.downloaded ?: 0)} / ${formatBytes(total)}")
+                if (speed > 0) { if (isNotEmpty()) append(" · "); append(formatSpeed(speed)) }
+                if (isEmpty()) append("正在下载")
             }
-            Spacer(Modifier.size(12.dp))
-            // 标题永远保留；下载状态与进度条放在标题下方，行高稳定
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                when (state) {
-                    DownloadViewModel.TaskState.RUNNING -> {
-                        Text(
-                            buildString {
-                                append("$pct%")
-                                val total = task?.total ?: -1
-                                if (total > 0) {
-                                    append(" · ${formatBytes(task?.downloaded ?: 0)} / ${formatBytes(total)}")
-                                }
-                                val speed = task?.speed ?: 0
-                                if (speed > 0) append(" · ${formatSpeed(speed)}")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        LinearProgressIndicator(
-                            progress = { pct / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(MaterialTheme.shapes.small),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
-                    }
-                    DownloadViewModel.TaskState.PAUSED -> Text(
-                        "已暂停 · $pct%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    DownloadViewModel.TaskState.FAILED -> Text(
-                        "下载失败，可重试",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    DownloadViewModel.TaskState.DONE -> Text(
-                        "已下载",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    else -> Text(
-                        note,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Spacer(Modifier.size(8.dp))
+            Triple(s, "$pct%", false)
+        }
+        DownloadViewModel.TaskState.PAUSED -> Triple("已暂停", "$pct%", false)
+        DownloadViewModel.TaskState.FAILED -> Triple("下载失败，点重试", "失败", true)
+        DownloadViewModel.TaskState.DONE -> Triple("已下载到本地", "完成", false)
+        else -> Triple(note, null, false)
+    }
+    UnifiedModelCard(
+        title = label,
+        subtitle = subtitle,
+        icon = Icons.Outlined.Memory,
+        statusChip = status,
+        statusIsWarning = statusWarn,
+        actions = {
             when (state) {
-                DownloadViewModel.TaskState.RUNNING -> Row {
+                DownloadViewModel.TaskState.RUNNING -> {
                     SmallIconButton(Icons.Outlined.Pause, "暂停", onPause)
                     SmallIconButton(Icons.Outlined.Close, "停止", onStop)
                 }
-                DownloadViewModel.TaskState.PAUSED -> Row {
+                DownloadViewModel.TaskState.PAUSED -> {
                     SmallIconButton(Icons.Outlined.PlayArrow, "继续", onResume)
                     SmallIconButton(Icons.Outlined.Close, "停止", onStop)
                 }
-                DownloadViewModel.TaskState.DONE -> AssistChip(
-                    onClick = onDownload,
-                    label = { Text("已下载", style = MaterialTheme.typography.labelSmall) },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
-                    },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        labelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                )
-                else -> AssistChip(
-                    onClick = onDownload,
-                    label = {
-                        Text(
-                            if (state == DownloadViewModel.TaskState.FAILED) "重试" else "下载",
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
+                DownloadViewModel.TaskState.DONE -> SmallIconButton(Icons.Outlined.Verified, "已下载", onDownload)
+                else -> SmallIconButton(
+                    Icons.Outlined.Download,
+                    if (state == DownloadViewModel.TaskState.FAILED) "重试" else "下载",
+                    onDownload
                 )
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -1143,9 +994,12 @@ internal fun formatSpeed(bytesPerSecond: Long): String = when {
 }
 
 /**
- * 云端模型卡片：与本地模型并列展示，点击即切换。
+ * 云端模型卡片：三类模型统一骨架（见 UnifiedModelCard）。
  *
- * 徽标用于一眼看出这个配置支持什么（多模态 / 音频 / 供应商自带联网）。
+ * 假能力徽章修复（模型页共识 §5）：supportsAudio / builtinWebSearch / builtinUrlReader
+ * 运行时全链路无消费，不再作为"能力"展示；只有 supportsVision 是真实契约，
+ * 但它也不画成能力 chip，而是用来选"功能图标"（视觉/聊天）。这样卡片高度固定，
+ * 且不会承诺 App 没兑现的能力。已隐藏是本地状态，降级为状态 chip。
  */
 @Composable
 private fun CloudModelCard(
@@ -1156,90 +1010,42 @@ private fun CloudModelCard(
     onDelete: () -> Unit,
     onToggleVisible: () -> Unit = {}
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onActivate() },
-        colors = CardDefaults.cardColors(
-            containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Row(
-            Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // note 09：与本地模型卡同一套"图标盒"骨架（淡色底 + 线性图标）
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(
-                        if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                        else MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Outlined.Cloud,
-                    contentDescription = null,
-                    tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Spacer(Modifier.size(10.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    profile.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "${profile.model} · ${profile.baseUrl}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-                val badges = buildList {
-                    if (profile.supportsVision) add("多模态")
-                    if (profile.supportsAudio) add("音频")
-                    if (profile.builtinWebSearch) add("自带联网")
-                    if (profile.builtinUrlReader) add("自带URL阅读")
-                    if (!profile.visible) add("已隐藏")
-                }
-                if (badges.isNotEmpty()) {
-                    Text(
-                        badges.joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                if (isActive) {
-                    Text(
-                        "当前使用中",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-            IconButton(onClick = onToggleVisible) {
+    val subtitle = buildString {
+        append(profile.model)
+        if (profile.baseUrl.isNotBlank()) append(" · ").append(profile.baseUrl)
+    }
+    val status = when {
+        isActive -> "使用中"
+        !profile.visible -> "已隐藏"
+        else -> null
+    }
+    UnifiedModelCard(
+        title = profile.name,
+        subtitle = subtitle,
+        icon = com.aibox.ui.components.ModelFunctionIcons.cloud(profile.supportsVision),
+        isActive = isActive,
+        statusChip = status,
+        statusIsWarning = !profile.visible,
+        onClick = onActivate,
+        actions = {
+            IconButton(onClick = onToggleVisible, modifier = Modifier.size(34.dp)) {
                 Icon(
                     if (profile.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                    contentDescription = if (profile.visible) "隐藏此模型" else "显示此模型"
+                    contentDescription = if (profile.visible) "隐藏此模型" else "显示此模型",
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            IconButton(onClick = onEdit) {
-                Icon(Icons.Outlined.Edit, contentDescription = "编辑")
+            IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Outlined.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onDelete) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                 Icon(
                     Icons.Outlined.Delete,
                     contentDescription = "删除",
-                    tint = MaterialTheme.colorScheme.error
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
-    }
+    )
 }

@@ -1,7 +1,6 @@
 package com.aibox.ui.models
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,11 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
@@ -29,13 +28,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -46,10 +45,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +78,9 @@ fun NetworkDownloadScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val snackbarHost = remember { SnackbarHostState() }
+    var sourceSheetOpen by remember { mutableStateOf(false) }
+    val sourceSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val currentSource = ui.sources.firstOrNull { it.id == ui.currentSourceId }
 
     LaunchedEffect(ui.error) {
         ui.error?.let {
@@ -114,17 +119,30 @@ fun NetworkDownloadScreen(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("下载源", style = MaterialTheme.typography.titleSmall)
+                        // 下载源是"配置对象"（带身份、会增长），用底部选择器而非横向 chips（共识已定）
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { sourceSheetOpen = true }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ui.sources.forEach { src ->
-                                FilterChip(
-                                    selected = src.id == ui.currentSourceId,
-                                    onClick = { vm.selectSource(src.id) },
-                                    label = { Text(src.displayNameZh) }
+                            Icon(
+                                Icons.Outlined.CloudDownload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.size(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("当前下载源", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    currentSource?.displayNameZh ?: ui.currentSourceId,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
+                            Text("切换 ▾", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
                         if (ui.currentSourceId == "hf_mirror") {
                             HorizontalDivider(
@@ -302,6 +320,50 @@ fun NetworkDownloadScreen(
                         onResume = { vm.download(ui.activeRepo, f) },
                         onStop = { vm.stopDownload(f) }
                     )
+                }
+            }
+        }
+    }
+
+    // 下载源底部选择器
+    if (sourceSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { sourceSheetOpen = false },
+            sheetState = sourceSheetState
+        ) {
+            Column(Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    "选择下载源",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                ui.sources.forEach { src ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                vm.selectSource(src.id)
+                                sourceSheetOpen = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(src.displayNameZh, style = MaterialTheme.typography.bodyLarge)
+                            val sub = when (src.id) {
+                                "hf" -> "Hugging Face 官方源"
+                                "hf_mirror" -> "国内镜像，速度较快"
+                                "modelscope" -> "魔搭社区（不支持关键词搜索）"
+                                else -> ""
+                            }
+                            if (sub.isNotBlank()) {
+                                Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (src.id == ui.currentSourceId) {
+                            Icon(Icons.Outlined.Check, contentDescription = "当前", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                 }
             }
         }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -36,12 +37,12 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.ButtonDefaults
@@ -540,7 +541,7 @@ fun SettingsScreen(
 
             /* ============== 设备状态（A2 ThermalMonitorCard + 综合状态） ============== */
             item(key = "sec_device") {
-                SectionHeader(icon = Icons.Outlined.Thermostat, title = "设备状态")
+                SectionHeader(icon = Icons.Outlined.Memory, title = "设备状态")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -577,14 +578,16 @@ fun SettingsScreen(
                 )
             }
 
-            /* ============== 热管理（危险区） ============== */
+            /* ============== 热管理（普通开关项，非危险区） ==============
+             * 按用户要求去掉防回退的红边/警告样式：它只是个调度开关，
+             * 且"关"才是发热治理推荐态，用 errorContainer 会误导为"出错/危险"。 */
             item {
-                SectionHeader(icon = Icons.Outlined.Warning, title = "热管理")
+                SectionHeader(icon = Icons.Outlined.Bolt, title = "热管理与性能")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -592,24 +595,25 @@ fun SettingsScreen(
                         ListItem(
                             leadingContent = {
                                 Icon(
-                                    Icons.Outlined.Warning,
+                                    Icons.Outlined.Bolt,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(28.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             },
                             headlineContent = {
                                 Text(
                                     "防回退（Anti-Rollback）",
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             },
                             supportingContent = {
                                 Text(
-                                    "开：保持 GPU/NPU 频率不被热降档，性能优先但发热更明显\n关：允许热感知软降（推荐，发烫治理）",
+                                    "开：频率不降档，性能优先但更热 · 关：热感知软降频（推荐，利于发热治理）",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2
                                 )
                             },
                             trailingContent = {
@@ -693,7 +697,7 @@ fun SettingsScreen(
                 /* ============== 诊断（开发者组·弱化） ============== */
                 item {
                     DeveloperHeader("诊断")
-                    SectionHeader(icon = Icons.Outlined.Info, title = "诊断", muted = true)
+                    SectionHeader(icon = Icons.Outlined.MonitorHeart, title = "诊断", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.large,
@@ -784,7 +788,7 @@ fun SettingsScreen(
                 /* ============== 调试（开发者组·弱化） ============== */
                 item {
                     DeveloperHeader("调试")
-                    SectionHeader(icon = Icons.Outlined.Info, title = "调试", muted = true)
+                    SectionHeader(icon = Icons.Outlined.BugReport, title = "调试", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.large,

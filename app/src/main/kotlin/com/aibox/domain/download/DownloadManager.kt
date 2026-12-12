@@ -135,6 +135,23 @@ class DownloadManager(private val context: Context) {
                     onProgress(DownloadProgress(finalPercent, sum, total, 0L))
                 }
             }
+            // 完整性校验（模型页共识 §1/下载页共识）：HTTP 200 不代表文件完整，
+            // 断流 / HTML 错误页也可能落盘。GGUF 头必须是 ASCII "GGUF"；
+            // 且知道 total 时长度必须吻合，否则判为截断，交给 UI 提示重试。
+            val len = destFile.length()
+            if (len <= 0L) error("下载文件为空")
+            if (total > 0 && len != total) {
+                error("文件不完整（${len}/${total} 字节），请重试")
+            }
+            if (destFile.name.endsWith(".gguf", ignoreCase = true)) {
+                val magic = ByteArray(4)
+                java.io.FileInputStream(destFile).use { fis ->
+                    if (fis.read(magic) != 4) error("GGUF 文件头读取失败")
+                }
+                if (String(magic, Charsets.US_ASCII) != "GGUF") {
+                    error("文件不是有效的 GGUF 模型（下载的可能不是模型文件）")
+                }
+            }
             Result.success(destFile)
         } catch (e: DownloadPausedException) {
             Result.failure(e)

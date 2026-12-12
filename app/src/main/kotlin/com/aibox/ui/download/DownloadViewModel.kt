@@ -225,6 +225,23 @@ class DownloadViewModel : ViewModel() {
         val key = file.path
         if (taskOf(key).state == TaskState.RUNNING) return
         val dest = destOf(key)
+
+        // 存储不足预检（可操作提示，不让它下载到一半才失败）。
+        // 保留 200MB 余量给系统/解压；sizeBytes<=0 表示仓库未给大小，跳过。
+        val required = file.sizeBytes
+        if (required > 0) {
+            val free = runCatching { dest.parentFile?.usableSpace ?: -1L }.getOrDefault(-1L)
+            if (free in 0..(required + 200L * 1024 * 1024)) {
+                val needGB = "%.2f GB".format(required / 1024.0 / 1024 / 1024)
+                val freeGB = "%.2f GB".format(free / 1024.0 / 1024 / 1024)
+                _ui.value = _ui.value.copy(
+                    error = "存储空间不足：需 $needGB，当前可用 $freeGB。请清理空间或换更小的量化版本。"
+                )
+                setTask(key, nextSession(key)) { it.copy(state = TaskState.FAILED, speed = 0) }
+                return
+            }
+        }
+
         val session = nextSession(key)
         setTask(key, session) {
             it.copy(

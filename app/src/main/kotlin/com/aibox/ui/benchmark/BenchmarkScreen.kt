@@ -32,7 +32,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -542,62 +544,87 @@ private fun handleSettingChange(key: String, value: Any, vm: BenchmarkViewModel)
 // ============== 高级模式：6 曲线 + 汇总报告 ==============
 
 /**
- * 高级结果区块：依次绘制 6 条曲线（读不到硬件的曲线显示"不支持"占位），下方给出汇总报告。
- * 所有颜色 / 字体走 [Colors] / [Type] / [DesignTokens]。
+ * 高级结果区块：汇总报告常驻，6 条性能曲线收进默认折叠的"高级曲线"区。
+ *
+ * 页面分层（三页共识 §2）：核心指标/报告一眼可见，可选曲线按需展开；
+ * 读不到硬件的曲线用明确"不支持+原因"文案（emptyText），不再用空白占位充数。
  */
 @Composable
 private fun AdvancedResultSection(
     samples: List<BenchmarkSample>,
     report: BenchmarkReport?,
 ) {
+    var curvesExpanded by remember { mutableStateOf(false) }
     UnifiedSection(title = "高级结果（${samples.size} 采样点）") {
         Column(
             modifier = Modifier.padding(horizontal = DesignTokens.spacing16),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12),
         ) {
-            val advanced = samples.mapNotNull { it.advanced }
-
-            // 6 条曲线：零点过滤（预填充是单点，0 表示无值）
-            LineChartCard(
-                title = "输出速度 (tok/s)",
-                points = advanced.map { it.outputSpeedCurve.timestampMs to it.outputSpeedCurve.value },
-                color = Colors.primary,
-            )
-            val prefillPoints = advanced.map { it.prefillSpeedCurve }.filter { it.value > 0 }
-            LineChartCard(
-                title = "预填充速度 (tok/s，估算单点)",
-                points = prefillPoints.map { it.timestampMs to it.value },
-                color = Colors.secondary,
-                emptyText = "首 token 后生成，暂无预填充采样点",
-            )
-            LineChartCard(
-                title = "内存占用率 (%)",
-                points = advanced.map { it.memoryUsageRatioCurve.timestampMs to (it.memoryUsageRatioCurve.value * 100) },
-                color = Colors.tertiary,
-            )
-            val cpuPoints = advanced.map { it.cpuUtilizationCurve }
-            LineChartCard(
-                title = "CPU 占用 (本进程 %)",
-                points = cpuPoints.map { it.timestampMs to (it.appCpuUsage * 100).toDouble() },
-                color = Colors.primary,
-            )
-            val tempPoints = advanced.mapNotNull { it.temperatureCurve }
-            LineChartCard(
-                title = "CPU 温度 (℃)",
-                points = tempPoints.map { it.timestampMs to it.cpuTempCelsius.toDouble() },
-                color = Colors.error,
-                emptyText = "设备未提供 CPU 温度接口",
-            )
-            val npuPoints = advanced.mapNotNull { it.npuUtilizationCurve }
-            LineChartCard(
-                title = "NPU 占用 (%)",
-                points = npuPoints.map { it.timestampMs to (it.utilization * 100).toDouble() },
-                color = Colors.secondary,
-                emptyText = "设备未提供 NPU 占用接口（多数机型不支持）",
-            )
-
-            // 汇总报告
+            // 汇总报告常驻：这是用户真正要看的核心结论
             report?.let { ReportCard(report = it) }
+
+            // 6 条曲线默认折叠，点开才展开，避免一进来满屏图表
+            UnifiedCard(
+                tone = UnifiedCardTone.SURFACE,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { curvesExpanded = !curvesExpanded }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (curvesExpanded) "收起性能曲线" else "展开性能曲线（6 项）",
+                        style = Type.bodyMedium,
+                        color = Colors.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (curvesExpanded) "收起 ▴" else "展开 ▾",
+                        style = Type.labelSmall,
+                        color = Colors.primary,
+                    )
+                }
+            }
+
+            if (curvesExpanded) {
+                val advanced = samples.mapNotNull { it.advanced }
+                // 6 条曲线：零点过滤（预填充是单点，0 表示无值）
+                LineChartCard(
+                    title = "输出速度 (tok/s)",
+                    points = advanced.map { it.outputSpeedCurve.timestampMs to it.outputSpeedCurve.value },
+                    color = Colors.primary,
+                )
+                val prefillPoints = advanced.map { it.prefillSpeedCurve }.filter { it.value > 0 }
+                LineChartCard(
+                    title = "预填充速度 (tok/s，估算单点)",
+                    points = prefillPoints.map { it.timestampMs to it.value },
+                    color = Colors.secondary,
+                    emptyText = "首 token 后生成，暂无预填充采样点",
+                )
+                LineChartCard(
+                    title = "内存占用率 (%)",
+                    points = advanced.map { it.memoryUsageRatioCurve.timestampMs to (it.memoryUsageRatioCurve.value * 100) },
+                    color = Colors.tertiary,
+                )
+                val cpuPoints = advanced.map { it.cpuUtilizationCurve }
+                LineChartCard(
+                    title = "CPU 占用 (本进程 %)",
+                    points = cpuPoints.map { it.timestampMs to (it.appCpuUsage * 100).toDouble() },
+                    color = Colors.primary,
+                )
+                val tempPoints = advanced.mapNotNull { it.temperatureCurve }
+                LineChartCard(
+                    title = "CPU 温度 (℃)",
+                    points = tempPoints.map { it.timestampMs to it.cpuTempCelsius.toDouble() },
+                    color = Colors.error,
+                    emptyText = "设备未提供 CPU 温度接口",
+                )
+                val npuPoints = advanced.mapNotNull { it.npuUtilizationCurve }
+                LineChartCard(
+                    title = "NPU 占用 (%)",
+                    points = npuPoints.map { it.timestampMs to (it.utilization * 100).toDouble() },
+                    color = Colors.secondary,
+                    emptyText = "设备未提供 NPU 占用接口（多数机型不支持）",
+                )
+            }
         }
     }
 }
