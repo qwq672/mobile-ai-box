@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
@@ -34,7 +35,9 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FormatAlignLeft
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.SettingsBackupRestore
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MonitorHeart
@@ -127,17 +130,38 @@ fun SettingsScreen(
     // 导航层（常驻搜索框 + 横向 chip）已移除：chip 只定位段头、横向截断制造噪音、
     // 与右上角全局搜索图标功能重叠——定位能力收进 onOpenSearch 的全局搜索页。
     var devExpanded by remember { mutableStateOf(false) }
+    // 方向 A：主页是纯入口目录；外观 / 对话的详细控件收进各自的二级页。
+    // 0=主页 1=外观 2=对话。TopAppBar 随之显示返回 + 对应标题。
+    var subPage by remember { mutableStateOf(0) }
     val listState = rememberLazyListState()
 
     Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                    if (subPage == 0) {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                        }
+                    } else {
+                        IconButton(onClick = { subPage = 0 }) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "返回设置"
+                            )
+                        }
                     }
                 },
-                title = { Text("设置", style = MaterialTheme.typography.titleLarge) },
+                title = {
+                    Text(
+                        when (subPage) {
+                            1 -> "外观"
+                            2 -> "对话"
+                            else -> "设置"
+                        },
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
                 actions = {
                     IconButton(onClick = onOpenSearch) {
                         Icon(Icons.Outlined.Search, contentDescription = "搜索设置")
@@ -156,6 +180,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             /* ============== 常用（所有子页入口统一走箭头） ============== */
+            if (subPage == 0) {
             item(key = "sec_common") {
                 SectionHeader(icon = Icons.Outlined.Tune, title = "常用")
                 Card(
@@ -170,33 +195,55 @@ fun SettingsScreen(
                         QuickEntryRow(
                             title = "推理参数与采样",
                             subtitle = "CPU / GPU / NPU · Vulkan · FlashAttention · 线程 / KV / 上下文 · 采样",
+                            icon = Icons.Outlined.Tune,
                             onClick = onOpenInferenceParams
                         )
                         HorizontalDivider()
                         QuickEntryRow(
                             title = "推理优化与电量",
                             subtitle = "HTP 档位 / 低电量阈值与提示 / 模型预加载 / KV 连续布局 / 空闲卸载",
+                            icon = Icons.Outlined.Bolt,
                             onClick = onOpenOptimization
                         )
                         HorizontalDivider()
                         QuickEntryRow(
                             title = "工具与联网",
                             subtitle = "工具开关 / 搜索服务商与 Key / URL 阅读 / GPS 权限",
+                            icon = Icons.Outlined.Build,
                             onClick = onOpenToolSettings
                         )
                         HorizontalDivider()
                         QuickEntryRow(
                             title = "模型与云端",
                             subtitle = "本地模型 / 云端模型 / 下载源与搜索下载",
+                            icon = Icons.Outlined.Layers,
                             onClick = onOpenModels
                         )
                     }
                 }
             }
+            } // end if (subPage == 0) 常用
 
-            /* ============== 外观 ============== */
-            item(key = "sec_appearance") {
-                SectionHeader(icon = Icons.Outlined.Palette, title = "外观")
+            /* ============== 外观（主页=入口卡，二级页=内联控件） ============== */
+            if (subPage == 0) {
+                item(key = "entry_appearance") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        QuickEntryRow(
+                            icon = Icons.Outlined.Palette,
+                            title = "外观",
+                            subtitle = "动态取色 / 主题 / 主色调 / 圆角 / 字号 / 动效",
+                            onClick = { subPage = 1 }
+                        )
+                    }
+                }
+            }
+            if (subPage == 1) {
+                item(key = "sec_appearance") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -367,12 +414,30 @@ fun SettingsScreen(
                         )
                     }
                 }
+                }
+            } // end if (subPage == 1) 外观二级页
+
+
+            /* ============== 对话（主页=入口卡，二级页=内联控件） ============== */
+            if (subPage == 0) {
+                item(key = "entry_chat") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        QuickEntryRow(
+                            icon = Icons.Outlined.ChatBubbleOutline,
+                            title = "对话",
+                            subtitle = "系统提示词 / 思考强度 / 输出上限 / 消息样式 / 会话标题",
+                            onClick = { subPage = 2 }
+                        )
+                    }
+                }
             }
-
-
-            /* ============== 对话 ============== */
-            item(key = "sec_chat") {
-                SectionHeader(icon = Icons.Outlined.ChatBubbleOutline, title = "对话")
+            if (subPage == 2) {
+                item(key = "sec_chat") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -519,8 +584,11 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
+                }
+            } // end if (subPage == 2) 对话二级页
 
+            // ===== 以下均只在主页显示 =====
+            if (subPage == 0) {
             /* ============== 数据与安全（概念稿 5 组之一：数据导入导出 + 重置 + 权限） ============== */
             item(key = "sec_data_security") {
                 SectionHeader(icon = Icons.Outlined.Lock, title = "数据与安全")
@@ -536,12 +604,14 @@ fun SettingsScreen(
                         QuickEntryRow(
                             title = "数据导入与导出",
                             subtitle = "备份对话 / 云端模型 / 设置 / 图片；导入 DeepSeek / ChatGPT / AIBox 备份",
+                            icon = Icons.Outlined.SettingsBackupRestore,
                             onClick = onOpenDataManagement
                         )
                         HorizontalDivider()
                         QuickEntryRow(
                             title = "重置设置",
                             subtitle = "按分类重置 / 重置所有设置（带确认）",
+                            icon = Icons.Outlined.RestartAlt,
                             onClick = onOpenReset
                         )
                     }
@@ -983,15 +1053,17 @@ fun SettingsScreen(
 
             // 底部留白
             item { Spacer(Modifier.size(16.dp)) }
+            } // end if (subPage == 0) 主页其余组
         }
     }
 }
 
-/** 设置页顶部快捷入口行。 */
+/** 设置页顶部快捷入口行。icon 可选：MD3 建议入口行带语义 leading icon，便于扫读。 */
 @Composable
 private fun QuickEntryRow(
     title: String,
     subtitle: String,
+    icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
     ListItem(
@@ -1005,6 +1077,9 @@ private fun QuickEntryRow(
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         },
+        leadingContent = if (icon != null) {
+            { Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        } else null,
         trailingContent = {
             Icon(
                 androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,

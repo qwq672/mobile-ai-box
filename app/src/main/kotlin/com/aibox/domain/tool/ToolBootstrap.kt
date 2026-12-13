@@ -12,6 +12,7 @@ import com.aibox.domain.tool.builtin.FileWriteTool
 import com.aibox.domain.tool.builtin.GpsLocationTool
 import com.aibox.domain.tool.builtin.ImageSearchTool
 import com.aibox.domain.tool.builtin.ImageStore
+import com.aibox.domain.tool.builtin.MapSearchTool
 import com.aibox.domain.tool.builtin.SessionSandbox
 import com.aibox.domain.tool.builtin.PhoneControlTool
 import com.aibox.domain.tool.builtin.UrlReaderTool
@@ -81,6 +82,8 @@ class ToolBootstrap(
         okCount += safeRegister("ImageSearchTool") {
             registry.register(ImageSearchTool(toolSettingsRepository, imageStore))
         }
+        // 免 key 地图查询（OSM Nominatim）：基础工具、自动执行、低频，符合 1 req/s 政策
+        okCount += safeRegister("MapSearchTool") { registry.register(MapSearchTool()) }
         okCount += safeRegister("DeviceInfoBasicTool") {
             registry.register(DeviceInfoBasicTool(appContext))
         }

@@ -57,7 +57,9 @@ class UrlReaderTool(
     override val id: String = "url_reader"
     override val displayName: String = "URL 阅读器"
     override val description: String =
-        "抓取指定 URL 的网页内容,返回纯文本(去除 HTML)。支持指定最大长度。"
+        "抓取指定 URL 的网页内容,返回纯文本(去除 HTML)。支持指定最大长度。" +
+        "也支持图片直链(URL 以 .png/.jpg/.webp/.gif 等结尾):会读取该图片并在聊天中显示为图片卡片," +
+        "需要查看某张图片内容时可调用本工具。"
     override val category: ToolCategory = ToolCategory.BASIC
     override val icon: String = "🌐"
 
@@ -92,7 +94,7 @@ class UrlReaderTool(
             ParamSpec(
                 name = "url",
                 type = ParamType.STRING,
-                description = "要读取的 URL（http/https）"
+                description = "要读取的 URL（http/https）；可以是网页，也可以是图片直链（.png/.jpg/.webp/.gif 等）"
             )
         ),
         optional = listOf(
@@ -133,6 +135,14 @@ class UrlReaderTool(
         val maxLength = (params["max_length"] as? Number)?.toInt()?.coerceAtLeast(1) ?: optionMax
         val includeLinks = (params["include_links"] as? Boolean) ?: optionLinks
         val includeImages = (params["include_images"] as? Boolean) ?: optionImages
+
+        // 图片直链分支：模型想"看某张图"时会把 PNG/JPG 直链喂给本工具。
+        // 旧行为用 Jsoup + ignoreContentType(false) 直接拒绝二进制 → 报
+        // "Unhandled content type" → 模型拿不到图、只能说"我看不了"，中途看图链路永远走不到。
+        // 现在：识别图片直链 → 用 ImageStore 落盘 → 作为 images 返回，触发上层 vision 注入。
+        if (isDirectImageUrl(url)) {
+            return readDirectImage(url)
+        }
 
         return try {
             LogSystem.info(TAG, "UrlReader: url=$url, max=$maxLength, includeLinks=$includeLinks, includeImages=$includeImages")
@@ -216,6 +226,43 @@ class UrlReaderTool(
     }
 
     /**
+     * URL 是否指向图片本体（而非 HTML 页面）。
+     *
+     * 判定：路径以图片扩展名结尾（忽略 query / fragment）。判断偏保守——
+     * 宁可让少数"图床页面 URL"走原 HTML 分支，也不要把动态接口误判成图片。
+     */
+    private fun isDirectImageUrl(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return IMAGE_EXT.any { path.endsWith(it) }
+    }
+
+    /**
+     * 读取图片直链：落盘为本地图片并作为 [ToolResult.images] 返回，触发上层 vision 注入。
+     * 无 imageStore（未注入）时降级为文字说明，仍不让整轮崩。
+     */
+    private suspend fun readDirectImage(url: String): Outcome<ToolResult> {
+        LogSystem.info(TAG, "UrlReader: direct image url=$url")
+        val local = imageStore?.save(url)
+        return if (local != null) {
+            val name = url.substringAfterLast('/').substringBefore('?')
+            Outcome.Success(
+                ToolResult(
+                    success = true,
+                    output = "已读取图片：$name\n图片已保存并在聊天中显示为图片卡片。" +
+                        "若当前模型支持看图，请结合图片内容回答；否则请让用户查看图片卡片。",
+                    structuredData = mapOf<String, Any>("url" to url, "images" to listOf(url)),
+                    images = listOf(local),
+                    imageCredits = listOf(url),
+                    executionTimeMs = 0
+                )
+            )
+        } else {
+            // 落盘失败（网络错误 / 非图片 / 超限）：给明确文字，不伪装成功
+            Outcome.Failure("图片读取失败或图片过大（上限 8MB）：$url")
+        }
+    }
+
+    /**
      * 抓取页面图片 URL（og:image / twitter:image / 正文 <img>），最多 [max] 张。
      *
      * - 用 jsoup 的 `abs:src` / `abs:content` 把相对路径绝对化
@@ -275,6 +322,10 @@ class UrlReaderTool(
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024   // 5MB HTTP body 上限，避免抓大文件
         private const val MAX_LINKS = 10
         private const val MAX_IMAGES = 5   // 抓图 3~5 张，用户拍板不限制来源
+        /** 图片直链扩展名：命中即走 ImageStore 落盘分支，不再用 Jsoup 拒绝二进制。 */
+        private val IMAGE_EXT = listOf(
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".avif", ".svg"
+        )
         private const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/126.0.0.0 Mobile Safari/537.36"

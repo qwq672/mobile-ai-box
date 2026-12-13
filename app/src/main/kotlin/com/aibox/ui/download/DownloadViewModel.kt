@@ -51,7 +51,13 @@ class DownloadViewModel : ViewModel() {
         /** 当前展开文件列表的仓库（空 = 还在搜索结果页） */
         val activeRepo: String = "",
         /** 当前下载源是否支持关键词搜索 */
-        val searchSupported: Boolean = true
+        val searchSupported: Boolean = true,
+        /**
+         * 列文件失败时的错误（与通用 error 分开）：失败时 files 也为空，
+         * 若共用 error + "没找到"会把 400/超时误报成"仓库里没有 gguf"。
+         * 非空时 UI 显示内联错误卡片 + 重试，而不是"没找到"。
+         */
+        val listError: String? = null
     )
 
     /** 一键推荐模型 */
@@ -109,7 +115,7 @@ class DownloadViewModel : ViewModel() {
 
     fun selectSource(id: String) {
         viewModelScope.launch { settings.setDownloadSource(id) }
-        _ui.value = _ui.value.copy(searchResults = emptyList(), files = emptyList(), activeRepo = "")
+        _ui.value = _ui.value.copy(searchResults = emptyList(), files = emptyList(), activeRepo = "", listError = null)
     }
 
     /** HF-Mirror.com 失败时是否回退到 hf-mirror.net。 */
@@ -197,22 +203,46 @@ class DownloadViewModel : ViewModel() {
         listFiles()
     }
 
+    /** 把网络异常翻译成可操作提示（区分状态码/超时/解析）。 */
+    private fun describeListError(e: Throwable): String {
+        val msg = e.message ?: ""
+        return when {
+            e is retrofit2.HttpException -> when (e.code()) {
+                400 -> "仓库地址不合法或不存在（HTTP 400），请检查仓库 ID 是否填写正确"
+                401, 403 -> "无权访问该仓库（HTTP ${e.code()}），可能需要登录或该仓库为私有"
+                404 -> "仓库不存在（HTTP 404），请检查仓库 ID"
+                429 -> "请求过于频繁（HTTP 429），请稍后重试"
+                in 500..599 -> "服务器暂时不可用（HTTP ${e.code()}），请稍后重试"
+                else -> "请求失败（HTTP ${e.code()}）"
+            }
+            e is java.net.SocketTimeoutException || msg.contains("timeout", true) ->
+                "连接超时，网络较慢或不可达，请重试"
+            e is java.io.IOException || msg.contains("Failed to connect", true) ->
+                "网络连接失败，请检查网络后重试"
+            else -> "读取仓库失败：${msg.ifBlank { e::class.java.simpleName }}"
+        }
+    }
+
     /** 退出文件列表，回到搜索结果。 */
     fun closeRepo() {
-        _ui.value = _ui.value.copy(activeRepo = "", files = emptyList())
+        _ui.value = _ui.value.copy(activeRepo = "", files = emptyList(), listError = null)
     }
 
     val listFiles: () -> Unit = {
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(loading = true, error = null, files = emptyList())
+            // 关键是清空 listError：进入仓库先按"待加载"处理，
+            // 失败时写 listError 让 UI 显示错误卡片，绝不落到"没找到"分支。
+            _ui.value = _ui.value.copy(loading = true, error = null, listError = null, files = emptyList())
             LogSystem.info("aibox.ui.download", "DownloadVM: listing files for ${_ui.value.repoInput}")
             runCatching {
                 val src = container.sourceById(_ui.value.currentSourceId)
                 src.listGgufFiles(_ui.value.repoInput)
             }.onSuccess { files ->
-                _ui.value = _ui.value.copy(loading = false, files = files)
+                _ui.value = _ui.value.copy(loading = false, files = files, listError = null)
             }.onFailure { e ->
-                _ui.value = _ui.value.copy(loading = false, error = e.message ?: "未知错误")
+                LogSystem.warn("aibox.ui.download", "DownloadVM: list files failed: ${e.message}")
+                // 只写 listError，不再写 error（后者会弹 snackbar 且与"没找到"同时出现）
+                _ui.value = _ui.value.copy(loading = false, files = emptyList(), listError = describeListError(e))
             }
         }
         Unit

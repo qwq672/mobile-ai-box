@@ -83,6 +83,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
@@ -323,6 +324,30 @@ fun ChatScreen(
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.addFileAttachment(uri) }
+
+    // 拍照：CAMERA 权限已在 Manifest 声明；用 TakePicture + FileProvider 共享临时 URI。
+    // 拍照无需运行时申请 CAMERA（TakePicture 调起系统相机，相机 App 自己持有权限）；
+    // 若设备无相机，launch 会抛 ActivityNotFoundException，这里 runCatching 兜底。
+    var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        if (ok) pendingCameraUri?.let { vm.addImageAttachment(it) }
+        pendingCameraUri = null
+    }
+    fun launchCamera() {
+        runCatching {
+            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = java.io.File(dir, "shot_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", file
+            )
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure { t ->
+            android.widget.Toast.makeText(context, "无法启动相机：${t.message}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // 语音输入：先走系统识别（零体积、走厂商 DSP，耗电最低）。
     // 麦克风权限由系统识别界面自己申请，宿主不需要 RECORD_AUDIO。
@@ -850,6 +875,15 @@ fun ChatScreen(
                 HorizontalDivider(
                     Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.PhotoCamera,
+                    title = "拍照",
+                    subtitle = "调用相机，拍完直接发送",
+                    onClick = {
+                        sheetOpen = false
+                        launchCamera()
+                    }
                 )
                 SheetActionRow(
                     icon = Icons.Outlined.Image,
@@ -2081,8 +2115,9 @@ private fun Composer(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-            // P5 统一边距基准：输入区左右 20dp，与正文对齐同一条竖线，不再贴边
-            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)
+            // 输入区边距（截图像素实测后调整）：左右 20→16dp（对齐 Claude、框放宽）、
+            // 底部 12→16dp（框抬离键盘）→ 左右=底=16dp 等宽，解决"又窄又靠下"。top 保持 4dp。
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val inlineTextWidth = maxWidth - 100.dp
@@ -2115,17 +2150,16 @@ private fun Composer(
                 animationSpec = tween(180),
                 label = "composerRadius"
             )
-            // 0.85r：矩形文字块的角不进入圆弧，保留至少 15% 的呼吸间距
+            // 展开态（A）：文字区整体铺开——左右 inset 与顶部一起减（14dp），
+            // 不再用 0.85r 的 20dp 把文字框成中间一小块。
             val textInset = if (expanded) {
-                (radius * 0.85f).coerceAtLeast(18.dp)
+                14.dp
             } else {
-                50.dp
+                // 胶囊态（B）：+ 按钮右缘 46dp（padding10+直径36），净距要 12dp → 58dp
+                58.dp
             }
-            val buttonInset = if (expanded) {
-                (radius * 0.5f).coerceIn(12.dp, 18.dp)
-            } else {
-                8.dp
-            }
+            // 按钮边距两态统一（C）：展开 12→10dp、胶囊 8→10dp
+            val buttonInset = 10.dp
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2151,9 +2185,9 @@ private fun Composer(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            // B 方案：胶囊 56→52dp，配合单行 padding 15→13dp，
-                            // 让圆按钮四周留白统一为 8dp（上下 (52−36)/2=8，左右 8）。
-                            .heightIn(min = 52.dp)
+                            // 胶囊高度（E）：52→55dp，配合圆按钮 36dp，上下留白 (55−36)/2≈9.5dp，
+                            // 比原来的 8dp 稍大、给按钮更多呼吸，但不显臃肿。
+                            .heightIn(min = 55.dp)
                     ) {
                         // 唯一的输入框实例：形态切换只改 padding，不重建节点，IME 连接不断
                         ComposerInput(
@@ -2169,7 +2203,8 @@ private fun Composer(
                                 .padding(
                                     start = textInset,
                                     end = textInset,
-                                    top = if (expanded) 20.dp else 13.dp,
+                                    // 展开态顶部 20→14dp，与左右 14dp 协调，文字不再被往下推（A）
+                                    top = if (expanded) 14.dp else 13.dp,
                                     bottom = if (expanded) 60.dp else 13.dp
                                 )
                         )
@@ -2200,7 +2235,7 @@ private fun Composer(
                             Row(
                                 Modifier
                                     .align(Alignment.CenterStart)
-                                    .padding(start = 8.dp),
+                                    .padding(start = buttonInset),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
@@ -2208,7 +2243,7 @@ private fun Composer(
                             Box(
                                 Modifier
                                     .align(Alignment.CenterEnd)
-                                    .padding(end = 8.dp)
+                                    .padding(end = buttonInset)
                             ) {
                                 ComposerActionButton(
                                     streaming = streaming,
@@ -2270,15 +2305,16 @@ private fun ComposerInput(
 
 @Composable
 private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
-    // P5：加号与右侧麦克风/发送按钮成套——同直径 36dp 圆形容器 + 线性图标。
-    // 之前是裸线性图标放无底 Box，和右边实心圆一个细一个重、视觉重量差一截。
-    // 这里加描边圆（不是花哨底色），保持全线性语言，与 ComposerActionButton 同直径。
-    val stroke = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    // 实心 tonal 圆底 + 加号（用户给的旧版样式）：比描边圆更聚焦、点击区更明确。
+    // 与右侧近白实心发送按钮成套但弱一档：这里用低对比 surfaceContainerHighest 灰底，
+    // 不让输入区两侧都显重；加号图标语义保持不变。
+    val container = if (enabled) MaterialTheme.colorScheme.surfaceContainerHighest
+    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
     Box(
         Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .border(1.dp, if (enabled) stroke else stroke.copy(alpha = 0.5f), CircleShape)
+            .background(container)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

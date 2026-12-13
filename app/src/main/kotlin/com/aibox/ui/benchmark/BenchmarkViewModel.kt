@@ -307,8 +307,9 @@ class BenchmarkViewModel : ViewModel() {
             }
         }
         runJob = job
-        // 看门狗：按后端数 + PP/TG 规模给上限，最少 3 分钟，防止 native 挂死永久停在"测试中"
-        val budgetMs = (3L * 60 * 1000) + backendNames.size * 60_000L + (pp.toLong() + tg) * 200L
+        // 外圈看门狗只做最后兜底：单次推理内层已有 60s 硬超时（BasicBenchmark），
+        // 这里按后端数给"每后端 70s"的上限，最少 90s。不再 3 分钟起步，短测挂住也能较快落终态。
+        val budgetMs = maxOf(90_000L, backendNames.size * 70_000L)
         startWatchdog(job, budgetMs)
     }
 
@@ -407,8 +408,9 @@ class BenchmarkViewModel : ViewModel() {
             }
         }
         runJob = job
-        // 高级档采样耗时更长，看门狗给足上限（至少 4 分钟 + 采样规模）
-        val budgetMs = 4L * 60 * 1000 + (pp.toLong() + tg) * 400L
+        // 高级档内层流式测量已有 90s 硬超时（StreamingBenchmark），
+        // 外圈兜底给 2 分钟，比内层略宽即可，避免短测卡住迟迟不结束。
+        val budgetMs = 120_000L
         startWatchdog(job, budgetMs)
     }
 

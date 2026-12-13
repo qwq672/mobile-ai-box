@@ -69,8 +69,18 @@ private const val RICH_ANSWER_HINT =
         "- 概念释义：把值得解释的词写成 {{?术语|一句话释义}}，App 会渲染成可点击的虚线词，点击就地看释义；释义要短。\n" +
         "- 步骤/对比/利弊：分别用 ```aibox:steps（每行一步）、```aibox:compare（形如 A | B 的两列）、```aibox:proscons（+ 优点 / - 缺点）代码块。\n" +
         "- 数值比例：写成 {{bar:70}} 会渲染成小进度条（0-100）。\n" +
-        "- 层级关系优先用 ```mermaid 的 mindmap 语法；其它类型 mermaid 图本机不支持，请改用上面的结构卡或表格。\n" +
-        "- 需要真实配图时：可调用「图片搜索」工具按关键词找公开图，或用「URL 阅读器」抓网页里的图片链接；拿到图片直链后，在合适处用 ![描述](图片URL) 放进正文。只在确实有助理解时配图，别堆图。"
+        "- 层级关系优先用 ```mermaid 的 mindmap 语法；其它类型 mermaid 图本机不支持，请改用上面的结构卡或表格。"
+
+/**
+ * 看图/配图引导（本地链路，默认开启，独立于"直观表达 Beta"）。
+ *
+ * 与云端不同：本地模型通常不支持 vision，看不了图片内容。所以这里只引导模型
+ * "需要配图时调工具拿图，并用 ![描述](图片URL) 让 App 显示图卡片给用户"，
+ * 不诱导模型声称"我看懂了图"。真正的 vision 注入在云端 CloudChatService 完成。
+ */
+private const val IMAGE_AWARE_HINT_LOCAL =
+    "（配图）当确实有助理解时，可调用「图片搜索」工具按关键词找公开图，或用「URL 阅读器」抓网页里的图片直链；" +
+        "拿到图片直链后用 ![描述](图片URL) 放进正文，App 会显示为图片卡片。别堆图，也不用图代替文字。"
 
 /**
  * 流式打字机缓冲。
@@ -1320,6 +1330,8 @@ class ChatViewModel : ViewModel() {
             UI_CAPABILITY_HINT,
             if (_ui.value.choicesBeta) CHOICES_BETA_HINT else "",
             if (_ui.value.richAnswer) RICH_ANSWER_HINT else "",
+            // 配图引导默认开启，不再依赖"直观表达 Beta"（与云端 IMAGE_AWARE_ENABLED 对齐）
+            IMAGE_AWARE_HINT_LOCAL,
             toolPrompt
         )
             .filter { it.isNotBlank() }

@@ -20,6 +20,17 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import android.content.ContentValues
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +52,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -1308,6 +1320,85 @@ private object ImageBitmapCache {
     fun put(url: String, bitmap: Bitmap) { runCatching { cache.put(url, bitmap) } }
 }
 
+/** 把 Bitmap 保存到系统相册（MediaStore，无需存储权限）。返回是否成功。 */
+private fun saveBitmapToGallery(ctx: android.content.Context, bitmap: Bitmap, alt: String): Boolean {
+    return runCatching {
+        val name = "AIBox_${alt.ifBlank { "image" }.take(24).replace(Regex("[^\\w\\-.\\u4e00-\\u9fa5]"), "_")}_${System.currentTimeMillis()}.jpg"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AIBox")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = ctx.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        } ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+/**
+ * 图片全屏查看：支持双指缩放 / 拖动，底部"保存到相册"按钮。
+ * 用 usePlatformDefaultWidth=false 保证真正全屏。
+ */
+@Composable
+private fun ImageViewerDialog(bitmap: Bitmap, alt: String, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scale by remember { mutableStateOf(1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxWidth().background(Color.Black)) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = alt,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 6f)
+                            offsetX += pan.x
+                            offsetY += pan.y
+                        }
+                    }
+                    .graphicsLayer(
+                        scaleX = scale, scaleY = scale,
+                        translationX = offsetX, translationY = offsetY
+                    )
+                    .clickable { if (scale <= 1f) onDismiss() }
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = Color.White)
+            }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { saveBitmapToGallery(ctx, bitmap, alt) }
+                        Toast.makeText(ctx, if (ok) "已保存到相册" else "保存失败", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp)
+            ) {
+                Text("保存到相册", color = Color.White)
+            }
+        }
+    }
+}
+
 /** 直接解码远程 / 本地图片，避免为 Markdown 引入额外的图片库依赖。 */
 @Composable
 private fun MdImage(block: MdBlock.Image) {
@@ -1327,6 +1418,7 @@ private fun MdImage(block: MdBlock.Image) {
             }.getOrNull()?.also { ImageBitmapCache.put(block.url, it) }
         }
     }
+    var viewerOpen by remember { mutableStateOf(false) }
     val image = bmp
     if (image != null) {
         Image(
@@ -1337,7 +1429,11 @@ private fun MdImage(block: MdBlock.Image) {
                 .fillMaxWidth()
                 .heightIn(max = 320.dp)
                 .clip(RoundedCornerShape(10.dp))
+                .clickable { viewerOpen = true }
         )
+        if (viewerOpen) {
+            ImageViewerDialog(image, block.alt) { viewerOpen = false }
+        }
     } else {
         Text(
             "图片：${block.alt.ifBlank { block.url }}",

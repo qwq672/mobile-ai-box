@@ -300,7 +300,31 @@ fun NetworkDownloadScreen(
                     }
                 }
 
-                if (!ui.loading && ui.files.isEmpty()) {
+                // 请求失败 ≠ 仓库里没文件：失败时显示明确错误 + 重试，绝不落到"没找到"
+                if (!ui.loading && ui.listError != null) {
+                    item(key = "files_error") {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    ui.listError!!,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton(onClick = vm.listFiles) { Text("重试") }
+                                    TextButton(onClick = vm::closeRepo) { Text("返回搜索") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!ui.loading && ui.listError == null && ui.files.isEmpty()) {
                     item(key = "files_empty") {
                         Text(
                             "这个仓库里没有找到 .gguf 文件。",

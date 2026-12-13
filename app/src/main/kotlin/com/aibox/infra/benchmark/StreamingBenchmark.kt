@@ -6,6 +6,9 @@ import com.aibox.domain.inference.LoadedModel
 import com.aibox.domain.inference.ModalityInput
 import com.aibox.domain.inference.ModalityOutput
 import com.aibox.domain.inference.TaskType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 /**
@@ -57,6 +60,9 @@ class StreamingBenchmark(
         var prefillTps = 0.0
 
         try {
+            // 与 BasicBenchmark 一致：native 不发 done 时 flow.collect 会永久挂住，
+            // 这里给整次流式测量一个硬上限，超时也保留已采样本并产出失败报告。
+            withTimeout(STREAM_TIMEOUT_MS) {
             val flow = backend.streamInfer(request, loadedModel)
             flow.collect { chunk ->
                 val now = System.currentTimeMillis()
@@ -116,6 +122,16 @@ class StreamingBenchmark(
                     onSample(sample)
                 }
             }
+            } // withTimeout
+        } catch (t: TimeoutCancellationException) {
+            // 超时：保留已采样本，产出带失败标记的报告，不让页面永远停在"采样中"
+            return buildReport(
+                backend, loadedModel, spec, mode, samples, startedAt,
+                error = "推理超时（${STREAM_TIMEOUT_MS / 1000}s 未结束，native 未发 done）",
+            )
+        } catch (t: CancellationException) {
+            // 用户停止 / 看门狗取消：向上抛，交给 ViewModel 统一收尾
+            throw t
         } catch (t: Throwable) {
             // 零异常：失败时保留已采到的样本，报告里标注失败
             return buildReport(
@@ -170,5 +186,10 @@ class StreamingBenchmark(
         while (sb.length < targetChars) sb.append(unit)
         sb.append("\nOnce upon a time, the fox")
         return sb.toString()
+    }
+
+    companion object {
+        /** 整次流式测量硬超时：native 不发 done 时保证能落终态。 */
+        private const val STREAM_TIMEOUT_MS = 90_000L
     }
 }

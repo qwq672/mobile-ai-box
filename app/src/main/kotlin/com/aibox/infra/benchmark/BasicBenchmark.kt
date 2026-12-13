@@ -7,7 +7,10 @@ import com.aibox.domain.inference.ModalityInput
 import com.aibox.domain.inference.ModalityOutput
 import com.aibox.domain.inference.TaskType
 import com.aibox.util.log.LogSystem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 /**
@@ -273,18 +276,33 @@ class BasicBenchmark(
         var generatedTokens = 0
 
         try {
-            val flow = backend.streamInfer(request, loadedModel)
-            flow.collect { chunk ->
-                val text = (chunk.partial as? ModalityOutput.Text)?.content.orEmpty()
-                if (text.isNotEmpty()) {
-                    if (firstTokenTime == 0L) firstTokenTime = System.currentTimeMillis()
-                    // 简化：每个非空 chunk 视为 1 个 token（多数后端的实现）
-                    generatedTokens++
-                }
-                if (chunk.done) {
-                    // 流结束
+            // 硬超时：native 不发 done chunk 时 flow.collect 会永久挂住，
+            // 外圈看门狗太远，这里给每次推理一个独立上限，确保能落到终态。
+            withTimeout(INFER_TIMEOUT_MS) {
+                val flow = backend.streamInfer(request, loadedModel)
+                flow.collect { chunk ->
+                    val text = (chunk.partial as? ModalityOutput.Text)?.content.orEmpty()
+                    if (text.isNotEmpty()) {
+                        if (firstTokenTime == 0L) firstTokenTime = System.currentTimeMillis()
+                        // 简化：每个非空 chunk 视为 1 个 token（多数后端的实现）
+                        generatedTokens++
+                    }
+                    if (chunk.done) {
+                        // 流结束
+                    }
                 }
             }
+        } catch (t: TimeoutCancellationException) {
+            // 单次推理超时：记为失败 rep，让整轮能继续推进并落终态
+            LogSystem.error(
+                tag,
+                "runOnce ${if (isWarmup) "warmup" else "rep"} timeout after ${INFER_TIMEOUT_MS}ms (native 未发 done)",
+                t, sessionId = sessionId
+            )
+            return RepResult(0.0, 0.0, 0L, INFER_TIMEOUT_MS, readPeakMemory(), 0)
+        } catch (t: CancellationException) {
+            // 用户停止 / 看门狗取消整个 job：向上抛，交给上层统一收尾
+            throw t
         } catch (t: Throwable) {
             // 任意一次推理异常都视为本 rep 失败，记 0
             LogSystem.error(tag, "runOnce ${if (isWarmup) "warmup" else "rep"} threw: ${t.message}", t, sessionId = sessionId)
@@ -373,4 +391,13 @@ class BasicBenchmark(
         val peakMem: Long,
         val tokens: Int = 0
     )
+
+    companion object {
+        /**
+         * 单次推理硬超时。native 层不发 done chunk 时 flow.collect 永久挂住，
+         * 靠外圈看门狗（分钟级）太远；这里给每次 rep 一个 60s 上限，
+         * 超过即记为失败 rep 并继续，保证整轮能落到终态而不是永远"测试中"。
+         */
+        private const val INFER_TIMEOUT_MS = 60_000L
+    }
 }
