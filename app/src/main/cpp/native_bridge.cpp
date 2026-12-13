@@ -608,6 +608,12 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
     // 让多会话真正生效（每个会话独立地址窗口，突破大模型加载上限）。
     static ggml_backend_dev_t s_selected[9] = { nullptr };
     for (auto& d : s_selected) d = nullptr;
+    // 多 HTP 会话必须显式均分 tensor_split：否则 llama.cpp 走 all_zero 分支，
+    // 按设备 free memory 分配；HTP 虚拟会话常报 0 free，导致 splits 异常、
+    // 全部层压到第一个会话 → 单会话 IOVA 耗尽 → fastrpc_mmap failed → SIGABRT。
+    // llama_max_devices()=16；未选中的设备保持 0。
+    static float s_tensor_split[16] = { 0.0f };
+    for (auto& f : s_tensor_split) f = 0.0f;
     const char* want_dev = nullptr;
     if (g_backend_str == "npu")         want_dev = "HTP";
     else if (g_backend_str == "vulkan") want_dev = "Vulkan";
@@ -624,6 +630,14 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
             if ((reg_name && strstr(reg_name, want_dev)) ||
                 (dev_name && strstr(dev_name, want_dev))) {
                 s_selected[nsel++] = d;
+                // 逐个打印，便于诊断"设置了多会话实际只有 1 个设备"的问题
+                if (g_backend_str == "npu") {
+                    size_t free_mb = 0, total_mb = 0;
+                    ggml_backend_dev_memory(d, &free_mb, &total_mb);
+                    LOGI("llamaLoad: HTP device[%d]=%s free=%dMiB total=%dMiB",
+                         nsel - 1, dev_name ? dev_name : "?",
+                         (int)(free_mb / (1024 * 1024)), (int)(total_mb / (1024 * 1024)));
+                }
                 // Vulkan/OpenCL 只需一个设备；NPU(HTP) 需收集全部虚拟会话
                 if (g_backend_str != "npu") break;
             }
@@ -631,6 +645,14 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
         if (nsel > 0) {
             s_selected[nsel] = nullptr;  // mp.devices 以 nullptr 结尾
             mp.devices = s_selected;
+            // 显式均分：让 all_zero=false，splits 直接用我们的比例，
+            // 绕开 HTP 会话 free memory=0 导致的错误分层。
+            if (g_backend_str == "npu" && nsel > 1) {
+                const float share = 1.0f / static_cast<float>(nsel);
+                for (int i = 0; i < nsel; ++i) s_tensor_split[i] = share;
+                mp.tensor_split = s_tensor_split;
+                LOGI("llamaLoad: NPU %d session(s), tensor_split=%.3f each", nsel, share);
+            }
             LOGI("llamaLoad: backend=%s -> %d device(s), first=%s (%s)", backend, nsel,
                  ggml_backend_dev_name(s_selected[0]),
                  ggml_backend_dev_description(s_selected[0]));
