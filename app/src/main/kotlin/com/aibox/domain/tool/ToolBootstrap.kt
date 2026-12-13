@@ -7,6 +7,8 @@ import com.aibox.domain.tool.builtin.DateTimeTool
 import com.aibox.domain.tool.builtin.DeviceInfoAdvancedTool
 import com.aibox.domain.tool.builtin.DeviceInfoBasicTool
 import com.aibox.domain.tool.builtin.EmailTool
+import com.aibox.domain.tool.builtin.github.GitHubRestTransport
+import com.aibox.domain.tool.builtin.github.GitHubTool
 import com.aibox.domain.tool.builtin.FileReadTool
 import com.aibox.domain.tool.builtin.FileWriteTool
 import com.aibox.domain.tool.builtin.GpsLocationTool
@@ -110,6 +112,12 @@ class ToolBootstrap(
             registry.register(GpsLocationTool(appContext, toolSettingsRepository))
         }
 
+        // GitHub 仓库（P0 只读）：抽象 transport 便于将来切 MCP/Codespaces；
+        // 分类 BASIC 但默认不在 defaultEnabledTools 中（需用户配 token 后手动启用）
+        okCount += safeRegister("GitHubTool") {
+            registry.register(GitHubTool(GitHubRestTransport(), toolSettingsRepository))
+        }
+
         failCount = EXPECTED_BUILTIN_TOOLS - okCount
         if (failCount == 0) {
             LogSystem.info(TAG, "ToolBootstrap: $okCount builtin tools registered")
@@ -136,8 +144,8 @@ class ToolBootstrap(
     companion object {
         private const val TAG = "aibox.tool.bootstrap"
 
-        /** 当前已实现工具数：6 个基础 + 7 个高级 = 13。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 13
+        /** 当前已实现工具数：7 个基础 + 7 个高级 = 14（GitHub 只读工具 P0 计入）。 */
+        private const val EXPECTED_BUILTIN_TOOLS = 14
     }
 }
 
