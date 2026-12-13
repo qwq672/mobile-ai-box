@@ -142,12 +142,24 @@ static int g_hex_session_count = 3;
 
 /** 按当前全局会话配置写/清 ggml-hexagon 环境变量。可重复调用，幂等。 */
 static void apply_hexagon_session_env() {
+    // 关键修复（fastrpc_mmap failed / IOVA 耗尽）：
+    // ggml-hexagon 默认把权重放进最大 1GiB 的 buffer，按 2 的幂对齐摆放；
+    // 每个 HTP session 的 IOMMU 地址空间只有约 3GiB，几个 1GiB 级 buffer +
+    // KV cache + compute buffer 挤满后，最后一帧找不到对齐空洞 → mmap 失败 → abort。
+    // 上游解法是把权重 buffer 上限压到 256MiB：MBUF 格式为 dyn,static,total，
+    // 前导逗号表示 dyn/compute 保持默认，只把 static(权重/KV) 改成 256M。
+    // 该 env 在 v1.0.0 的 ggml-hexagon.cpp:3480 读取，3500 行后解析，确实生效。
+    // 注意：MBUF 对单会话同样重要，必须在下面的 early return 之前无条件设置。
+    setenv("GGML_HEXAGON_MBUF", ",256M", 1);
+
     bool enable = (g_hex_session_mode == "auto" || g_hex_session_mode == "manual");
     int n = g_hex_session_count < 1 ? 1 : (g_hex_session_count > 8 ? 8 : g_hex_session_count);
     if (!enable || n <= 1) {
         unsetenv("GGML_HEXAGON_DEVICES");
         unsetenv("GGML_HEXAGON_NDEV");
         unsetenv("GGML_HEXAGON_OPPOLL");
+        LOGI("apply_hexagon_session_env: MBUF=,256M, single-session (mode=%s)",
+             g_hex_session_mode.c_str());
         return;
     }
     std::string devices = "HTP0:0";
@@ -157,7 +169,7 @@ static void apply_hexagon_session_env() {
     char ndev[8];
     snprintf(ndev, sizeof(ndev), "%d", n);
     setenv("GGML_HEXAGON_NDEV", ndev, 1);
-    LOGI("apply_hexagon_session_env: mode=%s count=%d -> %s",
+    LOGI("apply_hexagon_session_env: mode=%s count=%d MBUF=,256M -> %s",
          g_hex_session_mode.c_str(), n, devices.c_str());
 }
 
