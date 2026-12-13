@@ -3,38 +3,35 @@ package com.aibox.domain.tool.builtin.github
 import com.aibox.util.outcome.Outcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * GitHub 数据通道（P0 只读）。
+ * GitHub 数据通道（P1：只读 + 受控写 + 下载）。
  *
  * 设计要点（对齐 `AIBox_迷你工作区计划_2026-12-10.md` §14.3）：
- * - **抽象一层 transport**：现在用 [GitHubRestTransport]（OkHttp + PAT），
- *   将来切 MCP 适配层 / Codespaces 云端工作区时只需替换实现，工具层不动。
- * - **只做只读 GET**：P0 不提供写端点；commit / PR / push 走后续确认流程。
- * - **Token 安全**：由调用方每次作为参数传入（无共享可变状态，天然线程安全），
- *   只发往官方域名，不拼进 URL、不写日志、不回显到输出。
- * - **错误归一**：401/403（鉴权）→ 404（不存在/无权）→ 422 → 429（配额）→ 网络，
- *   都转成人类可读 reason，交给 ToolResult.error。
+ * - **抽象一层 transport**：现在 [GitHubRestTransport]（OkHttp + PAT），
+ *   将来切 MCP 适配层 / Codespaces 云端工作区时只换实现，工具层不动。
+ * - **Token 安全**：每次作为参数传入（无共享可变状态、线程安全），只发往官方域名，
+ *   不拼进 URL、不写日志、不回显到输出。
+ * - **错误归一**：401/403/404/422/429 都转人类可读 reason。
+ * - **节流**：进程内 800ms，防 secondary rate limit。
  */
 interface GitHubTransport {
-    /**
-     * 只读 GET，path 形如 "repos/owner/repo/contents/path"，返回原始 JSON 文本。
-     * @param token 每次执行从工具 options 现取，不缓存
-     */
     suspend fun getJson(path: String, query: Map<String, String> = emptyMap(), token: String): Outcome<String>
+
+    /** contents API：创建/更新文件。body 为完整 JSON 字符串（含 message/content/sha/branch）。 */
+    suspend fun putJson(path: String, body: String, token: String): Outcome<String>
+
+    /** 下载二进制到 [dest]（artifact / release asset / raw 文件），返回目标文件。 */
+    suspend fun downloadToFile(url: String, dest: File, token: String): Outcome<File>
 }
 
-/**
- * 基于 GitHub REST API v3 的只读实现。
- *
- * - Base URL 固定为 api.github.com（token 只发往官方域名，防泄漏到自定义 host）。
- * - 进程内做轻量节流（默认 800ms），避免连续调用触发 secondary rate limit。
- * - 不打印响应体全文（仓库内容是不可信输入，且可能很大）。
- */
 class GitHubRestTransport : GitHubTransport {
 
     override suspend fun getJson(
@@ -42,48 +39,86 @@ class GitHubRestTransport : GitHubTransport {
         query: Map<String, String>,
         token: String
     ): Outcome<String> = withContext(Dispatchers.IO) {
-        if (token.isBlank()) {
-            return@withContext Outcome.Failure(
-                "GitHub token 未配置。请在 设置 → 工具 → GitHub 仓库 中填入 Personal Access Token（只读操作只需 Contents(读)/Issues(读)/Actions(读) 权限）。"
-            )
-        }
+        val t = token.takeIf { it.isNotBlank() }
+            ?: return@withContext Outcome.Failure(NO_TOKEN)
 
         throttle()
-
         val url = buildString {
-            append(BASE_URL)
-            append('/')
-            append(path.trimStart('/'))
+            append(BASE_URL); append('/'); append(path.trimStart('/'))
             if (query.isNotEmpty()) {
-                append('?')
-                append(query.entries.joinToString("&") { (k, v) ->
-                    "${enc(k)}=${enc(v)}"
-                })
+                append('?'); append(query.entries.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" })
             }
         }
+        val request = authed(url, t).get().build()
+        executeString(request)
+    }
 
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", USER_AGENT)
+    override suspend fun putJson(path: String, body: String, token: String): Outcome<String> = withContext(Dispatchers.IO) {
+        val t = token.takeIf { it.isNotBlank() }
+            ?: return@withContext Outcome.Failure(NO_TOKEN)
+
+        throttle()
+        val url = BASE_URL + "/" + path.trimStart('/')
+        val media = JSON_MEDIA.toMediaType()
+        val request = authed(url, t)
+            .put(body.toRequestBody(media))
             .build()
+        executeString(request)
+    }
 
+    override suspend fun downloadToFile(url: String, dest: File, token: String): Outcome<File> = withContext(Dispatchers.IO) {
+        val t = token.takeIf { it.isNotBlank() }
+            ?: return@withContext Outcome.Failure(NO_TOKEN)
+
+        if (!url.startsWith(BASE_URL) && !url.startsWith("https://objects.githubusercontent.com")) {
+            return@withContext Outcome.Failure("下载 URL 不在 GitHub 官方域名内，已拒绝")
+        }
+        throttle()
+        val request = authed(url, t).build()
         try {
             client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Outcome.Failure(friendlyError(resp.code))
+                if (!resp.isSuccessful) return@withContext Outcome.Failure(friendlyError(resp.code))
+                val body = resp.body ?: return@withContext Outcome.Failure("下载响应为空")
+                dest.parentFile?.mkdirs()
+                body.byteStream().use { input ->
+                    dest.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        var n: Int
+                        while (input.read(buf).also { n = it } != -1) {
+                            total += n
+                            if (total > MAX_DOWNLOAD_BYTES) {
+                                return@withContext Outcome.Failure("文件超过 ${MAX_DOWNLOAD_BYTES / 1024 / 1024}MB，已拒绝下载")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
                 }
-                val text = resp.body?.string().orEmpty()
-                if (text.isEmpty()) {
-                    return@withContext Outcome.Failure("GitHub 返回空响应（${resp.code}）")
-                }
-                Outcome.Success(text)
+                Outcome.Success(dest)
             }
         } catch (e: Throwable) {
-            Outcome.Failure("GitHub 请求失败：${e.message ?: e::class.java.simpleName}（检查网络后重试）", e)
+            Outcome.Failure("下载失败：${e.message ?: e::class.java.simpleName}", e)
         }
+    }
+
+    private fun authed(url: String, token: String): Request.Builder = Request.Builder()
+        .url(url)
+        .header("Authorization", "Bearer $token")
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("User-Agent", USER_AGENT)
+
+    private fun executeString(request: Request): Outcome<String> = try {
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                Outcome.Failure(friendlyError(resp.code))
+            } else {
+                val text = resp.body?.string().orEmpty()
+                if (text.isEmpty()) Outcome.Failure("GitHub 返回空响应") else Outcome.Success(text)
+            }
+        }
+    } catch (e: Throwable) {
+        Outcome.Failure("GitHub 请求失败：${e.message ?: e::class.java.simpleName}（检查网络后重试）", e)
     }
 
     private fun throttle() {
@@ -97,7 +132,8 @@ class GitHubRestTransport : GitHubTransport {
         401 -> "GitHub token 无效或已过期（401），请重新配置"
         403 -> "GitHub 拒绝访问（403）：token 权限不足或触发 secondary rate limit，稍后重试"
         404 -> "仓库/文件不存在，或 token 无权访问（404）"
-        422 -> "请求参数无效（422），检查 owner/repo/branch 是否正确"
+        409 -> "冲突（409）：文件已被他人修改，需先获取最新 sha 再提交"
+        422 -> "请求参数无效（422），检查 owner/repo/branch/sha 是否正确"
         429 -> "GitHub API 配额耗尽（429），稍后重试"
         else -> "GitHub 请求失败：HTTP $code"
     }
@@ -106,12 +142,15 @@ class GitHubRestTransport : GitHubTransport {
 
     companion object {
         private const val BASE_URL = "https://api.github.com"
-        private const val USER_AGENT = "AIBox-Android/1.0 (github-readonly-tool)"
+        private const val USER_AGENT = "AIBox-Android/1.0 (github-workspace)"
+        private const val JSON_MEDIA = "application/vnd.github+json"
         private const val MIN_INTERVAL_MS = 800L
+        private const val MAX_DOWNLOAD_BYTES = 50L * 1024 * 1024
+        private const val NO_TOKEN = "GitHub token 未配置。请在 设置 → 工具 → GitHub 仓库 中填入 Personal Access Token。"
         private var lastRequestAt = 0L
         private val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 }

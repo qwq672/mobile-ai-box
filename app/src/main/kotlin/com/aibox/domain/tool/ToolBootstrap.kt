@@ -9,6 +9,9 @@ import com.aibox.domain.tool.builtin.DeviceInfoBasicTool
 import com.aibox.domain.tool.builtin.EmailTool
 import com.aibox.domain.tool.builtin.github.GitHubRestTransport
 import com.aibox.domain.tool.builtin.github.GitHubTool
+import com.aibox.domain.tool.builtin.github.GitHubWriteTool
+import com.aibox.domain.tool.builtin.github.ShellTool
+import com.aibox.domain.tool.builtin.github.WorkspaceManager
 import com.aibox.domain.tool.builtin.FileReadTool
 import com.aibox.domain.tool.builtin.FileWriteTool
 import com.aibox.domain.tool.builtin.GpsLocationTool
@@ -112,10 +115,28 @@ class ToolBootstrap(
             registry.register(GpsLocationTool(appContext, toolSettingsRepository))
         }
 
-        // GitHub 仓库（P0 只读）：抽象 transport 便于将来切 MCP/Codespaces；
-        // 分类 BASIC 但默认不在 defaultEnabledTools 中（需用户配 token 后手动启用）
+        // ===================================================
+        // GitHub 工作区（P1）：只读 / 写 / shell 三件套
+        // - transport 抽象便于将来切 MCP/Codespaces
+        // - 全部默认不在 defaultEnabledTools 中（需用户配 token 后手动启用）
+        // ===================================================
+        val githubTransport = GitHubRestTransport()
+        // 只读：BASIC 自动执行
         okCount += safeRegister("GitHubTool") {
-            registry.register(GitHubTool(GitHubRestTransport(), toolSettingsRepository))
+            registry.register(GitHubTool(githubTransport, toolSettingsRepository))
+        }
+        // 写 + 迷你 shell：ADVANCED 需确认，依赖 sandbox/workspace 就绪
+        val sb = sandbox
+        if (sb != null) {
+            val ws = runCatching { WorkspaceManager(sb) }.getOrNull()
+            if (ws != null) {
+                okCount += safeRegister("GitHubWriteTool") {
+                    registry.register(GitHubWriteTool(githubTransport, ws, sb, toolSettingsRepository))
+                }
+                okCount += safeRegister("ShellTool") {
+                    registry.register(ShellTool(ws))
+                }
+            }
         }
 
         failCount = EXPECTED_BUILTIN_TOOLS - okCount
@@ -144,8 +165,8 @@ class ToolBootstrap(
     companion object {
         private const val TAG = "aibox.tool.bootstrap"
 
-        /** 当前已实现工具数：7 个基础 + 7 个高级 = 14（GitHub 只读工具 P0 计入）。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 14
+        /** 当前已实现工具数：8 基础 + 9 高级 = 17（GitHub 只读/写/shell 三件套计入）。 */
+        private const val EXPECTED_BUILTIN_TOOLS = 17
     }
 }
 

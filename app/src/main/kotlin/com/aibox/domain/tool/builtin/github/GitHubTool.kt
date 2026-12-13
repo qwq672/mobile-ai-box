@@ -97,6 +97,18 @@ class GitHubTool(
                 description = "read 时用：文件路径（相对仓库根），如 app/src/main/.../Foo.kt"
             ),
             ParamSpec(
+                name = "offset",
+                type = ParamType.INTEGER,
+                description = "read 时用：从第几个字符开始读（分段看大文件），默认 0",
+                default = 0
+            ),
+            ParamSpec(
+                name = "length",
+                type = ParamType.INTEGER,
+                description = "read 时用：本次读多少字符；不传用设置里的单次上限",
+                default = 0
+            ),
+            ParamSpec(
                 name = "ref",
                 type = ParamType.STRING,
                 description = "分支/tag/commit；tree 和 read 用，不传用默认分支"
@@ -225,20 +237,26 @@ class GitHubTool(
             } catch (e: Throwable) {
                 return@map ToolResult(false, "", error = "文件内容解码失败：${e.message}")
             }
-            val truncated = text.length > maxChars
-            val shown = if (truncated) text.substring(0, maxChars) else text
-            val sb = StringBuilder(UNTRUSTED_BANNER).appendLine().appendLine("文件：$path")
+            val offset = (params["offset"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+            val lenParam = (params["length"] as? Number)?.toInt() ?: 0
+            val len = (if (lenParam > 0) lenParam else maxChars).coerceAtMost(30000)
+            val safeOffset = offset.coerceAtMost(text.length)
+            val end = (safeOffset + len.toLong()).coerceAtMost(text.length.toLong()).toInt()
+            val shown = if (safeOffset < end) text.substring(safeOffset, end) else ""
+            val truncated = end < text.length
+            val sb = StringBuilder(UNTRUSTED_BANNER).appendLine().appendLine("文件：$path（${text.length} 字符）")
             sb.appendLine("---")
             sb.append(shown)
             if (truncated) {
                 sb.appendLine()
-                sb.appendLine("---（已截断：仅显示前 $maxChars / ${text.length} 字符；如需后续内容请说明偏移量）")
+                sb.appendLine("---（本次 $safeOffset-$end / ${text.length}；还有 ${text.length - end} 字符，用 offset=$end 继续读）")
             }
             ToolResult(
                 success = true,
                 output = sb.toString(),
                 structuredData = mapOf(
                     "action" to "read", "path" to path,
+                    "offset" to safeOffset, "nextOffset" to end,
                     "truncated" to truncated, "totalChars" to text.length
                 )
             )
