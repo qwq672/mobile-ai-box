@@ -563,7 +563,13 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
     };
     bool name_hybrid = name_has("qwen3.5") || name_has("qwen35") ||
                        name_has("qwen3next") || name_has("qwen3-next") ||
-                       name_has("lfm2") || name_has("clef");
+                       name_has("lfm2") || name_has("clef") ||
+                       // LFM2.5-8B-A1B 等 MoE 变体：general.architecture = lfm2moe，
+                       // 文件名含 lfm2 已能覆盖；这里显式列出便于审阅与将来按子串精确匹配。
+                       name_has("lfm2moe") ||
+                       // Qwen4-35B-A3B：Gated DeltaNet + QSA 混合注意力，
+                       // general.architecture = qwen4exp，与 qwen35 同属 hybrid 家族。
+                       name_has("qwen4");
     bool name_non_transformer = name_hybrid || name_has("mamba") ||
                                 name_has("rwkv") || name_has("ssm") ||
                                 name_has("jamba");
@@ -699,7 +705,11 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
         for (auto& c : low_path) c = (char)tolower((unsigned char)c);
         if (low_path.find("mamba") != std::string::npos)       model_arch = "mamba";
         else if (low_path.find("rwkv") != std::string::npos)   model_arch = "rwkv";
-        else if (low_path.find("lfm") != std::string::npos)    model_arch = "mamba";   // LFM2.5 是 Mamba
+        // LFM2.5 系列是 hybrid（卷积 + 注意力），不是纯 Mamba。此前误判为 mamba
+        // 虽也走 CPU，但会丢失架构语义；改为按实际架构字符串归类。
+        else if (low_path.find("lfm2moe") != std::string::npos) model_arch = "lfm2moe";
+        else if (low_path.find("lfm") != std::string::npos)     model_arch = "lfm2";
+        else if (low_path.find("qwen4") != std::string::npos)  model_arch = "qwen4exp";
         else if (low_path.find("jamba") != std::string::npos)  model_arch = "mamba";
         LOGI("llamaLoad: metadata arch unknown, fallback to filename heuristic: '%s'", model_arch.c_str());
     }
@@ -710,6 +720,8 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
                            model_arch == "qwen35moe" ||
                            model_arch == "qwen3next" ||
                            model_arch == "lfm2" ||
+                           model_arch == "lfm2moe" ||   // LFM2.5-8B-A1B 等 MoE 变体
+                           model_arch == "qwen4exp" ||  // Qwen4-35B-A3B（Deltanet+QSA hybrid）
                            model_arch == "clef");
     bool is_non_transformer = (model_arch == "mamba" ||
                                 model_arch == "rwkv6" ||
