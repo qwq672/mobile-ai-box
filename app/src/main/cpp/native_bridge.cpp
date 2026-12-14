@@ -151,6 +151,14 @@ static void apply_hexagon_session_env() {
     // 该 env 在 v1.0.0 的 ggml-hexagon.cpp:3480 读取，3500 行后解析，确实生效。
     // 注意：MBUF 对单会话同样重要，必须在下面的 early return 之前无条件设置。
     setenv("GGML_HEXAGON_MBUF", ",256M", 1);
+    // 源码 ggml-hexagon.cpp:485 在 mmap 失败时明确提示 "try --no-host"：
+    // 禁用 hexagon 的 host buffer type，避免为 host tensor 额外做 delayed mmap
+    // 占用本已紧张的 IOVA 空间。opt_hostbuf 默认 true，设 0 即关闭。
+    setenv("GGML_HEXAGON_HOSTBUF", "0", 1);
+    // v81/v85 架构下 opt_dma64 默认开启（opt_arch>79），权重 buffer 会走
+    // extended mmap 并按 2MiB 对齐（ggml-hexagon.cpp:543/1954），这是 IOVA
+    // 对齐空洞的直接来源。关闭后权重走普通 4K delayed mmap，对齐压力最小。
+    setenv("GGML_HEXAGON_DMA64", "0", 1);
 
     bool enable = (g_hex_session_mode == "auto" || g_hex_session_mode == "manual");
     int n = g_hex_session_count < 1 ? 1 : (g_hex_session_count > 8 ? 8 : g_hex_session_count);
@@ -158,7 +166,7 @@ static void apply_hexagon_session_env() {
         unsetenv("GGML_HEXAGON_DEVICES");
         unsetenv("GGML_HEXAGON_NDEV");
         unsetenv("GGML_HEXAGON_OPPOLL");
-        LOGI("apply_hexagon_session_env: MBUF=,256M, single-session (mode=%s)",
+        LOGI("apply_hexagon_session_env: MBUF=,256M HOSTBUF=0 DMA64=0, single-session (mode=%s)",
              g_hex_session_mode.c_str());
         return;
     }
@@ -169,7 +177,7 @@ static void apply_hexagon_session_env() {
     char ndev[8];
     snprintf(ndev, sizeof(ndev), "%d", n);
     setenv("GGML_HEXAGON_NDEV", ndev, 1);
-    LOGI("apply_hexagon_session_env: mode=%s count=%d MBUF=,256M -> %s",
+    LOGI("apply_hexagon_session_env: mode=%s count=%d MBUF=,256M HOSTBUF=0 DMA64=0 -> %s",
          g_hex_session_mode.c_str(), n, devices.c_str());
 }
 
