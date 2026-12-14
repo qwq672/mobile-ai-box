@@ -142,38 +142,42 @@ static int g_hex_session_count = 3;
 
 /** 按当前全局会话配置写/清 ggml-hexagon 环境变量。可重复调用，幂等。 */
 static void apply_hexagon_session_env() {
-    // 关键修复（fastrpc_mmap failed / IOVA 耗尽）：
-    // ggml-hexagon 默认把权重放进最大 1GiB 的 buffer，按 2 的幂对齐摆放；
-    // 每个 HTP session 的 IOMMU 地址空间只有约 3GiB，几个 1GiB 级 buffer +
-    // KV cache + compute buffer 挤满后，最后一帧找不到对齐空洞 → mmap 失败 → abort。
-    // 上游解法是把权重 buffer 上限压到 256MiB：MBUF 格式为 dyn,static,total，
-    // 前导逗号表示 dyn/compute 保持默认，只把 static(权重/KV) 改成 256M。
-    // 该 env 在 v1.0.0 的 ggml-hexagon.cpp:3480 读取，3500 行后解析，确实生效。
-    // 注意：MBUF 对单会话同样重要，必须在下面的 early return 之前无条件设置。
+    // ===== fastrpc_mmap failed / error 0x1 的正解（v12，权威资料+内核 kprobe 实证）=====
+    // 每个 HTP session 是独立的 SMMU context bank，32-bit DMA mask → 约 3GiB IOVA 可用。
+    // 4.5GiB 级模型的权重+KV+compute 单会话物理装不下，mmap 时 iommu_dma_map_sg
+    // 返回 -ENOMEM，ggml 打印 error 0x1 与 "possibly out of IOVA space"。
+    // 唯一可行路径：多个虚拟会话分摊 + 显式 tensor_split（见 llamaLoad 设备选择）。
+    // MBUF=,256M 让权重按 256MiB 对齐（3GiB 内 12 槽不浪费），是多会话的叠加优化。
+    // 格式 dyn,static,total；前导逗号=dyn/compute 保持默认，只把 static 改成 256M。
+    // 这些 env 必须在 hexagon registry 首次注册前设好（四处 apply 保证），之后固化无效。
     setenv("GGML_HEXAGON_MBUF", ",256M", 1);
-    // 源码 ggml-hexagon.cpp:485 在 mmap 失败时明确提示 "try --no-host"：
-    // 禁用 hexagon 的 host buffer type，避免为 host tensor 额外做 delayed mmap
-    // 占用本已紧张的 IOVA 空间。opt_hostbuf 默认 true，设 0 即关闭。
+    // 源码 ggml-hexagon.cpp:485 mmap 失败提示 "try --no-host"；host buffer 放到 CPU，
+    // 减少 HTP 会话需要映射的 buffer 数量（issue #33277 实测有效）。
     setenv("GGML_HEXAGON_HOSTBUF", "0", 1);
-    // v81/v85 架构下 opt_dma64 默认开启（opt_arch>79），权重 buffer 会走
-    // extended mmap 并按 2MiB 对齐（ggml-hexagon.cpp:543/1954），这是 IOVA
-    // 对齐空洞的直接来源。关闭后权重走普通 4K delayed mmap，对齐压力最小。
+    // v75 上 opt_dma64 默认已 disabled（opt_arch>79 才开），设 0 保证一致。
     setenv("GGML_HEXAGON_DMA64", "0", 1);
 
-    // v11：强制单会话。
-    // v10 把 ndev=3 提前到 registry 首次注册前，导致这台设备上 3 会话注册失败 →
-    // npuAvailable() 探测不到 HTP → 回退链跳过 NPU 落到 Vulkan→CPU（已由日志确认的回归）。
-    // 真正的病根是 988MiB 的 static 权重 buffer 单块 mmap 被 DSP 拒绝(EPERM)：
-    // opt_mbuf_static 默认 1GiB，4626MiB 权重被切成约 5 块、其一 988MiB；
-    // 用 MBUF=,256M 把它切成 ≤256MiB 即可绕开，与会话数无关。
-    // 因此无条件不设 DEVICES/NDEV/OPPOLL，让首次注册用默认 ndev=1（能成功、NPU 可用），
-    // 只让 MBUF/HOSTBUF/DMA64 因 apply 提前而真正生效。
-    unsetenv("GGML_HEXAGON_DEVICES");
-    unsetenv("GGML_HEXAGON_NDEV");
-    unsetenv("GGML_HEXAGON_OPPOLL");
-    LOGI("apply_hexagon_session_env: v11 forced single-session, MBUF=,256M HOSTBUF=0 DMA64=0 "
-         "(requested mode=%s count=%d ignored until multi-session is proven stable)",
-         g_hex_session_mode.c_str(), g_hex_session_count);
+    // v12：恢复多会话（v11 的强制单会话已撤销——那是基于误判 v10 日志的错误决定）。
+    // v10 那次 backend=vulkan 是 UI 手动选了 Vulkan 触发 hybrid 保护，与 ndev=3 无关。
+    bool enable = (g_hex_session_mode == "auto" || g_hex_session_mode == "manual");
+    int n = g_hex_session_count < 1 ? 1 : (g_hex_session_count > 8 ? 8 : g_hex_session_count);
+    if (!enable || n <= 1) {
+        unsetenv("GGML_HEXAGON_DEVICES");
+        unsetenv("GGML_HEXAGON_NDEV");
+        unsetenv("GGML_HEXAGON_OPPOLL");
+        LOGI("apply_hexagon_session_env: v12 MBUF=,256M HOSTBUF=0 DMA64=0, single-session (mode=%s)",
+             g_hex_session_mode.c_str());
+        return;
+    }
+    std::string devices = "HTP0:0";
+    for (int i = 1; i < n; ++i) devices += ",HTP0:" + std::to_string(i);
+    setenv("GGML_HEXAGON_DEVICES", devices.c_str(), 1);
+    setenv("GGML_HEXAGON_OPPOLL", "1", 1);
+    char ndev[8];
+    snprintf(ndev, sizeof(ndev), "%d", n);
+    setenv("GGML_HEXAGON_NDEV", ndev, 1);
+    LOGI("apply_hexagon_session_env: v12 mode=%s count=%d MBUF=,256M HOSTBUF=0 DMA64=0 -> %s",
+         g_hex_session_mode.c_str(), n, devices.c_str());
 }
 
 // 按完整路径加载 ggml 后端 .so，并打印结果。
@@ -238,10 +242,10 @@ static bool htp_device_present() {
 // 成功后手动注册进 ggml 的全局 registry。
 static bool retry_hexagon_registration() {
 #if defined(POCKET_NPU)
-    // ggml_backend_hexagon_reg() 构造 registry 时会读取 GGML_HEXAGON_MBUF 等 env 并固化
-    // （之后 setenv 无效）。这条重试路径绕过 load_backend_lib()（那里才有 apply），
-    // 必须在 reg() 之前 apply，让 MBUF=,256M 在首次注册时生效，把 988MiB 权重块切小。
-    // v11 起强制单会话：v10 提前设 ndev=3 导致多会话注册失败、NPU 被跳过（已确认回归）。
+    // ggml_backend_hexagon_reg() 构造 registry 时会读取 GGML_HEXAGON_DEVICES/MBUF 等 env
+    // 并固化（之后 setenv 无效）。这条重试路径绕过 load_backend_lib()（那里才有 apply），
+    // 必须在 reg() 之前 apply，让多会话 + MBUF=,256M 在首次注册时就生效。
+    // 多会话把 4.5GiB 权重分摊到各自约 3GiB IOVA 的独立会话，是跑大模型的唯一路径。
     apply_hexagon_session_env();
     ggml_backend_reg_t reg = ggml_backend_hexagon_reg();
     LOGI("retry_hexagon_registration: reg=%p", (void*) reg);
@@ -1609,8 +1613,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
          (void*)g_on_native_log_mid);
     // hexagon registry 可能在任何 JNI 调用之前被 ggml 静态初始化，一旦固化，
     // 之后 setenv 全部无效。在 native 库最早入口（log callback 已就绪、
-    // npuAvailable/llamaLoad 之前）就写好 env，保证 MBUF=,256M 在首次注册时生效。
-    // v11 起强制单会话（ndev 不设=1），避免 v10 的 ndev=3 多会话注册失败回归。
+    // npuAvailable/llamaLoad 之前）就写好 env，保证多会话 + MBUF=,256M 在首次注册时生效。
+    // v12 恢复多会话：单会话 3GiB IOVA 装不下 4.5GiB 模型（v11 日志实证）。
     apply_hexagon_session_env();
     return JNI_VERSION_1_6;
 }
