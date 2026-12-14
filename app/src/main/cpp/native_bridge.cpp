@@ -243,6 +243,12 @@ static bool htp_device_present() {
 // 成功后手动注册进 ggml 的全局 registry。
 static bool retry_hexagon_registration() {
 #if defined(POCKET_NPU)
+    // 决定性修复：ggml_backend_hexagon_reg() 构造 registry 时会读取 GGML_HEXAGON_NDEV/
+    // GGML_HEXAGON_DEVICES 并立即固化设备列表（之后 setenv 无效）。这条重试路径绕过了
+    // load_backend_lib()（那里才有 apply），导致首次注册时 ndev 恒为 1，多会话从未生效，
+    // 4626MiB 权重全压 HTP0:0 单会话 → 988MiB buffer mmap EPERM → SIGABRT。
+    // 必须在 reg() 之前应用会话 env，让首次注册就是 ndev=3。
+    apply_hexagon_session_env();
     ggml_backend_reg_t reg = ggml_backend_hexagon_reg();
     LOGI("retry_hexagon_registration: reg=%p", (void*) reg);
     if (!reg) return false;
@@ -1607,5 +1613,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     LOGI("JNI_OnLoad: cb_cache=%s  log_mid=%p",
          ensure_cb_cache(env) ? "ok" : "FAIL",
          (void*)g_on_native_log_mid);
+    // 决定性修复：hexagon registry 可能在任何 JNI 调用之前被 ggml 静态初始化，
+    // 一旦固化 ndev=1，之后 setenv 全部无效、多会话永远不生效（见 retry 路径注释）。
+    // 在 native 库最早入口（log callback 已就绪、npuAvailable/llamaLoad 之前）
+    // 就写好会话 env，保证首次注册即 ndev=3。
+    apply_hexagon_session_env();
     return JNI_VERSION_1_6;
 }
