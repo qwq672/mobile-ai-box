@@ -125,7 +125,7 @@ class MapSearchTool : Tool {
 
         // 后端 1：uapis.cn 行政区划反查（国内服务器，免 key，支持中国四级行政区）
         runCatching {
-            val url = "https://uapis.cn/api/v1/misc/district?lat=$lat&lng=$lng"
+            val url = "https://uapis.cn/api/v1/misc/district?lat=$lat&lng=$lon"
             val body = get(url, throttle = false, ua = SERVER_UA)
             val obj = JSONObject(body)
             val arr = obj.optJSONArray("results")
