@@ -50,7 +50,8 @@ data class MsFile(
 interface MsApi {
     @GET("api/v1/models/{repo}/repo/files")
     suspend fun listFiles(
-        @Path("repo") repo: String,
+        // ModelScope 模型 ID 形如 "namespace/name"，'/' 是路径分隔符不能被编码成 %2F。
+        @Path("repo", encoded = true) repo: String,
         @Query("Revision") Root: String = "master",
         @Query("Root") root: String = "NULL"
     ): MsListResp

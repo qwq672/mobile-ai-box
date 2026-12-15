@@ -24,7 +24,10 @@
 
     <!-- 多模态 / 语音相关运行时权限（在设置 → 权限 中按需申请） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 拍照用 ActivityResultContracts.TakePicture + FileProvider 调起系统相机：
+         系统相机 App 自己持有 CAMERA 权限，调用方无需声明。若此处声明 CAMERA 却不在运行时申请，
+         部分国产 ROM（Honor/MagicOS 等）会在启动 ACTION_IMAGE_CAPTURE Intent 时抛
+         SecurityException: Permission Denial: starting Intent，导致拍照打不开。故移除声明。 -->
     <!-- GPS 工具：默认粗略定位即可；开启「精确位置」后使用 FINE -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

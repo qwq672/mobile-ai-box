@@ -57,8 +57,11 @@ data class HfCommit(
 )
 
 interface HfApi {
+    // repo 形如 "unsloth/Qwen3.8-27B-GGUF"，中间的 '/' 必须保留为路径分隔符。
+    // Retrofit 的 @Path 默认会把 '/' 编码成 %2F，hf-mirror/HF 会返回 HTTP 400
+    // "repo name includes an url-encoded slash"。encoded=true 关闭这次转义。
     @GET("api/models/{repo}/tree/main?recursive=true")
-    suspend fun listTree(@Path("repo") repo: String): List<HfTreeItem>
+    suspend fun listTree(@Path("repo", encoded = true) repo: String): List<HfTreeItem>
 
     @GET("api/models?filter=gguf&sort=downloads&direction=-1&limit=30")
     suspend fun searchModels(@Query("search") query: String): List<HfModelSummary>

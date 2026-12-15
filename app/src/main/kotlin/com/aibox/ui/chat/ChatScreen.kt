@@ -325,9 +325,10 @@ fun ChatScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.addFileAttachment(uri) }
 
-    // 拍照：CAMERA 权限已在 Manifest 声明；用 TakePicture + FileProvider 共享临时 URI。
-    // 拍照无需运行时申请 CAMERA（TakePicture 调起系统相机，相机 App 自己持有权限）；
-    // 若设备无相机，launch 会抛 ActivityNotFoundException，这里 runCatching 兜底。
+    // 拍照：用 TakePicture + FileProvider 共享临时 URI，调起系统相机。
+    // 调用方无需 CAMERA 权限（系统相机 App 自己持有权限），Manifest 也已刻意不声明 CAMERA——
+    // 声明却不运行时申请会让部分国产 ROM（Honor/MagicOS）启动 Intent 时抛 Permission Denial。
+    // 若设备无相机 / 被 ROM 拦截，launch 会抛异常，这里 runCatching 兜底并引导改用相册选图。
     var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
@@ -345,7 +346,11 @@ fun ChatScreen(
             pendingCameraUri = uri
             cameraLauncher.launch(uri)
         }.onFailure { t ->
-            android.widget.Toast.makeText(context, "无法启动相机：${t.message}", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(
+                context,
+                "无法启动相机，请点左侧 + 从相册选图（或检查系统相机权限）",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
         }
     }
 
