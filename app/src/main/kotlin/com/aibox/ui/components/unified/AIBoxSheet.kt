@@ -1,5 +1,6 @@
 package com.aibox.ui.components.unified
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
+import com.aibox.ui.theme.hairlineBrush
 import com.aibox.ui.theme.squircleSheetShape
 
 /**
@@ -55,7 +57,9 @@ fun AIBoxSheet(
         dragHandle = null,
         containerColor = Colors.surfaceContainerHigh,
         contentColor = Colors.onSurface,
-        tonalElevation = 0.dp
+        tonalElevation = 0.dp,
+        // 顶部受光描边：面板从底部升起，顶边是唯一的受光面
+        border = BorderStroke(1.dp, hairlineBrush())
     ) {
         Column(Modifier.fillMaxWidth()) {
             if (title != null) {

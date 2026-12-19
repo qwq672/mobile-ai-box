@@ -1,7 +1,10 @@
 package com.aibox.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -37,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.aibox.data.model.MsgPart
 import com.aibox.ui.theme.Colors
@@ -131,7 +135,13 @@ fun ProcessGroup(
         }
     }
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    val anim = tween<Float>(durationMillis = com.aibox.ui.theme.DesignTokens.durationEmphasis)
+    val animDuration = com.aibox.ui.theme.DesignTokens.durationEmphasis
+    // 展开用轻 spring 的"折叠"感；箭头旋转用同期 tween。减弱动效时两者都瞬时。
+    val foldSpec: FiniteAnimationSpec<IntSize> = if (reduceMotion) {
+        tween(0)
+    } else {
+        spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+    }
 
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -178,7 +188,7 @@ fun ProcessGroup(
             }
             val arrowRotation by animateFloatAsState(
                 targetValue = if (expanded) 180f else 0f,
-                animationSpec = if (reduceMotion) tween(0) else anim,
+                animationSpec = if (reduceMotion) tween(0) else tween(animDuration),
                 label = "processGroupArrow"
             )
             Icon(
@@ -194,12 +204,8 @@ fun ProcessGroup(
         // 就地展开为竖线时间线；expand/shrink 让聚合行与正文之间的过渡不生硬
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(
-                animationSpec = if (reduceMotion) tween(0) else anim
-            ),
-            exit = shrinkVertically(
-                animationSpec = if (reduceMotion) tween(0) else anim
-            )
+            enter = expandVertically(animationSpec = foldSpec),
+            exit = shrinkVertically(animationSpec = foldSpec)
         ) {
             ActivityFeed {
                 items.forEach { (index, part) ->

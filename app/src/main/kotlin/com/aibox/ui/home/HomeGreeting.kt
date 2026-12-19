@@ -26,11 +26,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
+import com.aibox.ui.theme.edgeHighlight
+import com.aibox.ui.theme.hairlineBrush
+import com.aibox.ui.theme.squircleContainerShape
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -55,21 +59,24 @@ internal fun GreetingCard(modifier: Modifier = Modifier) {
     val sub = remember(period) { SUB_GREETINGS.random() }
     val tip = remember(period) { TIPS.random() }
 
-    val shape = RoundedCornerShape(20.dp)
+    val shape = squircleContainerShape()
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(
+                // 中性底 + 极淡暖光斜向渐变：工作台唯一的"受光面"，
+                // 晚霞橙签名色 alpha ≤0.07，和空态氛围光同一色系不同时出现
                 Brush.linearGradient(
                     listOf(
-                        Colors.primary.copy(alpha = 0.22f),
-                        Colors.tertiary.copy(alpha = 0.10f),
+                        Color(0xFFFF8A5C).copy(alpha = 0.07f),
+                        Colors.surfaceContainerHigh,
                         Colors.surfaceContainerLow
                     )
                 )
             )
-            .border(1.dp, Colors.primary.copy(alpha = 0.15f), shape)
+            .border(1.dp, hairlineBrush(), shape)
+            .edgeHighlight(shape, alpha = 0.10f)
             .padding(horizontal = DesignTokens.spacing16, vertical = 18.dp)
     ) {
         Row(

@@ -97,6 +97,8 @@ class CloudChatService(
         var s = raw.trim()
         // 推理型模型会先吐 <think>…</think> 思考过程，整段丢掉
         s = s.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+        // 未闭合的 <think>（输出被 maxTokens 截断）：标签后的内容全是思考，同样丢掉
+        s = s.replace(Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE), "")
         s = s.replace(Regex("<[a-z_]+>[\\s\\S]*?</[a-z_]+>", RegexOption.IGNORE_CASE), "")
         // 取第一行有效文本（标题就该是一行）
         s = s.lineSequence()
@@ -115,6 +117,14 @@ class CloudChatService(
             s.contains("起标题", ignoreCase = true) ||
             s.startsWith("好的", ignoreCase = true) ||
             s.startsWith("以下是", ignoreCase = true)
+        ) return null
+        // 拒绝把推理独白当标题：思考没有标签包裹时（或标签被清洗后仍残留），
+        // 模型内心戏会以 "The user…" / "We need…" 这类元叙述开头，
+        // 曾把会话名污染成 "The user wants a…"。命中宁可降级用默认标题。
+        if (Regex(
+                "^(the user|we need|we should|i need|i should|i will|let me|let's|first,? |okay,? |so,? |now |" +
+                    "用户(想|要|问|说|让)|我先|我需要|我们来|需要(先|判断|确认))"
+            ).containsMatchIn(s)
         ) return null
         s = s.take(24).trim()
         return s.takeIf { it.length >= 2 }

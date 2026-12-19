@@ -150,7 +150,10 @@ import com.aibox.data.model.MsgPart
 import com.aibox.ui.shortcut.ShortcutEditorLauncher
 import com.aibox.ui.components.unified.AIBoxSheet
 import com.aibox.ui.theme.LocalCornerScale
+import com.aibox.ui.theme.ambientWarmGlow
 import com.aibox.ui.theme.contentInset
+import com.aibox.ui.theme.edgeHighlight
+import com.aibox.ui.theme.hairlineBrush
 import com.aibox.ui.tool.ToolConfirmDialog
 import com.aibox.util.skinFeel
 import kotlinx.coroutines.delay
@@ -1280,9 +1283,11 @@ private fun StatusPill(
             .padding(horizontal = 20.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.Center
     ) {
+        // 轻玻璃悬浮层：半透明 + hairline 描边，浮在输入区上方的唯一"玻璃"用法
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = CircleShape
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+            shape = CircleShape,
+            border = BorderStroke(1.dp, hairlineBrush())
         ) {
             Row(
                 Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1296,9 +1301,17 @@ private fun StatusPill(
                 )
                 if (tokensPerSecond > 0f) {
                     Dot()
+                    // 仪表数字：连续插值不跳变 + 等宽数字不抖动——控制台质感的关键细节
+                    val smoothTps by animateFloatAsState(
+                        targetValue = tokensPerSecond,
+                        animationSpec = tween(300),
+                        label = "tpsSmooth"
+                    )
                     Text(
-                        "%.1f t/s".format(tokensPerSecond),
-                        style = MaterialTheme.typography.labelSmall,
+                        "%.1f t/s".format(smoothTps),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1468,7 +1481,11 @@ private fun EmptyChatState(
         }
     } else ""
     Column(
-        modifier = modifier.padding(horizontal = 28.dp),
+        // 暖色氛围光：空态是全屏唯一"无内容区域"，也是 AIBox 唯一的色彩签名
+        // （晚霞橙，alpha ≤0.08——注意到才发现的档位；有消息后即被内容盖掉）
+        modifier = modifier
+            .ambientWarmGlow()
+            .padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -2183,14 +2200,28 @@ private fun Composer(
             // 且按钮圆心落在容器圆角的 45° 对角线上（左右 inset = 底部 inset）。
             val buttonInset = if (expanded) expandedInset else 10.dp
 
+            // 流式生成"活性光"：顶边微光随呼吸起伏（内容方向是光源），
+            // 生成结束 500ms 内随 glowAlpha 归零淡出——推理中的独有生命力。
+            val glowAlpha by animateFloatAsState(
+                targetValue = if (streaming) 1f else 0f,
+                animationSpec = tween(500),
+                label = "composerGlow"
+            )
+            val pulse by rememberInfiniteTransition(label = "composerPulse").animateFloat(
+                initialValue = 0.55f,
+                targetValue = 1f,
+                animationSpec = InfiniteRepeatableSpec(tween(1400), repeatMode = RepeatMode.Reverse),
+                label = "pulse"
+            )
+            val composerShape = RoundedCornerShape(radius)
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(radius),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .edgeHighlight(composerShape, alpha = 0.12f * glowAlpha * pulse),
+                shape = composerShape,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                ),
+                // 渐变 hairline 替代均匀描边：上实下虚，层次更细腻
+                border = BorderStroke(1.dp, hairlineBrush()),
                 // 浅色主题下 6dp 投影会形成硬边 + 双描边，改为纯边框分层
                 shadowElevation = 0.dp
             ) {
