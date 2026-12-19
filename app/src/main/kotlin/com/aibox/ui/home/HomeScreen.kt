@@ -1,6 +1,7 @@
 package com.aibox.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,9 @@ import com.aibox.ui.thermal.ThermalMonitorCard
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
+import com.aibox.ui.theme.edgeHighlight
+import com.aibox.ui.theme.hairlineBrush
+import com.aibox.ui.theme.squircleTileShape
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -428,10 +432,13 @@ private fun FunctionChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tileShape = squircleTileShape()
     Column(
         modifier = modifier
-            .clip(DesignTokens.shapeCard)
+            .clip(tileShape)
             .background(Colors.surfaceContainerLow)
+            .border(1.dp, hairlineBrush(), tileShape)
+            .edgeHighlight(tileShape, alpha = 0.06f)
             .clickable(onClick = onClick)
             .padding(vertical = DesignTokens.spacing12, horizontal = DesignTokens.spacing4),
         horizontalAlignment = Alignment.CenterHorizontally,

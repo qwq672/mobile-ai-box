@@ -1,5 +1,6 @@
 package com.aibox.ui.components.unified
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -9,8 +10,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
+import com.aibox.ui.theme.edgeHighlight
+import com.aibox.ui.theme.hairlineBrush
 import com.aibox.ui.theme.squircleCardShape
 
 /**
@@ -72,23 +76,30 @@ fun UnifiedCard(
     }
     val cardColors = CardDefaults.cardColors(containerColor = containerColor)
     val cardElevation = CardDefaults.cardElevation(defaultElevation = elevation)
+    // 光效（LightFX）：渐变 hairline 描边 + 顶部微高光。
+    // 顶部亮线是"表面被顶光照亮"的材质暗示——monochrome 卡片质感的主要来源，
+    // 肉眼几乎不可见但层次立刻不同；强度封顶 0.08，"注意到才发现"的档位。
+    val cardBorder = BorderStroke(1.dp, hairlineBrush())
+    val litModifier = modifier.edgeHighlight(shape, alpha = 0.08f)
 
     if (onClick != null) {
         Card(
             onClick = onClick,
-            modifier = modifier,
+            modifier = litModifier,
             shape = shape,
             colors = cardColors,
-            elevation = cardElevation
+            elevation = cardElevation,
+            border = cardBorder
         ) {
             Column(Modifier.padding(contentPadding)) { content() }
         }
     } else {
         Card(
-            modifier = modifier,
+            modifier = litModifier,
             shape = shape,
             colors = cardColors,
-            elevation = cardElevation
+            elevation = cardElevation,
+            border = cardBorder
         ) {
             Column(Modifier.padding(contentPadding)) { content() }
         }

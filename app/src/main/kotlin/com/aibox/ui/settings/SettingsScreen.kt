@@ -89,9 +89,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.foundation.BorderStroke
 import com.aibox.domain.inference.BackendType
 import com.aibox.ui.components.SliderWithLabel
 import com.aibox.ui.components.SwitchRow
+import com.aibox.ui.theme.hairlineBrush
+import com.aibox.ui.theme.squircleCardShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -185,11 +188,12 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Tune, title = "常用")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(vertical = 8.dp)) {
                         QuickEntryRow(
@@ -229,9 +233,10 @@ fun SettingsScreen(
                 item(key = "entry_appearance") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         QuickEntryRow(
                             icon = Icons.Outlined.Palette,
@@ -246,11 +251,12 @@ fun SettingsScreen(
                 item(key = "sec_appearance") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(vertical = 8.dp)) {
                         SwitchRow(
@@ -423,9 +429,10 @@ fun SettingsScreen(
                 item(key = "entry_chat") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         QuickEntryRow(
                             icon = Icons.Outlined.ChatBubbleOutline,
@@ -440,11 +447,12 @@ fun SettingsScreen(
                 item(key = "sec_chat") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -594,11 +602,12 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Lock, title = "数据与安全")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(vertical = 8.dp)) {
                         QuickEntryRow(
@@ -626,9 +635,10 @@ fun SettingsScreen(
             item(key = "sec_dev") {
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable(onClick = { devExpanded = !devExpanded }),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -647,11 +657,12 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Memory, title = "设备状态")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text(
@@ -688,11 +699,12 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Bolt, title = "热管理与性能")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(8.dp)) {
                         ListItem(
@@ -736,11 +748,12 @@ fun SettingsScreen(
                     SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         SwitchRow(
                             title = "Beta：aibox:choices 选项卡片",
@@ -766,7 +779,8 @@ fun SettingsScreen(
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         SwitchRow(
                             title = "html 代码块即时预览",
@@ -783,11 +797,12 @@ fun SettingsScreen(
                     SectionHeader(icon = Icons.Outlined.MonitorHeart, title = "诊断", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DiagnosticRow("SoC", ui.socName.ifBlank { "未知" })
@@ -874,11 +889,12 @@ fun SettingsScreen(
                     SectionHeader(icon = Icons.Outlined.BugReport, title = "调试", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         Column(Modifier.padding(vertical = 8.dp)) {
                             ListItem(
@@ -941,11 +957,12 @@ fun SettingsScreen(
                     SectionHeader(icon = Icons.Outlined.Edit, title = "日志", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                     ) {
                         Column(Modifier.padding(vertical = 8.dp)) {
                             SwitchRow(
@@ -1011,11 +1028,12 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
                 ) {
                     Column(Modifier.padding(vertical = 8.dp)) {
                         ListItem(
@@ -1272,11 +1290,12 @@ private fun PermissionCard() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = squircleCardShape(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
     ) {
         Column(Modifier.padding(vertical = 8.dp)) {
             items.forEach { item ->
@@ -1351,11 +1370,12 @@ private fun FrameworkStatusCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = squircleCardShape(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(1.dp, hairlineBrush())
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (diagnostics.isEmpty()) {
