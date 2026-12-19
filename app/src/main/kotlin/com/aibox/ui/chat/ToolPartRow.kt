@@ -78,7 +78,7 @@ fun ToolPartRow(part: MsgPart) {
                 maxLines = 1
             )
             Text(
-                part.args,
+                summarizeArgs(part.args),
                 style = MaterialTheme.typography.labelSmall,
                 color = dim.copy(alpha = 0.5f),
                 maxLines = 1,
@@ -147,6 +147,24 @@ fun ToolPartRow(part: MsgPart) {
             }
         }
     }
+}
+
+/**
+ * 行内参数摘要：不再把截断 JSON 直接挂在行内（乱的主要来源），
+ * 只提取最常见关键参数的值（query / reason / url / text 等），完整 JSON 留在展开区。
+ * 无匹配时回退原文（保持兼容非 JSON 参数）。
+ */
+private fun summarizeArgs(args: String): String {
+    if (args.isBlank()) return ""
+    val keys = listOf("query", "reason", "url", "text", "action", "path", "content")
+    for (k in keys) {
+        val m = Regex("\"$k\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(args)
+        if (m != null) {
+            val v = m.groupValues[1].replace("\\\"", "\"")
+            return if (v.length > 36) v.take(36) + "…" else v
+        }
+    }
+    return args
 }
 
 /**

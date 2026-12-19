@@ -846,8 +846,14 @@ fun ThinkingSection(thinking: String, streaming: Boolean) {
             // 折叠态信息量升级：字数对用户无意义，改为"思考 + 首句预览"，
             // 预览取思考内容首个非空行（≤24 字），用户不展开也知道模型在干嘛。
             val preview = remember(thinking) {
-                thinking.lineSequence().firstOrNull { it.isNotBlank() }
-                    ?.trim()?.removePrefix("#")?.trim()?.take(24).orEmpty()
+                val raw = thinking.lineSequence().firstOrNull { it.isNotBlank() }
+                    ?.trim()?.removePrefix("#")?.trim().orEmpty()
+                if (raw.length <= 24) raw else {
+                    val cut = raw.take(24)
+                    // 词边界截断：避免英文单词被从中间切断（"where am" / "geocode retu"）
+                    val lastSpace = cut.lastIndexOf(' ')
+                    (if (lastSpace > 8) cut.take(lastSpace) else cut).trimEnd() + "…"
+                }
             }
             Text(
                 if (streaming) "正在思考…" else "思考",

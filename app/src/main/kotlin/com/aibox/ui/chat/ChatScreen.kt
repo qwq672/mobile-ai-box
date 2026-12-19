@@ -152,6 +152,7 @@ import com.aibox.data.model.ChatMessage
 import com.aibox.data.model.ChatAttachment
 import com.aibox.data.model.MsgPart
 import com.aibox.ui.shortcut.ShortcutEditorLauncher
+import com.aibox.ui.components.unified.AIBoxSheet
 import com.aibox.ui.theme.LocalCornerScale
 import com.aibox.ui.theme.contentInset
 import com.aibox.ui.tool.ToolConfirmDialog
@@ -710,12 +711,14 @@ fun ChatScreen(
                                 else listState.animateScrollToItem(listItemCount - 1)
                             }
                         },
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 28.dp)
-                            .size(48.dp)
+                            // 居中悬浮会压住正文/活动流文字；移到右下、缩小到 40dp、
+                            // 容器色降不透明度，把遮挡降到最小。
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 8.dp, bottom = 24.dp)
+                            .size(40.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
                     ) {
                         Icon(
                             Icons.Filled.KeyboardArrowDown,
@@ -1888,49 +1891,39 @@ private fun MessageItem(
     // 虚线词释义面板：与加号菜单/模型添加菜单同款底部面板，全 App 一种交互形态。
     if (expandedTerm != null) {
         val (term, gloss) = expandedTerm!!
-        ModalBottomSheet(
-            onDismissRequest = { expandedTerm = null },
-            sheetState = termSheetState
+        // 迁移到统一面板组件：squircle 顶部、实色 surfaceHigh、统一头部与内容边距
+        AIBoxSheet(
+            onDismiss = { expandedTerm = null },
+            title = "释义 · $term"
         ) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            if (gloss.isNotBlank()) {
                 Text(
-                    "释义 · $term",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-                )
-                if (gloss.isNotBlank()) {
-                    Text(
-                        gloss,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-                    )
-                }
-                SheetActionRow(
-                    icon = Icons.Outlined.Psychology,
-                    title = "继续追问",
-                    subtitle = "请模型解释「$term」在这段话里的含义和用法",
-                    onClick = {
-                        expandedTerm = null
-                        onChoice("请解释「$term」在这段话里的含义和用法。")
-                    }
+                    gloss,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
+            SheetActionRow(
+                icon = Icons.Outlined.Psychology,
+                title = "继续追问",
+                subtitle = "请模型解释「$term」在这段话里的含义和用法",
+                onClick = {
+                    expandedTerm = null
+                    onChoice("请解释「$term」在这段话里的含义和用法。")
+                }
+            )
+            Spacer(Modifier.padding(bottom = 16.dp))
         }
     }
 
     // 自定义回答面板：选项不完全贴合时用户自己输入，走和点 A/B/C 同一个 onChoice 发送通道。
     if (customChoiceOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { customChoiceOpen = false; customChoiceText = "" },
-            sheetState = customChoiceSheetState
+        AIBoxSheet(
+            onDismiss = { customChoiceOpen = false; customChoiceText = "" },
+            title = "自定义回答"
         ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("自定义回答", style = MaterialTheme.typography.titleMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = customChoiceText,
                     onValueChange = { customChoiceText = it },
@@ -1949,7 +1942,7 @@ private fun MessageItem(
                     enabled = customChoiceText.isNotBlank(),
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("发送") }
-                Spacer(Modifier.padding(bottom = 8.dp))
+                Spacer(Modifier.padding(bottom = 16.dp))
             }
         }
     }
