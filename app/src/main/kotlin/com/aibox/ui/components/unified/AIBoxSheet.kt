@@ -1,6 +1,6 @@
 package com.aibox.ui.components.unified
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -57,11 +57,15 @@ fun AIBoxSheet(
         dragHandle = null,
         containerColor = Colors.surfaceContainerHigh,
         contentColor = Colors.onSurface,
-        tonalElevation = 0.dp,
-        // 顶部受光描边：面板从底部升起，顶边是唯一的受光面
-        border = BorderStroke(1.dp, hairlineBrush())
+        tonalElevation = 0.dp
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        // 顶部受光描边：面板从底部升起，顶边是唯一的受光面。
+        // 当前 M3 版本的 ModalBottomSheet 没有 border 参数，描边画在内容根上（内侧 1dp）。
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .border(1.dp, hairlineBrush(), squircleSheetShape())
+        ) {
             if (title != null) {
                 Row(
                     modifier = Modifier
