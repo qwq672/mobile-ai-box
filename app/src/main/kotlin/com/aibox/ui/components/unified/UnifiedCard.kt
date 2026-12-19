@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
+import com.aibox.ui.theme.squircleCardShape
 
 /**
  * 统一卡片容器的色调枚举。
@@ -41,13 +42,13 @@ enum class UnifiedCardTone {
  * - 支持 clickable / non-clickable 两种模式（[onClick] 为 null 则纯展示）。
  *
  * 视觉规则：
- * - 默认圆角 [DesignTokens.shapeLarge]（12dp）
+ * - 默认形状 [squircleCardShape]（连续曲率 squircle，18dp 基准，跟随全局圆角倍率）
  * - 默认阴影 [DesignTokens.elevation1]（1dp，扁平卡片）
  * - 默认内边距 [DesignTokens.spacing16]
  *
  * @param tone 卡片背景色调，见 [UnifiedCardTone]
  * @param elevation 阴影高度，默认 [DesignTokens.elevation1]
- * @param shape 圆角 Shape，默认 [DesignTokens.shapeLarge]
+ * @param shape 圆角 Shape，默认 [squircleCardShape]（squircle）；传 [DesignTokens.shapeLarge] 可回退普通圆角
  * @param contentPadding 内边距，默认 [DesignTokens.spacing16] 四边
  * @param onClick 若提供则渲染为可点击 Card（带 ripple），否则为静态卡片
  * @param modifier 外部布局修饰符
@@ -58,7 +59,7 @@ fun UnifiedCard(
     modifier: Modifier = Modifier,
     tone: UnifiedCardTone = UnifiedCardTone.SURFACE,
     elevation: Dp = DesignTokens.elevation1,
-    shape: Shape = DesignTokens.shapeLarge,
+    shape: Shape = squircleCardShape(),
     contentPadding: PaddingValues = PaddingValues(DesignTokens.spacing16),
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit

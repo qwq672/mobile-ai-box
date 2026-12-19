@@ -197,10 +197,12 @@ fun MarkdownText(
                     styled(block.text, index),
                     color = color,
                     style = MaterialTheme.typography.bodyLarge.copy(
+                        // 标题梯度收敛：AI 输出里标题高频出现，字号跳变过大会让长回答
+                        // "一屏全是标题"。H2≈正文 1.18x，靠字重而非字号拉开层级。
                         fontSize = when (block.level) {
-                            1 -> 24.sp
-                            2 -> 21.sp
-                            3 -> 19.sp
+                            1 -> 22.sp
+                            2 -> 20.sp
+                            3 -> 18.sp
                             else -> 17.sp
                         },
                         lineHeight = (baseFontSize + 9).sp,
