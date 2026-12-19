@@ -15,10 +15,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -103,10 +101,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -286,9 +282,7 @@ fun ChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var clearOpen by remember { mutableStateOf(false) }
     var sheetOpen by remember { mutableStateOf(false) }
-    // 加号菜单：回到和「添加模型」一致的底部面板（拖拽把 + 标题 + 图标行），
-    // 动画交给 ModalBottomSheet，避免自己实现高度展开导致的折纸感
-    val plusSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 加号菜单/思考档位/联网模式全部走统一 AIBoxSheet（动画与容器由组件自己负责）
     var thinkingDialog by remember { mutableStateOf(false) }
     var networkDialog by remember { mutableStateOf(false) }
     // 用户消息编辑：编辑前的内容会作为历史版本保留
@@ -837,20 +831,12 @@ fun ChatScreen(
         )
     }
 
-    // ===== 加号菜单：与「添加模型」同款底部面板 =====
+    // ===== 加号菜单：统一 AIBoxSheet 底部面板（squircle 顶部 + 统一头部/边距） =====
     if (sheetOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { sheetOpen = false },
-            sheetState = plusSheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        AIBoxSheet(
+            onDismiss = { sheetOpen = false },
+            title = "本轮设置"
         ) {
-            Column(Modifier.padding(bottom = 20.dp)) {
-                Text(
-                    "本轮设置",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 10.dp)
-                )
                 SheetSettingRow(
                     icon = Icons.Outlined.Psychology,
                     title = "思考",
@@ -882,7 +868,7 @@ fun ChatScreen(
                     }
                 )
                 HorizontalDivider(
-                    Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                    Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
                 SheetActionRow(
@@ -921,61 +907,56 @@ fun ChatScreen(
                         )
                     }
                 )
-            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 
+    // 思考档位 / 联网模式：从 AlertDialog 迁入统一 AIBoxSheet（面板层级：就地完成的一件小事）
     if (thinkingDialog) {
-        AlertDialog(
-            onDismissRequest = { thinkingDialog = false },
-            title = { Text("思考") },
-            text = {
-                Column {
-                    listOf("off" to "关闭", "low" to "低", "medium" to "中", "high" to "高")
-                        .forEach { (id, label) ->
-                            SheetRadioRow(
-                                label = label,
-                                selected = ui.thinkingLevel == id,
-                                onClick = {
-                                    vm.setThinkingLevel(id)
-                                    thinkingDialog = false
-                                }
-                            )
-                        }
-                }
-            },
-            confirmButton = {
+        AIBoxSheet(
+            onDismiss = { thinkingDialog = false },
+            title = "思考",
+            actions = {
                 TextButton(onClick = { thinkingDialog = false }) { Text("完成") }
             }
-        )
+        ) {
+            listOf("off" to "关闭", "low" to "低", "medium" to "中", "high" to "高")
+                .forEach { (id, label) ->
+                    SheetRadioRow(
+                        label = label,
+                        selected = ui.thinkingLevel == id,
+                        onClick = {
+                            vm.setThinkingLevel(id)
+                            thinkingDialog = false
+                        }
+                    )
+                }
+        }
     }
 
     if (networkDialog) {
-        AlertDialog(
-            onDismissRequest = { networkDialog = false },
-            title = { Text("联网") },
-            text = {
-                Column {
-                    listOf(
-                        com.aibox.domain.tool.NetworkMode.OFF to "关闭",
-                        com.aibox.domain.tool.NetworkMode.READ to "仅 URL 阅读",
-                        com.aibox.domain.tool.NetworkMode.SEARCH to "打开"
-                    ).forEach { (mode, label) ->
-                        SheetRadioRow(
-                            label = label,
-                            selected = networkMode == mode,
-                            onClick = {
-                                vm.setNetworkMode(mode)
-                                networkDialog = false
-                            }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
+        AIBoxSheet(
+            onDismiss = { networkDialog = false },
+            title = "联网",
+            actions = {
                 TextButton(onClick = { networkDialog = false }) { Text("完成") }
             }
-        )
+        ) {
+            listOf(
+                com.aibox.domain.tool.NetworkMode.OFF to "关闭",
+                com.aibox.domain.tool.NetworkMode.READ to "仅 URL 阅读",
+                com.aibox.domain.tool.NetworkMode.SEARCH to "打开"
+            ).forEach { (mode, label) ->
+                SheetRadioRow(
+                    label = label,
+                    selected = networkMode == mode,
+                    onClick = {
+                        vm.setNetworkMode(mode)
+                        networkDialog = false
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -991,7 +972,7 @@ private fun SheetSettingRow(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .padding(horizontal = 4.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -1029,7 +1010,7 @@ private fun SheetActionRow(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
@@ -1690,16 +1671,14 @@ private fun MessageItem(
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
-    // 释义面板：点击虚线词后从底部弹出（与加号菜单/模型添加菜单同款 ModalBottomSheet）。
+    // 释义面板：点击虚线词后从底部弹出（统一 AIBoxSheet）
     var expandedTerm by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val termSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val handleAskTerm: (String, String) -> Unit = { term, gloss ->
         expandedTerm = term to gloss
     }
     // 自定义回答面板：选项下面的「其他…自己输入」走同款底部面板，输入框不常驻。
     var customChoiceOpen by remember { mutableStateOf(false) }
     var customChoiceText by remember { mutableStateOf("") }
-    val customChoiceSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 结构化时间线；旧消息没有 parts 时按正文解析（思考 / 工具标记）
     val parts = remember(m.content, m.parts) {
         if (m.parts.isNotEmpty()) m.parts else parseTimeline(m.content)
@@ -1746,11 +1725,13 @@ private fun MessageItem(
                                 Modifier.padding(bottom = if (m.content.isBlank()) 0.dp else 8.dp)
                             )
                             if (m.content.isNotBlank()) {
+                                // 字号与 AI 正文统一（16sp），身份靠气泡底色 + 文字 85% 透明度区分，
+                                // 不再用小一号的字表达"用户说的话"（双方是平等对话，不是主从）
                                 Text(
                                     m.content,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    lineHeight = 22.sp
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    lineHeight = 24.sp
                                 )
                             }
                         }
@@ -1951,7 +1932,10 @@ private fun MessageItem(
 /**
  * 助手消息时间线：思考 / 工具 / 正文按出现顺序交错渲染。
  *
- * 连续的「思考 + 工具」段会被合并进同一个 [ActivityFeed]（左侧竖线活动流），
+ * 连续的「思考 + 工具」段按正文切段分组：
+ * - 进行中且位于时间线末尾的段直接渲染实时 [ActivityFeed]（左侧竖线活动流）；
+ * - 已被正文"盖上"或消息已完成的段收为 [ProcessGroup] 聚合行
+ *   （思考/工具计数 + 失败数，点击就地展开还原时间线）。
  * 正文段落打断分组——过程与答案在视觉上彻底分层。
  */
 @Composable
@@ -1984,16 +1968,28 @@ private fun AssistantParts(
     ) {
         chunks.forEach { chunk ->
             if (chunk.activity) {
-                ActivityFeed {
-                    chunk.items.forEach { (index, part) ->
-                        when (part.kind) {
-                            MsgPart.KIND_THINK -> ThinkingSection(
-                                thinking = part.text,
-                                streaming = streaming && index == parts.lastIndex
-                            )
-                            else -> ToolPartRow(part)
+                // 进行中且本段仍是时间线末尾：保持实时展开的竖线时间线。
+                // 一旦被后续正文段"盖上"（或消息已完成），收为可就地展开的聚合行。
+                val isLiveTail = streaming && chunk.items.last().first == parts.lastIndex
+                if (isLiveTail) {
+                    ActivityFeed {
+                        chunk.items.forEach { (index, part) ->
+                            when (part.kind) {
+                                MsgPart.KIND_THINK -> ThinkingSection(
+                                    thinking = part.text,
+                                    streaming = streaming && index == parts.lastIndex
+                                )
+                                else -> ToolPartRow(part)
+                            }
                         }
                     }
+                } else {
+                    ProcessGroup(
+                        items = chunk.items,
+                        totalParts = parts.size,
+                        streaming = streaming,
+                        reduceMotion = reduceMotion
+                    )
                 }
             } else {
                 chunk.items.forEach { (index, part) ->
