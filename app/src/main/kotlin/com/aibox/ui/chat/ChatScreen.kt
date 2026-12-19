@@ -153,6 +153,7 @@ import com.aibox.data.model.ChatAttachment
 import com.aibox.data.model.MsgPart
 import com.aibox.ui.shortcut.ShortcutEditorLauncher
 import com.aibox.ui.theme.LocalCornerScale
+import com.aibox.ui.theme.contentInset
 import com.aibox.ui.tool.ToolConfirmDialog
 import com.aibox.util.skinFeel
 import kotlinx.coroutines.delay
@@ -2146,25 +2147,26 @@ private fun Composer(
                 else if (shouldCollapse) expanded = false
             }
 
+            val expandedRadius = (24f * cornerScale).dp.coerceAtMost(32.dp)
             val radius by animateDpAsState(
-                targetValue = if (expanded) {
-                    (24f * cornerScale).dp.coerceAtMost(32.dp)
-                } else {
-                    28.dp
-                },
+                targetValue = if (expanded) expandedRadius else 28.dp,
                 animationSpec = tween(180),
                 label = "composerRadius"
             )
-            // 展开态（A）：文字区整体铺开——左右 inset 与顶部一起减（14dp），
-            // 不再用 0.85r 的 20dp 把文字框成中间一小块。
+            // 展开态内容内边距：与圆角挂钩（base = max(16dp, 24dp×scale×0.45)）。
+            // 几何底线：内容块距角过近会侵入圆角"禁入区"（安全下限 ≈0.29R，0.45R 为舒适区），
+            // 圆角档位调大时内容自动离边更远，任何档位都不会"文字挤进弯角"。
+            val expandedInset = contentInset(24.dp).coerceAtMost(24.dp)
             val textInset = if (expanded) {
-                14.dp
+                expandedInset
             } else {
                 // 胶囊态（B）：+ 按钮右缘 46dp（padding10+直径36），净距要 12dp → 58dp
                 58.dp
             }
-            // 按钮边距两态统一（C）：展开 12→10dp、胶囊 8→10dp
-            val buttonInset = 10.dp
+            // 按钮边距：胶囊态 10dp（与 55dp 高度同心：端头半圆 27.5 = 按钮 18 + inset 9.5）；
+            // 展开态四边统一为 base inset——上/侧/下不允许各自漂移，
+            // 且按钮圆心落在容器圆角的 45° 对角线上（左右 inset = 底部 inset）。
+            val buttonInset = if (expanded) expandedInset else 10.dp
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2208,8 +2210,9 @@ private fun Composer(
                                 .padding(
                                     start = textInset,
                                     end = textInset,
-                                    // 展开态顶部 20→14dp，与左右 14dp 协调，文字不再被往下推（A）
-                                    top = if (expanded) 14.dp else 13.dp,
+                                    // 展开态顶部 = base×1.25：有意"上松下紧"的呼吸感比例，
+                                    // 但紧的那头（侧/底）不允许越过 base 舒适区。
+                                    top = if (expanded) expandedInset * 1.25f else 13.dp,
                                     bottom = if (expanded) 60.dp else 13.dp
                                 )
                         )
@@ -2221,7 +2224,7 @@ private fun Composer(
                                     .padding(
                                         start = buttonInset,
                                         end = buttonInset,
-                                        bottom = 12.dp
+                                        bottom = buttonInset
                                     ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
