@@ -2207,13 +2207,18 @@ private fun Composer(
                             onSend = doSend,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                // 胶囊态：显式垂直居中，不再靠对称 padding 近似居中。
+                                // 固定行框（26sp）+ 13dp padding 在 55dp 容器里会留下
+                                // 行框度量的上半误差，文字看起来"稍微偏上"；
+                                // 交给 BoxScope.Center 由布局层精确居中，placeholder 随动。
+                                .then(if (!expanded) Modifier.align(Alignment.Center) else Modifier)
                                 .padding(
                                     start = textInset,
                                     end = textInset,
                                     // 展开态顶部 = base×1.25：有意"上松下紧"的呼吸感比例，
                                     // 但紧的那头（侧/底）不允许越过 base 舒适区。
-                                    top = if (expanded) expandedInset * 1.25f else 13.dp,
-                                    bottom = if (expanded) 60.dp else 13.dp
+                                    top = if (expanded) expandedInset * 1.25f else 0.dp,
+                                    bottom = if (expanded) 60.dp else 0.dp
                                 )
                         )
                         if (expanded) {
