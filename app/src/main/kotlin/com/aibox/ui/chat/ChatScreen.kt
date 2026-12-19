@@ -1955,7 +1955,12 @@ private fun MessageItem(
     }
 }
 
-/** 助手消息时间线：思考 / 工具 / 正文按出现顺序交错渲染。 */
+/**
+ * 助手消息时间线：思考 / 工具 / 正文按出现顺序交错渲染。
+ *
+ * 连续的「思考 + 工具」段会被合并进同一个 [ActivityFeed]（左侧竖线活动流），
+ * 正文段落打断分组——过程与答案在视觉上彻底分层。
+ */
 @Composable
 private fun AssistantParts(
     parts: List<MsgPart>,
@@ -1968,30 +1973,51 @@ private fun AssistantParts(
     htmlPreview: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    // 按连续段分组：activity=true 的段包含连续 think/tool；正文每段独立
+    class Chunk(val activity: Boolean) { val items = mutableListOf<Pair<Int, MsgPart>>() }
+    val chunks = mutableListOf<Chunk>()
+    parts.forEachIndexed { index, part ->
+        val isActivity = part.kind == MsgPart.KIND_THINK || part.kind == MsgPart.KIND_TOOL
+        val last = chunks.lastOrNull()
+        if (last == null || last.activity != isActivity) {
+            chunks.add(Chunk(isActivity))
+        }
+        chunks.last().items.add(index to part)
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        parts.forEachIndexed { index, part ->
-            when (part.kind) {
-                MsgPart.KIND_THINK -> ThinkingSection(
-                    thinking = part.text,
-                    streaming = streaming && index == parts.lastIndex
-                )
-                MsgPart.KIND_TOOL -> ToolPartRow(part)
-                else -> if (part.text.isNotBlank()) {
-                    MarkdownText(
-                        text = part.text,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        onChoice = onChoice,
-                        onCustomChoice = onCustomChoice,
-                        onAskTerm = onAskTerm,
-                        choicesEnabled = choicesEnabled,
-                        streaming = streaming,
-                        // 光标只挂在最后一段正文末尾；减弱动态时彻底关闭
-                        showCaret = streaming && !reduceMotion && index == parts.lastIndex,
-                        htmlPreview = htmlPreview
-                    )
+        chunks.forEach { chunk ->
+            if (chunk.activity) {
+                ActivityFeed {
+                    chunk.items.forEach { (index, part) ->
+                        when (part.kind) {
+                            MsgPart.KIND_THINK -> ThinkingSection(
+                                thinking = part.text,
+                                streaming = streaming && index == parts.lastIndex
+                            )
+                            else -> ToolPartRow(part)
+                        }
+                    }
+                }
+            } else {
+                chunk.items.forEach { (index, part) ->
+                    if (part.text.isNotBlank()) {
+                        MarkdownText(
+                            text = part.text,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            onChoice = onChoice,
+                            onCustomChoice = onCustomChoice,
+                            onAskTerm = onAskTerm,
+                            choicesEnabled = choicesEnabled,
+                            streaming = streaming,
+                            // 光标只挂在最后一段正文末尾；减弱动态时彻底关闭
+                            showCaret = streaming && !reduceMotion && index == parts.lastIndex,
+                            htmlPreview = htmlPreview
+                        )
+                    }
                 }
             }
         }
