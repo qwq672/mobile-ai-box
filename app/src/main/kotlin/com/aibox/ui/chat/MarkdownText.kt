@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
@@ -842,12 +843,30 @@ fun ThinkingSection(thinking: String, streaming: Boolean) {
                 tint = dim.copy(alpha = 0.7f)
             )
             Spacer(Modifier.width(6.dp))
+            // 折叠态信息量升级：字数对用户无意义，改为"思考 + 首句预览"，
+            // 预览取思考内容首个非空行（≤24 字），用户不展开也知道模型在干嘛。
+            val preview = remember(thinking) {
+                thinking.lineSequence().firstOrNull { it.isNotBlank() }
+                    ?.trim()?.removePrefix("#")?.trim()?.take(24).orEmpty()
+            }
             Text(
-                if (streaming) "正在思考…" else "思维过程 · ${thinking.length} 字",
+                if (streaming) "正在思考…" else "思考",
                 style = MaterialTheme.typography.labelMedium,
-                color = dim.copy(alpha = 0.85f),
-                modifier = Modifier.weight(1f)
+                color = dim.copy(alpha = 0.85f)
             )
+            if (!streaming && preview.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    preview,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = dim.copy(alpha = 0.5f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             Icon(
                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = if (expanded) "收起" else "展开",

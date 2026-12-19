@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Map
@@ -92,18 +91,26 @@ fun ToolPartRow(part: MsgPart) {
                     strokeWidth = 1.5.dp,
                     color = dim
                 )
-                !part.success -> Icon(
-                    Icons.Outlined.ErrorOutline,
-                    contentDescription = "失败",
-                    modifier = Modifier.size(14.dp),
-                    tint = Colors.error
-                )
-                else -> Icon(
-                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    modifier = Modifier.size(16.dp),
-                    tint = dim.copy(alpha = 0.6f)
-                )
+                else -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // 失败是活动流里唯一的彩色：低饱和红 + "失败"文字，
+                    // 一眼定位且与正文/过程严格分层。
+                    if (!part.success) {
+                        Text(
+                            "失败",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Colors.error
+                        )
+                    }
+                    Icon(
+                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "收起" else "展开",
+                        modifier = Modifier.size(16.dp),
+                        tint = dim.copy(alpha = 0.6f)
+                    )
+                }
             }
         }
 
