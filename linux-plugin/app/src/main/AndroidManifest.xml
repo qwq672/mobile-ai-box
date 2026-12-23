@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AIBox 完整迷你 Linux 沙盒插件（2026-12-22 起头）。
+
+  接入策略（延续「宿主零预留」实验）：
+    1. 自带 MAIN/LAUNCHER Activity（SandboxActivity）：UI 100% 在插件侧。
+    2. 声明 BACKEND_PLUGIN Service：复用宿主通用发现通道，能力经通用扩展槽暴露。
+    3. 声明 aibox.module.uiActivity meta-data：走宿主通用 UI 入口协议（12-20 已落地）。
+    4. 宿主不修改一行代码；不声明自定义 action 的 <queries>（MagicOS 8 会拒装）。
+
+  权限最小化：INTERNET（下载 rootfs/包 + CDP/VNC 回环）、前台服务保活、通知。
+  不申请存储/定位/摄像头/安装包权限；工作区全部在插件私有目录内。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:label="AIBox Linux 沙盒"
+        android:icon="@android:drawable/ic_dialog_info"
+        android:supportsRtl="true"
+        android:allowBackup="false"
+        android:hasCode="true"
+        android:usesCleartextTraffic="true">
+
+        <!-- 插件自带完整沙盒 UI：安装/启动、终端、桌面、截图接管 -->
+        <activity
+            android:name=".ui.SandboxActivity"
+            android:exported="true"
+            android:label="Linux 沙盒"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 保留旧入口别名，兼容已安装实验版 -->
+        <activity-alias
+            android:name=".TerminalActivity"
+            android:targetActivity=".ui.SandboxActivity"
+            android:exported="true"
+            android:enabled="true"
+            android:label="Linux 终端" />
+
+        <!-- 前台服务：桌面会话（Xvfb/Chromium/VNC）长驻保活 -->
+        <service
+            android:name=".sandbox.SandboxForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 通用后端插件 Service：宿主通过 BACKEND_PLUGIN action 发现并绑定 -->
+        <service
+            android:name=".LinuxPluginService"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="com.aibox.action.BACKEND_PLUGIN" />
+            </intent-filter>
+            <meta-data
+                android:name="aibox.descriptor_class"
+                android:value="com.aibox.linux.LinuxDescriptor" />
+            <meta-data
+                android:name="aibox.version"
+                android:value="0.3.0" />
+            <meta-data
+                android:name="aibox.module.uiActivity"
+                android:value="com.aibox.linux.ui.SandboxActivity" />
+        </service>
+    </application>
+</manifest>
