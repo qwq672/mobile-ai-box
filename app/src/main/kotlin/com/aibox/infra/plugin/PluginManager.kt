@@ -106,9 +106,9 @@ class PluginManager(
             return emptyList()
         }
         val merged = resolved.mapNotNull { resolve -> resolveInfoToPluginInfo(resolve) }.toMutableList()
-        // 兜底：部分 ROM（荣耀/部分定制系统）会把 queryIntentServices 的结果过滤掉，
-        // 即使宿主已在 <queries> 中声明了包名。这里对已知后端包直接做 getPackageInfo 探测，
-        // 避免「插件明明装了却始终提示未安装」。
+        // 通用发现：宿主已声明 QUERY_ALL_PACKAGES，queryIntentServices 能看到所有已安装模块，
+        // 不再依赖逐个登记包名。下面 KNOWN_BACKEND_PACKAGES 只作兼容兜底：部分 ROM 可能收窄
+        // 该权限，对已知后端包直接 getPackageInfo 探测，避免「插件装了却提示未安装」。
         for (pkg in KNOWN_BACKEND_PACKAGES) {
             if (merged.any { it.packageName == pkg }) continue
             probeKnownBackendPackage(pkg)?.let {

@@ -206,13 +206,27 @@ fun ModulesScreen(
                                 when {
                                     manageMode && !module.isHost -> viewModel.toggleSelected(module.packageName)
                                     !module.isHost -> {
-                                        // 普通态点击：跳转应用详情页（卸载/查看权限）
-                                        runCatching {
-                                            val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                                data = Uri.parse("package:${module.packageName}")
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        // 普通态点击，通用 UI 入口协议：
+                                        //  1) 插件声明了 aibox.module.uiActivity → 拉起插件自带 UI（插件 UI 全在插件侧）；
+                                        //  2) 未声明或拉起失败 → 回退到系统应用详情页（卸载/查看权限）。
+                                        // 这是对所有插件通用的能力，不是为某个插件写专用入口。
+                                        val uiOpened = module.uiActivity?.let { activity ->
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent().setClassName(module.packageName, activity)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                                true
+                                            }.getOrDefault(false)
+                                        } ?: false
+                                        if (!uiOpened) {
+                                            runCatching {
+                                                val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                    data = Uri.parse("package:${module.packageName}")
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                ctx.startActivity(intent)
                                             }
-                                            ctx.startActivity(intent)
                                         }
                                     }
                                 }

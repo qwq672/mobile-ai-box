@@ -68,6 +68,11 @@ class ModuleDiscoveryService(private val context: Context) {
                 ?: "unknown"
             val name = meta?.getString(META_NAME) ?: displayName.lowercase().replace(' ', '-')
 
+            // 通用 UI 入口协议（非专用）：任何插件在 Service meta-data 声明
+            // aibox.module.uiActivity（Activity 全类名），宿主即可通用拉起其自带 UI。
+            // 不声明则走默认的「跳系统应用详情页」。
+            val uiActivity = meta?.getString(META_UI_ACTIVITY)?.takeIf { it.isNotBlank() }
+
             DiscoveredModule(
                 packageName = pkg,
                 name = name,
@@ -75,7 +80,8 @@ class ModuleDiscoveryService(private val context: Context) {
                 version = version,
                 type = actionToType(action),
                 isHost = false,
-                isSystem = false
+                isSystem = false,
+                uiActivity = uiActivity
             )
         } catch (e: Throwable) {
             LogSystem.warn(TAG, "parseResolveInfo failed: ${e.message}", e)
@@ -93,7 +99,8 @@ class ModuleDiscoveryService(private val context: Context) {
             }.getOrDefault("unknown"),
             type = ModuleType.HOST,
             isHost = true,
-            isSystem = true
+            isSystem = true,
+            uiActivity = null
         )
     }
 
@@ -124,6 +131,13 @@ class ModuleDiscoveryService(private val context: Context) {
         const val META_DISPLAY_NAME = "aibox.module.displayName"
         const val META_VERSION = "aibox.module.version"
         const val META_ALT_VERSION = "aibox.version"
+
+        /**
+         * 通用 UI 入口：插件 Service 声明本 meta-data 为「 Activity 全类名」后，
+         * 宿主模块页点击即可拉起插件自带 UI（插件 UI 全在插件侧，宿主零专用代码）。
+         * 这是通用能力，任何插件都可用，不是为某个插件开的后门。
+         */
+        const val META_UI_ACTIVITY = "aibox.module.uiActivity"
     }
 }
 
@@ -135,7 +149,9 @@ data class DiscoveredModule(
     val version: String,
     val type: ModuleType,
     val isHost: Boolean,
-    val isSystem: Boolean
+    val isSystem: Boolean,
+    /** 插件自带 UI 的 Activity 全类名；null 表示插件未声明通用 UI 入口。 */
+    val uiActivity: String? = null
 )
 
 /** 模块类型。 */

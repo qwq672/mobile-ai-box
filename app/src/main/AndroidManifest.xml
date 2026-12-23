@@ -13,6 +13,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- 通用模块发现（Android 11+ 包可见性）：
+         旧方案靠 <queries><package> 逐个登记已知模块包名，任何新模块（包名不在名单里）
+         都会被 queryIntentServices 过滤掉、永远搜不到。改声明 QUERY_ALL_PACKAGES 后，
+         宿主可看到所有已安装包，ModuleDiscoveryService / PluginManager 按 4 种 action
+         直接发现任意新模块，无需修改宿主 <queries> 再出包。
+         （自定义 action 的 <queries><intent> 会被荣耀 MagicOS 8 拒装，故不用那条路。） -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
     <!-- 读取用户导入的模型文件 (pocket-llm 风格) -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -38,13 +48,9 @@
     <!-- 注: 不再声明 CALL_PHONE / SEND_SMS 等敏感权限
          对应工具运行时会降级或抛异常, 但不影响编译 -->
 
-    <!-- 模块可见性 (Android 11+ 包可见性要求):
-         之前用 <queries><intent> 声明 4 个自定义 action, 但荣耀 Magic OS 8 拒绝安装含
-         自定义 action queries 的 APK (装不上根因之一)。改用显式 <package> 声明已知模块包名:
-         - Android 11+ 上 <queries><package> 让 queryIntentServices/getPackageInfo 能看到这些包
-         - ModuleDiscoveryService 的 queryIntentServices(自定义 action) 在显式 package 可见后
-           也能查到 (包可见性是按包过滤, 不是按 action)
-         - 未来新模块需要在此追加包名 (或引导用户手动刷新) -->
+    <!-- 模块可见性 (Android 11+ 包可见性):
+         现在由上方 QUERY_ALL_PACKAGES 统一放行，任意新模块可按 action 被发现，无需改这里。
+         下面的 <package> 列表作为兼容兜底保留（个别 ROM 上权限被收窄时仍能发现老模块）。 -->
     <queries>
         <!-- LiteRT 推理插件 -->
         <package android:name="com.aibox.litert.backend" />
