@@ -1,5 +1,11 @@
 # AIBox 完整 Linux 沙盒插件（宿主零预留，v0.4.0）
 
+## v0.4.1：修 XZ 解压缺依赖（2026-12-23）
+
+- 真机「安装底座」报 `Failed resolution of: Lorg/tukaani/xz/SingleXZInputStream;`：
+  `commons-compress` 的 XZ 解压需要可选依赖 `org.tukaani:xz`，已补 `implementation("org.tukaani:xz:1.9")`。
+- 版本 0.4.1-alpha / versionCode 5。
+
 ## v0.4.0：内置 proot 工具链 + lite/offline 双 flavor（2026-12-23）
 
 - **proot 工具链内置**（`app/src/main/assets/sandbox/{proot,libtalloc,libandroid-shmem}.deb`，~157KB）：两种 flavor 都带，安装时优先用内置资源（同样过 sha256 校验，失败回落网络下载）——proot 不再依赖网络。

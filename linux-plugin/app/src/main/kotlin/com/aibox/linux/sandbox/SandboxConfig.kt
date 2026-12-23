@@ -13,7 +13,7 @@ import java.io.File
  * libtalloc/libandroid-shmem，需一并解包并设 LD_LIBRARY_PATH + PROOT_LOADER。
  */
 object SandboxConfig {
-    const val VERSION = "0.4.0"
+    const val VERSION = "0.4.1"
 
     private const val TERMUX_MIRROR = "https://mirrors.ustc.edu.cn/termux/apt/termux-main"
     private const val LXC_MIRROR = "https://mirrors.tuna.tsinghua.edu.cn/lxc-images"

@@ -14,8 +14,8 @@ android {
         applicationId = "com.aibox.linux.terminal"
         minSdk = 28
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0-alpha"
+        versionCode = 5
+        versionName = "0.4.1-alpha"
     }
 
     // 两种分发 flavor：
@@ -91,6 +91,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 解 tar.xz（Debian rootfs）与 ar（Termux proot .deb）
     implementation("org.apache.commons:commons-compress:1.21")
+    // commons-compress 的 XZ 解压（XZCompressorInputStream）运行时需要 tukaani xz；
+    // 不加会在真机 resolve SingleXZInputStream 失败（v0.4.0 真机 bug）。
+    implementation("org.tukaani:xz:1.9")
 }
 
 // 拉取 offline flavor 用的 Debian rootfs（~90MB）到 src/offline/assets/sandbox/rootfs.tar.xz。
