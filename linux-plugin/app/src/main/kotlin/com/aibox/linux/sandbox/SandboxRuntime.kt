@@ -15,8 +15,8 @@ import java.io.File
  * 一切落在插件私有 filesDir/sandbox/，宿主零改动、不进主 APK 默认路径。
  * 遵循 §7.2：无「身份特权」，底座只是一个按需加载的通用能力容器。
  */
-class SandboxRuntime(context: Context) {
-    val layout: SandboxConfig.Layout = SandboxConfig.layout(context.filesDir)
+class SandboxRuntime(private val appContext: Context) {
+    val layout: SandboxConfig.Layout = SandboxConfig.layout(appContext.filesDir)
     val downloader = SandboxDownloader()
     val capabilities = CapabilityManager(layout.sessions)
     private val installLock = Mutex()
@@ -52,7 +52,15 @@ class SandboxRuntime(context: Context) {
                 layout.mkdirs()
                 for (asset in SandboxConfig.CORE_ASSETS) {
                     val dest = File(layout.downloads, asset.fileName)
-                    downloader.download(asset, dest) { onProgress(it, "下载 ${asset.id}") }
+                    // 内置优先：assets/sandbox/<fileName> 存在就先复制（proot 工具链两个 flavor 都内置；
+                    // rootfs 仅 offline flavor 内置）。内置副本同样过 sha256 校验，损坏则删掉回落网络下载。
+                    val bundled = copyBundled(asset, dest)
+                    if (bundled && downloader.sha256(dest) == asset.sha256) {
+                        onProgress(SandboxDownloader.Progress(asset.id, asset.size, asset.size, 100), "内置 ${asset.id}")
+                    } else {
+                        if (bundled) dest.delete()
+                        downloader.download(asset, dest) { onProgress(it, "下载 ${asset.id}") }
+                    }
                     when (asset.id) {
                         "rootfs" -> {
                             onProgress(SandboxDownloader.Progress("rootfs", 1, 1, 100), "解压 Debian rootfs")
@@ -145,6 +153,23 @@ class SandboxRuntime(context: Context) {
         installLock.withLock {
             listOf(layout.rootfs, layout.bin, layout.installedMarker).forEach { it.deleteRecursively() }
             state = State.NOT_INSTALLED
+        }
+    }
+
+    /** 把 APK assets/sandbox/<fileName> 内置资源复制到 downloads；不存在返回 false。 */
+    private fun copyBundled(asset: SandboxConfig.Asset, dest: File): Boolean {
+        val path = "sandbox/${asset.fileName}"
+        val exists = runCatching { appContext.assets.open(path).close(); true }.getOrDefault(false)
+        if (!exists) return false
+        return try {
+            dest.parentFile?.mkdirs()
+            appContext.assets.open(path).use { input ->
+                java.io.FileOutputStream(dest).use { out -> input.copyTo(out) }
+            }
+            true
+        } catch (t: Throwable) {
+            dest.delete()
+            false
         }
     }
 

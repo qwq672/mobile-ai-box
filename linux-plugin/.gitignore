@@ -40,3 +40,6 @@ app/src/main/cpp/include/
 # OS 噪声
 .DS_Store
 Thumbs.db
+
+# offline flavor 大文件（用 ./gradlew :app:downloadOfflineRootfs 获取，不入库）
+app/src/offline/assets/sandbox/rootfs.tar.xz

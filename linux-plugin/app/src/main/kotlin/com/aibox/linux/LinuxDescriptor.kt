@@ -19,7 +19,7 @@ class LinuxDescriptor : IPluginDescriptor.Stub() {
     override fun getPluginInfo(): PluginInfo = PluginInfo().apply {
         packageName = "com.aibox.linux.terminal"
         descriptorClass = "com.aibox.linux.LinuxDescriptor"
-        version = "0.3.0"
+        version = "0.4.0"
         displayName = "Linux 沙盒"
         sizeBytes = 0L
     }
@@ -28,7 +28,7 @@ class LinuxDescriptor : IPluginDescriptor.Stub() {
 
     override fun getDisplayName(): String = "AIBox Linux 沙盒（完整底座）"
 
-    override fun getVersion(): String = "0.3.0"
+    override fun getVersion(): String = "0.4.0"
 
     /**
      * 能力全置空：不是推理后端，不声明任何模型/模态能力。

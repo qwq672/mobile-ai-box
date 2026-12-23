@@ -1,4 +1,17 @@
-# AIBox 完整 Linux 沙盒插件（宿主零预留，v0.3.0）
+# AIBox 完整 Linux 沙盒插件（宿主零预留，v0.4.0）
+
+## v0.4.0：内置 proot 工具链 + lite/offline 双 flavor（2026-12-23）
+
+- **proot 工具链内置**（`app/src/main/assets/sandbox/{proot,libtalloc,libandroid-shmem}.deb`，~157KB）：两种 flavor 都带，安装时优先用内置资源（同样过 sha256 校验，失败回落网络下载）——proot 不再依赖网络。
+- **flavor 拆分**（`flavorDimensions "sandbox"`）：
+  | flavor | 内容 | 产物体积 | 安装体验 |
+  |---|---|---|---|
+  | `lite`（默认） | proot 内置 + rootfs 首次按需下载（90MB） | ~5–6MB | 需一次联网下载 rootfs |
+  | `offline` | proot + **Debian rootfs 内置** | ~95MB | 打开即装、免网络 |
+  构建：`./gradlew :app:assembleLiteRelease` / `:app:assembleOfflineRelease`。
+- offline 的 rootfs 不入库（`.gitignore`），用 `./gradlew :app:downloadOfflineRootfs` 拉到 `app/src/offline/assets/sandbox/rootfs.tar.xz`（与 SandboxConfig 同 URL/sha256）。
+- `androidResources.noCompress` 加 `xz`/`deb`，避免 aapt 二次压缩。
+- 桌面栈（Chromium/Xvfb/Openbox/x11vnc）始终按需 apt 安装，不进任何 flavor。
 
 ## 定位
 

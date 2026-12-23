@@ -14,8 +14,33 @@ android {
         applicationId = "com.aibox.linux.terminal"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0-alpha"
+        versionCode = 4
+        versionName = "0.4.0-alpha"
+    }
+
+    // 两种分发 flavor：
+    //  - lite（默认）：APK ~5MB，proot 工具链已内置，Debian rootfs 首次使用按需下载（90MB）
+    //  - offline：把 Debian rootfs 也打进 APK（~95MB），打开即装、免网络
+    // Proot 工具链（proot/libtalloc/libandroid-shmem ≈157KB）两种 flavor 都内置在 src/main/assets/sandbox。
+    flavorDimensions += "sandbox"
+    productFlavors {
+        create("lite") {
+            dimension = "sandbox"
+        }
+        create("offline") {
+            dimension = "sandbox"
+        }
+    }
+
+    sourceSets {
+        // offline flavor 额外打包 rootfs（约 90MB）：放进 src/offline/assets/sandbox/rootfs.tar.xz
+        // 文件不入库（见 .gitignore），用 ./gradlew :app:downloadOfflineRootfs 拉取或手放。
+        getByName("offline").assets.srcDir("src/offline/assets")
+    }
+
+    // .xz / .deb 本身已压缩，不要再被 aapt 二次压缩（否则 APK 更大、解压更慢）
+    androidResources {
+        noCompress += listOf("xz", "deb")
     }
 
     buildTypes {
@@ -66,4 +91,28 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 解 tar.xz（Debian rootfs）与 ar（Termux proot .deb）
     implementation("org.apache.commons:commons-compress:1.21")
+}
+
+// 拉取 offline flavor 用的 Debian rootfs（~90MB）到 src/offline/assets/sandbox/rootfs.tar.xz。
+// 与 SandboxConfig 里 rootfs 的 URL/sha256 必须一致（改源时两处同改）。
+tasks.register("downloadOfflineRootfs") {
+    val dest = file("src/offline/assets/sandbox/rootfs.tar.xz")
+    val url = "https://mirrors.tuna.tsinghua.edu.cn/lxc-images/images/debian/bookworm/arm64/default/20261218_05:24/rootfs.tar.xz"
+    val expectSha = "d5fe965b685b9abcb8948395d081260169066c435951cdadd07160cd310ac8b4"
+    outputs.upToDateWhen {
+        dest.exists() && dest.length() == 94_956_700L
+    }
+    doLast {
+        dest.parentFile.mkdirs()
+        if (!dest.exists() || dest.length() != 94_956_700L) {
+            logger.lifecycle("Downloading Debian rootfs (~90MB) -> ${dest.absolutePath}")
+            val proc = ProcessBuilder(
+                "bash", "-c",
+                "curl -L -C - --retry 3 -o '${dest.absolutePath}' '$url'"
+            ).inheritIO().start()
+            val code = proc.waitFor()
+            if (code != 0) throw GradleException("curl failed with code $code")
+        }
+        logger.lifecycle("rootfs ready: ${dest.length()} bytes (expected sha256 $expectSha)")
+    }
 }

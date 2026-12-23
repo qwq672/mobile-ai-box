@@ -67,7 +67,7 @@
                 android:value="com.aibox.linux.LinuxDescriptor" />
             <meta-data
                 android:name="aibox.version"
-                android:value="0.3.0" />
+                android:value="0.4.0" />
             <meta-data
                 android:name="aibox.module.uiActivity"
                 android:value="com.aibox.linux.ui.SandboxActivity" />
