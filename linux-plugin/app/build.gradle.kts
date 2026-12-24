@@ -14,8 +14,8 @@ android {
         applicationId = "com.aibox.linux.terminal"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.1-alpha"
+        versionCode = 6
+        versionName = "0.4.2-alpha"
     }
 
     // 两种分发 flavor：
@@ -82,7 +82,7 @@ android {
 dependencies {
     // 共享机制核心：坐标依赖宿主发布的 plugin-api AAR，一次发布、所有插件共享
     // AIDL 契约 + PluginConstants，取代各工程字节级复制（历史上已漂移）。
-    implementation("com.aibox:plugin-api:2.0.0")
+    implementation("com.aibox:plugin-api:3.0.0")
 
     // 刻意不引入 LiteRT / LiteRT-LM 等推理 SDK —— 本插件是沙盒能力插件，不是推理后端。
     // UI 用 Android framework View（非 Compose），避免引入 Compose compiler 与宿主版本耦合。

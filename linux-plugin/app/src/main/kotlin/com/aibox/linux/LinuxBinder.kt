@@ -65,11 +65,17 @@ class LinuxBinder(private val context: Context) : IPluginInterface.Stub() {
         logCallback = callback
     }
 
-    override fun getPluginApiVersion(): Int = 2
+    override fun getPluginApiVersion(): Int = 3
 
     override fun getRuntimeInfoBinder(): IBinder = SandboxRuntimeInfo(runtime, desktop)
 
     override fun getModelImporterBinder(): IBinder? = null
+
+    /**
+     * v3 通用扩展槽：向宿主 Agent 暴露可调用工具（IModuleToolProvider）。
+     * 宿主 ModuleToolBridge 启用时读取并注册进 ToolRegistry，模型 function calling 可调用。
+     */
+    override fun getToolProviderBinder(): IBinder = com.aibox.linux.sandbox.LinuxToolProvider(context)
 
     private fun unsupportedInfer(): InferResult = InferResult().apply {
         success = false

@@ -1,5 +1,13 @@
 # AIBox 完整 Linux 沙盒插件（宿主零预留，v0.4.0）
 
+## v0.4.2：修 resolv.conf 符号链接 + 暴露 agent 工具（2026-12-24）
+
+- 真机 v0.4.1 报 `rootfs/etc/resolv.conf: open failed: ENOENT`：内置 rootfs 里 `etc/resolv.conf` 是指向 `/run/systemd/resolve/stub-resolv.conf` 的**绝对符号链接**，writeText 跟随到 Android 宿主根路径失败。修：写前删掉 symlink/旧文件再写实体（sources.list 同理），顺带建 `/run`，加自检。
+- 新增 `LinuxToolProvider`（`IModuleToolProvider.Stub`，plugin-api 3.0.0）：通过 `IPluginInterface.getToolProviderBinder()` 向宿主 Agent 暴露：
+  - `linux_exec`（advanced，需确认）：在 Debian 沙盒执行 shell（Actor.AI + 审计）
+  - `web_dom_snapshot`（basic）：取当前页 DOM（需桌面运行）
+- `getPluginApiVersion()` → 3，依赖 `com.aibox:plugin-api:3.0.0`；版本 0.4.2-alpha / versionCode 6。
+
 ## v0.4.1：修 XZ 解压缺依赖（2026-12-23）
 
 - 真机「安装底座」报 `Failed resolution of: Lorg/tukaani/xz/SingleXZInputStream;`：

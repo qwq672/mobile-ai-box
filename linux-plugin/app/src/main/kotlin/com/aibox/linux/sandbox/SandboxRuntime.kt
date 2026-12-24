@@ -181,23 +181,33 @@ class SandboxRuntime(private val appContext: Context) {
     }
 
     private fun configureRootfs() {
-        // DNS：Android 无 /etc/resolv.conf 稳定挂载，写公共 DNS 到 rootfs
+        // DNS：Android 无 /etc/resolv.conf 稳定挂载，写公共 DNS 到 rootfs。
+        // 注意：Debian rootfs 里 etc/resolv.conf 是绝对符号链接（-> /run/systemd/resolve/stub-resolv.conf），
+        // 直接 writeText 会跟随 symlink 到 Android 宿主根路径、ENOENT（真机 v0.4.1 踩坑）→ 先删链接再写实体文件。
         val resolv = File(layout.rootfs, "etc/resolv.conf")
         resolv.parentFile?.mkdirs()
+        deleteIfExistsOrSymlink(resolv)
         resolv.writeText("nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\n")
 
         // 清华 Debian 镜像源（默认 deb.debian.org 在国内可能慢/不通）
         val sources = File(layout.rootfs, "etc/apt/sources.list")
         sources.parentFile?.mkdirs()
+        deleteIfExistsOrSymlink(sources)
         sources.writeText(
             "deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm main contrib non-free-firmware\n" +
             "deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm-updates main contrib non-free-firmware\n" +
             "deb https://mirrors.tuna.tsinghua.edu.cn/debian-security bookworm-security main contrib non-free-firmware\n"
         )
 
-        // proot bind 挂载点必须存在
+        // proot bind 挂载点必须存在（/run 给一些工具存 pid/socket）
         File(layout.rootfs, "workspace").mkdirs()
         File(layout.rootfs, "root").mkdirs()
+        File(layout.rootfs, "run").mkdirs()
+
+        // 自检：确保写入真实文件（不是残余 symlink）
+        if (java.nio.file.Files.isSymbolicLink(resolv.toPath()) || !resolv.isFile) {
+            throw IllegalStateException("rootfs 初始化失败: ${resolv.absolutePath} 不是常规文件")
+        }
 
         // 工作区目录初始化（对齐 12-10 草案）
         layout.mkdirs()
@@ -205,5 +215,10 @@ class SandboxRuntime(private val appContext: Context) {
             parentFile?.mkdirs()
             if (!exists()) writeText("export PS1='[aibox:\\W]# '\nexport LANG=C.UTF-8\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
         }
+    }
+
+    /** 删除已存在的文件或悬空符号链接（File.exists() 对悬空 symlink 返回 false，需配合 isSymbolicLink）。 */
+    private fun deleteIfExistsOrSymlink(file: File) {
+        if (file.exists() || java.nio.file.Files.isSymbolicLink(file.toPath())) file.delete()
     }
 }
