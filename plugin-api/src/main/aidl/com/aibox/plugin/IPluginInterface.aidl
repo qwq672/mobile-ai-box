@@ -100,4 +100,15 @@ interface IPluginInterface {
 
     /** 插件实现的 API 版本；旧插件未知时宿主按 1 处理。 */
     int getPluginApiVersion();
+
+    // === 可选扩展（v3）===
+
+    /**
+     * 通用模块 Agent 工具提供者（IModuleToolProvider）。
+     *
+     * 任何模块（不限于推理后端）都可实现本槽，向宿主声明「可由 AI agent 调用的工具」；
+     * 宿主 PluginManager 绑定后走 ModuleToolBridge 注册进 ToolRegistry。
+     * 不支持时返回 null。旧插件没有该方法 → 宿主调用得到 unknown transaction，必须 try-catch 回退。
+     */
+    IBinder getToolProviderBinder();
 }

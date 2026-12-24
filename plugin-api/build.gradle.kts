@@ -43,7 +43,7 @@ afterEvaluate {
             create<MavenPublication>("pluginApi") {
                 groupId = "com.aibox"
                 artifactId = "plugin-api"
-                version = "2.0.0"
+                version = "3.0.0"
                 from(components["release"])
                 pom {
                     name.set("AIBox Plugin API")

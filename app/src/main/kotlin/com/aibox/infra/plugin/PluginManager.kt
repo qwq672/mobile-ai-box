@@ -59,6 +59,14 @@ class PluginManager(
 
     private val logTag = "aibox.plugin.manager"
 
+    /**
+     * 可选：跨模块 agent 工具桥（AppContainer 装配时注入）。
+     * 插件启用 → 把 toolProvider 声明的工具注册进 ToolRegistry；禁用 → 注销。
+     * 为 null 时不影响其它能力（仅不注册模块工具）。
+     */
+    @Volatile
+    var moduleToolBridge: ModuleToolBridge? = null
+
     /** 已启用的插件句柄，按 packageName 索引。 */
     private val plugins = mutableMapOf<String, PluginHandle>()
 
@@ -356,6 +364,12 @@ class PluginManager(
                 com.aibox.plugin.IModelImporter.Stub.asInterface(it)
             }
         }.getOrNull()
+        // v3 可选扩展：模块向 agent 暴露工具（旧插件 unknown transaction → runCatching 回退 null）
+        val toolProvider = runCatching {
+            iface.toolProviderBinder?.let {
+                com.aibox.plugin.IModuleToolProvider.Stub.asInterface(it)
+            }
+        }.getOrNull()
 
         val handle = PluginHandle(
             info = pluginInfo,
@@ -364,15 +378,18 @@ class PluginManager(
             descriptor = descriptor,
             apiVersion = apiVersion,
             runtimeInfo = runtimeInfo,
-            modelImporter = modelImporter
+            modelImporter = modelImporter,
+            toolProvider = toolProvider
         )
         synchronized(plugins) {
             plugins[packageName] = handle
         }
+        runCatching { moduleToolBridge?.onPluginEnabled(packageName, handle) }
+            .onFailure { LogSystem.warn(logTag, "moduleToolBridge.onPluginEnabled failed: ${it.message}", it) }
         LogSystem.info(
             logTag,
             "Plugin enabled: $packageName v${pluginInfo.version} api=$apiVersion " +
-                "runtime=${runtimeInfo != null} importer=${modelImporter != null}"
+                "runtime=${runtimeInfo != null} importer=${modelImporter != null} tools=${toolProvider != null}"
         )
         return Outcome.Success(handle)
     }
@@ -394,6 +411,8 @@ class PluginManager(
      * （如 ChatViewModel）保证完成或取消后再禁用；本类只清理服务绑定。
      */
     fun disablePlugin(packageName: String): Outcome<Unit> {
+        // 先注销模块通过 v3 toolProvider 注册进 ToolRegistry 的 agent 工具（幂等）
+        runCatching { moduleToolBridge?.onPluginDisabled(packageName) }
         val handle: PluginHandle?
         synchronized(plugins) {
             handle = plugins.remove(packageName)
@@ -617,6 +636,21 @@ class PluginManager(
 
     /** 获取某插件的 handle；未启用返回 null。 */
     fun getHandle(packageName: String): PluginHandle? = synchronized(plugins) { plugins[packageName] }
+
+    /** 读取插件声明的设置 schema（模块设置页渲染用；未启用/无描述符返回空）。 */
+    fun getSettingsSchema(packageName: String): List<SettingField> = runCatching {
+        val handle = getHandle(packageName) ?: return emptyList()
+        PluginDescriptorAdapter(handle.descriptor, handle.info).getSettingsSchema()
+    }.getOrDefault(emptyList())
+
+    /** 读取某插件持久化的设置值（key → value）。 */
+    fun getPluginSettings(packageName: String): Map<String, Any> =
+        runCatching { pluginStore.getSettings(packageName) }.getOrDefault(emptyMap())
+
+    /** 覆盖写入某插件设置值。 */
+    fun savePluginSettings(packageName: String, values: Map<String, Any>) {
+        runCatching { pluginStore.putSettings(packageName, values) }
+    }
 
     // =================================================
     // 内部辅助
@@ -859,7 +893,9 @@ data class PluginHandle(
     /** 可选运行时信息接口。 */
     val runtimeInfo: com.aibox.plugin.IPluginRuntimeInfo? = null,
     /** 可选模型导入器接口。 */
-    val modelImporter: com.aibox.plugin.IModelImporter? = null
+    val modelImporter: com.aibox.plugin.IModelImporter? = null,
+    /** v3 可选：模块向 agent 暴露可调用工具的提供者。 */
+    val toolProvider: com.aibox.plugin.IModuleToolProvider? = null
 )
 
 /**

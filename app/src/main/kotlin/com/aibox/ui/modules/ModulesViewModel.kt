@@ -137,6 +137,19 @@ class ModulesViewModel(
 
     fun consumeActionMessage() { _actionMessage.value = null }
 
+    /** 模块设置：读取插件声明的设置 schema / 已存值 / 保存单键。 */
+    fun settingsSchema(packageName: String): List<com.aibox.infra.plugin.SettingField> =
+        pluginManager.getSettingsSchema(packageName)
+
+    fun moduleSettings(packageName: String): Map<String, Any> =
+        pluginManager.getPluginSettings(packageName)
+
+    fun saveModuleSetting(packageName: String, key: String, value: Any) {
+        val cur = pluginManager.getPluginSettings(packageName).toMutableMap()
+        cur[key] = value
+        pluginManager.savePluginSettings(packageName, cur)
+    }
+
     /** 重新扫描所有 AIBox 模块（用户安装新模块后用）。 */
     fun refresh() {
         viewModelScope.launch {

@@ -60,6 +60,9 @@ fun ModulesScreen(
     var pluginsOnly by remember { mutableStateOf(false) }
     val shownModules = if (pluginsOnly) modules.filter { !it.isHost } else modules
 
+    // 模块设置面板目标（非空时弹出 module settings sheet）
+    var settingsTarget by remember { mutableStateOf<DiscoveredModule?>(null) }
+
     // 操作反馈 snackbar（稳定 state，放 Scaffold 内）
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(actionMessage) {
@@ -232,12 +235,22 @@ fun ModulesScreen(
                                 }
                             },
                             onToggle = { enable -> viewModel.togglePlugin(module.packageName, enable) },
-                            onAddToHome = { viewModel.addToHome(module) }
+                            onAddToHome = { viewModel.addToHome(module) },
+                            onOpenSettings = { settingsTarget = module }
                         )
                     }
                 }
             }
         }
+    }
+
+    // 模块设置面板（从卡片菜单「模块设置」进入）
+    settingsTarget?.let { target ->
+        ModuleSettingsSheet(
+            module = target,
+            viewModel = viewModel,
+            onDismiss = { settingsTarget = null }
+        )
     }
 }
 
@@ -371,7 +384,8 @@ private fun ModuleCard(
     selected: Boolean = false,
     onClick: () -> Unit = {},
     onToggle: (Boolean) -> Unit = {},
-    onAddToHome: () -> Unit = {}
+    onAddToHome: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     var showMenu by remember { mutableStateOf(false) }
     UnifiedCard(
@@ -449,6 +463,10 @@ private fun ModuleCard(
                                     expanded = showMenu,
                                     onDismissRequest = { showMenu = false }
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("模块设置") },
+                                        onClick = { showMenu = false; onOpenSettings() }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("添加到主页") },
                                         onClick = { showMenu = false; onAddToHome() }

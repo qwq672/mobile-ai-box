@@ -31,6 +31,7 @@ import com.aibox.domain.tool.ToolRegistry
 import com.aibox.domain.tool.ToolSettingsRepository
 import com.aibox.infra.benchmark.BenchmarkSystem
 import com.aibox.infra.jni.NativeBridge
+import com.aibox.infra.plugin.ModuleToolBridge
 import com.aibox.infra.plugin.PluginManager
 import com.aibox.infra.startup.StartupGuard
 import com.aibox.util.CpuInfo
@@ -301,6 +302,20 @@ class AppContainer(context: Context) {
     val inferenceScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
     )
+
+    /**
+     * 跨模块 Agent 工具桥（v3 通用协议）：
+     * 插件启用时从 IPluginInterface.getToolProviderBinder() 读 IModuleToolProvider，
+     * 把模块声明的工具注册进 [toolRegistry]，模型 function calling 可直接调用；
+     * 禁用时注销。不针对具体模块写死。
+     */
+    val moduleToolBridge: ModuleToolBridge = ModuleToolBridge(
+        registry = toolRegistry,
+        settings = toolSettingsRepository,
+        scope = appScope
+    ).also { bridge ->
+        pluginManager.moduleToolBridge = bridge
+    }
 
     init {
         // 安全模式：上一次启动 ANR/崩溃，本次只保证 UI 能起来，
