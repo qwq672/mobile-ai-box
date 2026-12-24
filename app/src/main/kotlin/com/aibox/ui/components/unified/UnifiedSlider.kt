@@ -14,6 +14,7 @@ import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
 import java.util.Locale
+import com.aibox.ui.components.unified.cardListItemColors
 
 /**
  * 统一滑块组件。所有插件设置中的数值项（temperature、topP、max tokens 等）必须通过此组件渲染。
@@ -72,7 +73,8 @@ fun UnifiedSlider(
                     color = Colors.primary,
                     fontWeight = FontWeight.SemiBold
                 )
-            }
+            },
+            colors = cardListItemColors()
         )
         Slider(
             value = clamped,

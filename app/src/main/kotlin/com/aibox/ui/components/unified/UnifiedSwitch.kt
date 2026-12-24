@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import com.aibox.infra.plugin.SettingField
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.Type
+import com.aibox.ui.components.unified.cardListItemColors
 
 /**
  * 统一开关组件。所有插件设置中的布尔项必须通过此组件渲染，
@@ -56,6 +57,7 @@ fun UnifiedSwitch(
                 onCheckedChange = onValueChange,
                 enabled = field.enabled
             )
-        }
+        },
+        colors = cardListItemColors()
     )
 }

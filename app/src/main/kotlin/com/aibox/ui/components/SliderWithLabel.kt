@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.aibox.ui.components.unified.cardListItemColors
 
 /**
  * 标题 + 滑动条 + 右侧值。使用 M3 ListItem 的 headline/trailing 槽位
@@ -44,7 +45,8 @@ fun SliderWithLabel(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
                 )
-            }
+            },
+            colors = cardListItemColors()
         )
         Slider(
             value = value,
@@ -84,6 +86,7 @@ fun SwitchRow(
         },
         trailingContent = {
             Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
-        }
+        },
+        colors = cardListItemColors()
     )
 }

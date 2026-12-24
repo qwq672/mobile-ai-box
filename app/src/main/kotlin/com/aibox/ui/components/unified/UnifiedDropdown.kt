@@ -22,6 +22,7 @@ import com.aibox.infra.plugin.SettingField
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
+import com.aibox.ui.components.unified.cardListItemColors
 
 /**
  * 统一下拉单选组件。所有插件设置中的枚举 / 单选项必须通过此组件渲染。
@@ -84,7 +85,8 @@ fun UnifiedDropdown(
                     contentDescription = null,
                     tint = Colors.onSurfaceVariant
                 )
-            }
+            },
+            colors = cardListItemColors()
         )
 
         DropdownMenu(

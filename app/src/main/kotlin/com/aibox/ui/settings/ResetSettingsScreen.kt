@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import com.aibox.ui.components.unified.cardListItemColors
 
 /**
  * 重置设置（独立页）。
@@ -189,6 +190,7 @@ private fun ResetActionRow(
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
         },
-        modifier = Modifier.clickable { onClick() }
+        modifier = Modifier.clickable { onClick() },
+        colors = cardListItemColors()
     )
 }

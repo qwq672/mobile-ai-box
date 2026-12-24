@@ -10,6 +10,17 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +44,7 @@ import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
@@ -98,6 +109,7 @@ import com.aibox.ui.theme.squircleCardShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.aibox.ui.components.unified.cardListItemColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -174,9 +186,21 @@ fun SettingsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
+        // UI 动效：首次进入与切换一级/二级设置页时轻淡入，并在切页时回到列表顶部
+        val pageAlpha = remember { Animatable(1f) }
+        var prevSubPage by remember { mutableStateOf(subPage) }
+        LaunchedEffect(subPage) {
+            if (prevSubPage != subPage) {
+                prevSubPage = subPage
+                listState.scrollToItem(0)
+            }
+            pageAlpha.snapTo(0f)
+            pageAlpha.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = pageAlpha.value }
                 .padding(inner),
             state = listState,
             contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
@@ -202,21 +226,21 @@ fun SettingsScreen(
                             icon = Icons.Outlined.Tune,
                             onClick = onOpenInferenceParams
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         QuickEntryRow(
                             title = "推理优化与电量",
                             subtitle = "HTP 档位 / 低电量阈值与提示 / 模型预加载 / KV 连续布局 / 空闲卸载",
                             icon = Icons.Outlined.Bolt,
                             onClick = onOpenOptimization
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         QuickEntryRow(
                             title = "工具与联网",
                             subtitle = "工具开关 / 搜索服务商与 Key / URL 阅读 / GPS 权限",
                             icon = Icons.Outlined.Build,
                             onClick = onOpenToolSettings
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         QuickEntryRow(
                             title = "模型与云端",
                             subtitle = "本地模型 / 云端模型 / 下载源与搜索下载",
@@ -268,7 +292,7 @@ fun SettingsScreen(
                             enabled = !ui.neutralTheme,
                             onCheckedChange = vm::onDynamicColorChange
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Text(
                                 "主题模式",
@@ -287,14 +311,14 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        HorizontalDivider()
+                        CardDivider()
                         SwitchRow(
                             title = "中性配色（黑白主题）",
                             subtitle = "固定黑白灰主题 + 少量彩色点缀，配色不可选；主题模式（明/暗）仍可自选",
                             checked = ui.neutralTheme,
                             onCheckedChange = vm::onNeutralThemeChange
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         // 中性主题下配色固定，隐藏主色调/自定义色相选择，用户不可改
                         if (ui.neutralTheme) {
                             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -400,7 +424,7 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        HorizontalDivider()
+                        CardDivider()
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             SliderWithLabel(
                                 title = "圆角大小",
@@ -411,7 +435,7 @@ fun SettingsScreen(
                             )
                             HelpText("统一调整气泡、卡片、输入框的圆角；0.5x 更方正，1.6x 更圆润。")
                         }
-                        HorizontalDivider()
+                        CardDivider()
                         SwitchRow(
                             title = "减弱动态效果",
                             subtitle = "关闭打字机缓冲、呼吸光标与滚动/高度动画，回复逐 token 直出；对动画敏感或追求更低功耗时建议开启",
@@ -569,7 +593,8 @@ fun SettingsScreen(
                                 "开启后助手回复不带气泡，正文直接铺在背景上（类似 ChatGPT / Claude），长回答更好读。" +
                                 "关闭则用户与助手都使用气泡。") },
                             trailingContent = { Switch(checked = ui.chatDocStyle, onCheckedChange = vm::onChatDocStyleChange) },
-                            leadingContent = { Icon(Icons.Outlined.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(24.dp)) }
+                            leadingContent = { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            colors = cardListItemColors()
                         )
                         HorizontalDivider()
                         ListItem(
@@ -578,7 +603,8 @@ fun SettingsScreen(
                                 "关闭（默认）：回车换行，发送只走输入框右侧按钮；开启：回车直接发送。"
                             ) },
                             trailingContent = { Switch(checked = ui.enterToSend, onCheckedChange = vm::onEnterToSendChange) },
-                            leadingContent = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(24.dp)) }
+                            leadingContent = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            colors = cardListItemColors()
                         )
                         HorizontalDivider()
                         ListItem(
@@ -588,7 +614,8 @@ fun SettingsScreen(
                                 "只在新建时生成一次，失败自动用默认标题，绝不会覆盖你手动改过的标题。"
                             ) },
                             trailingContent = { Switch(checked = ui.aiAutoTitle, onCheckedChange = vm::onAiAutoTitleChange) },
-                            leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(24.dp)) }
+                            leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            colors = cardListItemColors()
                         )
                     }
                 }
@@ -616,7 +643,7 @@ fun SettingsScreen(
                             icon = Icons.Outlined.SettingsBackupRestore,
                             onClick = onOpenDataManagement
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         QuickEntryRow(
                             title = "重置设置",
                             subtitle = "按分类重置 / 重置所有设置（带确认）",
@@ -647,7 +674,23 @@ fun SettingsScreen(
                             Text("开发者选项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text("设备状态 · 热管理 · 实验 · 诊断 · 调试 · 日志", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(if (devExpanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        val arrowRotation by animateFloatAsState(
+                            targetValue = if (devExpanded) 180f else 0f,
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                            label = "devArrowRotation"
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (devExpanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.size(4.dp))
+                            Icon(
+                                Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .graphicsLayer { rotationZ = arrowRotation }
+                            )
+                        }
                     }
                 }
             }
@@ -736,7 +779,8 @@ fun SettingsScreen(
                                     checked = cfg.antiRollback,
                                     onCheckedChange = { vm.update(cfg.copy(antiRollback = it)) }
                                 )
-                            }
+                            },
+                            colors = cardListItemColors()
                         )
                     }
                 }
@@ -773,7 +817,7 @@ fun SettingsScreen(
                 /* ============== HTML 即时预览（开发者组·弱化） ============== */
                 item {
                     DeveloperHeader("页面预览")
-                    SectionHeader(icon = Icons.Outlined.FormatAlignLeft, title = "HTML 预览", muted = true)
+                    SectionHeader(icon = Icons.AutoMirrored.Outlined.FormatAlignLeft, title = "HTML 预览", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
@@ -921,13 +965,14 @@ fun SettingsScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
-                                modifier = Modifier.clickable { onOpenDebugChat() }
+                                modifier = Modifier.clickable { onOpenDebugChat() },
+                                colors = cardListItemColors()
                             )
-                            HorizontalDivider()
+                            CardDivider()
                             ListItem(
                                 leadingContent = {
                                     Icon(
-                                        Icons.Outlined.FormatAlignLeft,
+                                        Icons.AutoMirrored.Outlined.FormatAlignLeft,
                                         contentDescription = null,
                                         modifier = Modifier.size(24.dp),
                                         tint = MaterialTheme.colorScheme.primary
@@ -945,7 +990,8 @@ fun SettingsScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
-                                modifier = Modifier.clickable { onOpenLogs() }
+                                modifier = Modifier.clickable { onOpenLogs() },
+                                colors = cardListItemColors()
                             )
                         }
                     }
@@ -971,7 +1017,7 @@ fun SettingsScreen(
                                 checked = ui.loggingEnabled,
                                 onCheckedChange = vm::onLoggingEnabledChange
                             )
-                            HorizontalDivider()
+                            CardDivider()
                             ListItem(
                                 leadingContent = {
                                     Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(22.dp))
@@ -983,7 +1029,8 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
+                                },
+                                colors = cardListItemColors()
                             )
                             Row(
                                 Modifier
@@ -1039,18 +1086,21 @@ fun SettingsScreen(
                         ListItem(
                             headlineContent = { Text("AIBox", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
                             supportingContent = { Text("Kotlin + Compose + llama.cpp") },
-                            leadingContent = { Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(24.dp)) }
+                            leadingContent = { Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            colors = cardListItemColors()
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         ListItem(
                             headlineContent = { Text("Native 版本", style = MaterialTheme.typography.bodyMedium) },
-                            trailingContent = { Text(ui.nativeVersion, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            trailingContent = { Text(ui.nativeVersion, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            colors = cardListItemColors()
                         )
-                        HorizontalDivider()
+                        CardDivider()
                         ListItem(
                             headlineContent = { Text("SoC", style = MaterialTheme.typography.bodyMedium) },
                             supportingContent = { Text("大核 ${ui.bigCores}") },
-                            trailingContent = { Text(ui.socName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            trailingContent = { Text(ui.socName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            colors = cardListItemColors()
                         )
                     }
                 }
@@ -1084,29 +1134,63 @@ private fun QuickEntryRow(
     icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "quickEntryPressScale"
+    )
     ListItem(
-        headlineContent = { Text(title, maxLines = 1, style = MaterialTheme.typography.titleSmall) },
+        headlineContent = {
+            Text(
+                title,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall
+            )
+        },
         supportingContent = {
             Text(
                 subtitle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         },
         leadingContent = if (icon != null) {
-            { Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            { Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary) }
         } else null,
         trailingContent = {
             Icon(
                 androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         },
-        modifier = Modifier.clickable { onClick() }
+        colors = cardListItemColors(),
+        modifier = Modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current
+            ) { onClick() }
+    )
+}
+
+/**
+ * 卡片内统一样式分割线：左右内缩 16dp，与 ListItem 内容左缘对齐，不再通栏顶死卡片边框。
+ */
+@Composable
+private fun CardDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
     )
 }
 
@@ -1320,9 +1404,10 @@ private fun PermissionCard() {
                     },
                     modifier = Modifier.clickable(enabled = !ok) {
                         launcher.launch(arrayOf(item.permission))
-                    }
+                    },
+                    colors = cardListItemColors()
                 )
-                HorizontalDivider()
+                CardDivider()
             }
             Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 OutlinedButton(
