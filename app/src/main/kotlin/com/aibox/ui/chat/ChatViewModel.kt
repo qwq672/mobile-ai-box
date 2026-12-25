@@ -87,18 +87,18 @@ private const val IMAGE_AWARE_HINT_LOCAL =
  * 流式打字机缓冲。
  *
  * token 到达节奏由后端决定：云端 / CPU 很快，NPU 上 7~15 tok/s 意味着每 70~150ms 才来一个 token，
- * 逐 token 直推 UI 会一顿一顿。这里把 token 先攒进 [target]，再由一条独立协程按固定节奏匀速
- * 往外吐字符（默认 20ms / 3 字 ≈ 150 字/s，快于任何端侧出字速度，故只会“铺平”不会显著滞后）。
+ * 逐 token 直推 UI 会一顿一顿。这里用锁保护的 StringBuilder 增量缓冲（每 token O(1) 追加），
+ * 由一条独立协程按节奏匀速吐出（默认 28ms / 2 字，积压时按 backlog/5 自适应加速，消除出字封顶）。
  * [emit] 在 ViewModel 的 Main 作用域执行，安全更新 `_ui`。
  */
 private class StreamTypewriter(
     private val scope: CoroutineScope,
     private val emit: (String) -> Unit,
-    private val tickMs: Long = 20L,
-    private val charsPerTick: Int = 3
+    private val tickMs: Long = 28L,
+    private val charsPerTick: Int = 2
 ) {
-    @Volatile
-    var target: String = ""
+    private val lock = Any()
+    private val sb = StringBuilder()
     private var shown = 0
     private var job: Job? = null
 
@@ -106,32 +106,48 @@ private class StreamTypewriter(
         if (job != null) return
         job = scope.launch {
             while (isActive) {
-                val t = target
-                if (shown < t.length) {
-                    shown = (shown + charsPerTick).coerceAtMost(t.length)
-                    emit(t.substring(0, shown))
+                var toEmit: String? = null
+                synchronized(lock) {
+                    val len = sb.length
+                    if (shown < len) {
+                        val backlog = len - shown
+                        // 自适应追赶：积压越多每帧揭示越多，避免固定 3 字/20ms 封顶 150 字/s 导致快输出尾段突吐
+                        val step = maxOf(charsPerTick, backlog / 5)
+                        shown = minOf(len, shown + step)
+                        toEmit = sb.substring(0, shown)
+                    }
                 }
+                toEmit?.let { emit(it) }
                 delay(tickMs)
             }
         }
     }
 
+    /** 增量追加 token：只在锁内 append 到 StringBuilder（O(1) 摊销），不再每 token 拼接全量字符串。 */
+    fun append(delta: String) {
+        synchronized(lock) { sb.append(delta) }
+    }
+
     /**
-     * 新的一轮生成开始。[alreadyShown] 是已完成轮次的前缀长度——必须跳过它，
-     * 否则多轮工具调用时 target 含旧文本，会从 0 重新“播放”一遍旧内容，造成明显延迟。
+     * 新的一轮生成开始。[alreadyShown] 是已完成轮次的前缀长度，[initialText] 为该前缀全文。
      */
-    fun reset(alreadyShown: Int) {
-        shown = alreadyShown
-        target = ""
+    fun reset(alreadyShown: Int, initialText: String) {
+        synchronized(lock) {
+            sb.setLength(0)
+            sb.append(initialText)
+            shown = alreadyShown.coerceIn(0, sb.length)
+        }
     }
 
     /** 一轮生成结束：立刻把剩余字符补到完整，避免中间态残留 / 回退。 */
     fun flush() {
-        val t = target
-        if (shown < t.length) {
-            shown = t.length
-            emit(t)
+        val toEmit: String? = synchronized(lock) {
+            if (shown < sb.length) {
+                shown = sb.length
+                sb.toString()
+            } else null
         }
+        toEmit?.let { emit(it) }
     }
 
     fun stop() {
@@ -831,6 +847,7 @@ class ChatViewModel : ViewModel() {
         // 当前轮正文在整段显示文本里的起始下标；emit 用它把「已完成轮次」与「本轮正在生成的正文」切开，
         // 只对后者重新 parseTimeline，避免把上一轮的工具卡/思考块重复解析。
         var baseLen = 0
+        var lastDirectEmitMs = 0L
         val reduceMotion = _ui.value.reduceMotion
         // 打字机缓冲：非减弱动态时启用。token 从推理线程写入 target（@Volatile），
         // emit 在 Main 作用域按固定节奏把「已揭示前缀」推给 UI，把 NPU 上顿挫的出字铺平。
@@ -862,7 +879,7 @@ class ChatViewModel : ViewModel() {
                 val turn = StringBuilder()
                 val roundBase = rawAll.toString()
                 baseLen = roundBase.length
-                typewriter?.reset(baseLen)
+                typewriter?.reset(baseLen, roundBase)
                 // 刷新空闲计时：省电档靠 idleUnloadTimeout 在"真的没人用"时卸载模型省电。
                 // 若推理路径不刷新 lastActivityAt，用户即使正在聊天，也会被误判为空闲，
                 // 模型被卸载后下次发消息又要重新 mmap/预热 —— 既变慢又更耗电，与省电目标相反。
@@ -876,20 +893,23 @@ class ChatViewModel : ViewModel() {
                         tokCount++
                         turn.append(tok)
                         if (typewriter != null) {
-                            // 打字机模式：只更新目标缓冲，UI 由独立协程匀速推进。
-                            // 注意 target 是「已揭示前缀」的全量来源，必须包含已完成轮次前缀。
-                            typewriter.target = roundBase + turn.toString()
+                            // 打字机模式：O(1) 追加到增量缓冲，UI 由独立协程自适应节奏推进。
+                            typewriter.append(tok)
                         } else {
-                            // 云端 / 减弱动态效果：token 直出。
-                            // 不再按时间合批（原来 ~33ms 才推一次）：工具执行那几秒没有新 token，
-                            // 合批窗口会把「最后一批正文 + 工具标记」吞掉，界面停在旧快照
-                            // （"我先取一次…"），直到整轮结束才一次性补全 —— 这就是吞字/卡顿的根因。
-                            // 改为每个 token 都刷新到最新，重组风暴由渲染层的 conflate 节流兜底。
-                            _ui.value = _ui.value.copy(
-                                currentStream = roundBase + turn,
-                                streamParts = parts + parseTimeline(turn.toString())
-                                    .let { if (isCloud) it else it.filterNot { p -> p.kind == MsgPart.KIND_TOOL } }
-                            )
+                            // 云端 / 减弱动态效果：按 ~40ms 节流刷新 UI，降低每 token 全量 parseTimeline
+                            // 与字符串拼接开销。含结构标记的 token 立即刷新；本轮 completionChat 返回后
+                            // 下方紧接着有一次无条件的全量收尾刷新（早于任何工具执行），绝不会吞尾帧。
+                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                            val hasStructural = tok.indexOfAny(charArrayOf('<', '>', '`', '\n', '{', '}')) >= 0
+                            if (hasStructural || nowMs - lastDirectEmitMs >= 40L) {
+                                lastDirectEmitMs = nowMs
+                                val fullSoFar = StringBuilder(roundBase.length + turn.length).append(roundBase).append(turn).toString()
+                                _ui.value = _ui.value.copy(
+                                    currentStream = fullSoFar,
+                                    streamParts = parts + parseTimeline(turn.toString())
+                                        .let { if (isCloud) it else it.filterNot { p -> p.kind == MsgPart.KIND_TOOL } }
+                                )
+                            }
                         }
                     },
                     onFailure = { f ->

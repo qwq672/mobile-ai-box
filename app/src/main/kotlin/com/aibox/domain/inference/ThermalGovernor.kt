@@ -27,12 +27,16 @@ class ThermalGovernor(private val monitor: ThermalMonitor) {
 
         val t = monitor.thermalPercent()
         var tuned = config
+        // 修复：cpuThreads=0（自动档）时旧代码 coerceAtLeast(2)/2 = 1 线程，热降档反而只剩单线程。
+        // 先解析出真实有效线程数（自动档取性能核数），再减半且保底 >= 2。
+        val baseThreads = if (config.cpuThreads > 0) config.cpuThreads
+            else com.aibox.util.CpuInfo.bigCores.coerceIn(2, 8)
 
         if (t >= 95) {
             // 极热：回退到 CPU + 最小参数
             tuned = tuned.copy(
                 backend = BackendType.CPU,
-                cpuThreads = (tuned.cpuThreads.coerceAtLeast(2)) / 2,
+                cpuThreads = (baseThreads / 2).coerceAtLeast(2),
                 physicalBatch = (tuned.physicalBatch / 2).coerceAtLeast(128),
                 batch = (tuned.batch / 2).coerceAtLeast(512),
                 kvQuant = "q4_0"
@@ -44,7 +48,7 @@ class ThermalGovernor(private val monitor: ThermalMonitor) {
             )
         } else if (t >= 75) {
             tuned = tuned.copy(
-                cpuThreads = (tuned.cpuThreads.coerceAtLeast(2)) / 2,
+                cpuThreads = (baseThreads / 2).coerceAtLeast(2),
                 batch = (tuned.batch * 2 / 3).coerceAtLeast(1024)
             )
         }

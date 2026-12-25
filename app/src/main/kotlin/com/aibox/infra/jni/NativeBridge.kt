@@ -49,7 +49,13 @@ class NativeBridge {
         batch: Int,
         contextLength: Int,
         kvQuant: String,
-        forceFa: Boolean = false
+        forceFa: Boolean = false,
+        /** MoE 策略："auto"（自动按容量/后端选）、"ram"（纯内存 repack）、"mmap"（纯 mmap 流式）、"hybrid"（加速器非专家+CPU专家） */
+        moePolicy: String = "auto",
+        /** MoE 热专家缓存（MB），仅在加速器+专家在 host 时生效；默认 0 关闭保稳 */
+        moeCacheMb: Int = 0,
+        /** MoE 缓存未命中中交给 CPU 计算的份额（0~1），0 表示全部上传加速器 */
+        moeCacheCpuShare: Float = 0.0f
     ): Boolean
 
     external fun llamaUnload()
@@ -120,12 +126,21 @@ class NativeBridge {
      */
     external fun setHexagonNpuSessions(mode: String, count: Int)
 
+    /**
+     * 设置 Hexagon HTP 真实 DSP 电源档位（写入 GGML_HEXAGON_POWER_MODE）。
+     * 必须在加载 hexagon 后端之前调用；非 Hexagon 设备调用无副作用。
+     */
+    external fun setHexagonPowerMode(mode: String)
+
     // -------- 状态查询 --------
-    /** 实际生效的 KV 量化（请求 q8_0 但未开 FA 时会降级成 f16）。 */
+    /** 实际生效的 KV 量化（请求 q8_0 但未开 FA 时 K 用 q8_0、V 保持 f16 或回退 f16）。 */
     external fun llamaEffectiveKv(): String
     external fun llamaEffectiveFlashAttn(): Boolean
     external fun llamaEffectiveThreads(): Int
+    external fun llamaEffectiveMoeMode(): String
     external fun llamaTokensPerSecond(): Float
+    external fun llamaPrefillTokensPerSecond(): Float
+    external fun llamaSetMaxGenTokens(n: Int)
     external fun llamaContextUsed(): Int
     external fun llamaContextMax(): Int
 

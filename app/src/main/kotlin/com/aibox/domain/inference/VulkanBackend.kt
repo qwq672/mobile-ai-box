@@ -65,7 +65,10 @@ class VulkanBackend(
                 batch = config.batch,
                 contextLength = config.contextLength,
                 kvQuant = config.kvQuant,
-                forceFa = config.flashAttention || config.forceFlashAttention
+                forceFa = config.flashAttention || config.forceFlashAttention,
+                moePolicy = config.moePolicy,
+                moeCacheMb = config.moeCacheMb,
+                moeCacheCpuShare = config.moeCacheCpuShare
             )
         } catch (e: Throwable) {
             // Vulkan 加载崩溃（SIGSEGV 在某些设备上会发生）

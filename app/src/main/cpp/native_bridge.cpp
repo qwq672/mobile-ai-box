@@ -1,8 +1,10 @@
 // native_bridge.cpp —— JNI 入口，桥接 llama.cpp 与 Java 侧 NativeBridge
 //
 // 设计要点（内存优化 + 稳定性）：
-// 1. 模型用 mmap 加载（llama.cpp 0.4.x 默认即 mmap，已无 use_mmap 开关）
-// 2. KV cache 量化通过 context_params.type_k/type_v 设置
+// 1. 权重加载按 MoE 策略分流：超内存/省内存走 mmap 零拷贝（专家不复制进匿名页），
+//    内存充裕可走 RAM repack 提速；MoE 支持专家留 CPU + 非专家上 NPU/Vulkan 混合卸载。
+// 2. CPU 后端采用 GGML_BACKEND_DL 多指令集变体，按 ggml_backend_score() 动态选最优库；
+//    KV cache 量化通过 context_params.type_k/type_v 设置，无 FA 时 Q8_0_K + F16_V。
 // 3. completion 在当前线程同步跑（CpuBackend 已经在 Dispatchers.Default 中调用），
 //    不再 detach 新线程 —— 避免跨线程 FindClass 找不到 Kotlin 类的 native crash。
 // 4. token 回调路径：缓存 Function1.invoke jmethodID 到全局 ref；
@@ -12,8 +14,12 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +32,9 @@
 #include <exception>
 
 #include "llama.h"
+#include "ggml.h"
 #include "ggml-backend.h"
+#include "gguf.h"
 #if defined(POCKET_NPU)
 #include "ggml-hexagon.h"
 #endif
@@ -52,8 +60,10 @@ static void native_log(int priority, const char* tag, const char* fmt, ...) {
     va_end(args);
     __android_log_print(priority, tag, "%s", buf);
 
-    // 通过 JNI 回调到 Kotlin NativeBridge.onNativeLog
-    if (g_vm) {
+    // 性能：INFO/DEBUG 只写 logcat，不再通过 JNI 回调进 Kotlin LogSystem 写文件。
+    // 旧实现每次 INFO 日志都跨 JNI 创建字符串并触发磁盘写入，prefill 分块热循环里
+    // 每块两次回调，实测会造成明显停顿。WARN/ERROR 才转发给 Kotlin 落盘。
+    if (priority >= ANDROID_LOG_WARN && g_vm) {
         JNIEnv* env = nullptr;
         bool attached = false;
         if (g_vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_OK) {
@@ -81,13 +91,16 @@ static void native_log(int priority, const char* tag, const char* fmt, ...) {
 // hexagon 后端初始化失败的原因（libcdsprpc、skel、unsigned PD 等）。
 static void ggml_log_forward(enum ggml_log_level level, const char* text, void* /*user_data*/) {
     if (!text) return;
-    int prio = ANDROID_LOG_INFO;
-    switch (level) {
-        case GGML_LOG_LEVEL_ERROR: prio = ANDROID_LOG_ERROR; break;
-        case GGML_LOG_LEVEL_WARN:  prio = ANDROID_LOG_WARN;  break;
-        case GGML_LOG_LEVEL_DEBUG: prio = ANDROID_LOG_DEBUG; break;
-        default: break;
+    // 直接丢弃 DEBUG（含 Hexagon 每 op 调试信息）与无价值 INFO，避免日志本身拖慢 prefill/decode。
+    if (level == GGML_LOG_LEVEL_DEBUG || level == GGML_LOG_LEVEL_NONE) return;
+    if (level == GGML_LOG_LEVEL_INFO) {
+        // 只把 hexagon 初始化和关键错误信息写 logcat，不转发 Kotlin 文件日志
+        if (strstr(text, "ggml-hex") != nullptr || strstr(text, "error") != nullptr) {
+            __android_log_print(ANDROID_LOG_INFO, "AIBox-ggml", "%s", text);
+        }
+        return;
     }
+    int prio = (level == GGML_LOG_LEVEL_ERROR) ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN;
     native_log(prio, "AIBox-ggml", "%s", text);
 }
 
@@ -105,10 +118,23 @@ static std::atomic<bool> g_interrupt{false};
 // 否则生成末尾的 g_interrupt.store(false) 会把 unload 的取消请求吃掉。
 static std::atomic<bool> g_unloading{false};
 static std::atomic<int>  g_ctx_used{0};
-// KV cache 中已 eval 的 token 数（用于增量 eval，避免每次都从头重新 tokenize+eval）
-static int g_n_past_total = 0;
-// 上次 completion 用的完整 prompt（用于检测 prompt 前缀是否变化，变化则重置 KV cache）
-static std::string g_last_prompt;
+// 精确记录当前 KV/recurrent cache 中实际已 decode 的 token 序列（位置严格为 0..size-1）。
+// 每次只有 llama_decode 成功返回 0 才追加，失败/中断则清空内存并清空本数组，
+// 保证任意退出点 g_kv_tokens 都与上下文内存状态完全一致（不依赖字符串前缀猜测）。
+static std::vector<llama_token> g_kv_tokens;
+static int g_n_ubatch_cfg = 512;
+static std::atomic<int> g_max_gen_tokens{8192};
+static std::atomic<float> g_prefill_tps{0.0f};
+static std::string g_effective_moe_mode = "none";
+
+// 自建大核线程池（非 OpenMP）。g_tp_fns 通过已加载 CPU 后端 reg 的 get_proc_address 取得，
+// 避免 GGML_BACKEND_DL 模式下直接链接 MODULE 库里的符号。
+using TpNewFn = struct ggml_threadpool * (*)(struct ggml_threadpool_params *);
+using TpFreeFn = void (*)(struct ggml_threadpool *);
+static TpFreeFn g_tp_free_fn = nullptr;
+static struct ggml_threadpool * g_tp_gen = nullptr;
+static struct ggml_threadpool * g_tp_batch = nullptr;
+static std::vector<int> g_perf_cores; // 性能核 cpu 编号（相对最高频 >= 0.8 的核）
 
 // g_vm 已在文件早期声明（native_log 之前），这里不再重复
 
@@ -139,6 +165,8 @@ static std::string g_native_lib_dir;
 // Kotlin 侧通过 setHexagonNpuSessions 更新这两个值；默认值 auto/3 覆盖到 9B Q4_0。
 static std::string g_hex_session_mode = "auto";
 static int g_hex_session_count = 3;
+// HTP 性能档位：performance / balanced / powersave / auto
+static std::string g_hex_power_mode = "performance";
 
 /** 按当前全局会话配置写/清 ggml-hexagon 环境变量。可重复调用，幂等。 */
 static void apply_hexagon_session_env() {
@@ -157,6 +185,22 @@ static void apply_hexagon_session_env() {
     // v75 上 opt_dma64 默认已 disabled（opt_arch>79 才开），设 0 保证一致。
     setenv("GGML_HEXAGON_DMA64", "0", 1);
 
+    // 真实下发 HTP 电源/性能档位（ggml-hexagon.cpp 读取 GGML_HEXAGON_POWER_MODE 字符串）。
+    // 旧实现只在 Kotlin 层削减 batch 大小，DSP 本身一直跑默认 burst 或低档位。
+    if (g_hex_power_mode == "performance") {
+        setenv("GGML_HEXAGON_POWER_MODE", "sustained_high_performance", 1);
+    } else if (g_hex_power_mode == "balanced") {
+        setenv("GGML_HEXAGON_POWER_MODE", "balanced", 1);
+    } else if (g_hex_power_mode == "powersave") {
+        setenv("GGML_HEXAGON_POWER_MODE", "high_power_saver", 1);
+    } else {
+        unsetenv("GGML_HEXAGON_POWER_MODE");
+    }
+    // OPPOLL=0：host CPU 用阻塞等待而非自旋轮询 FastRPC 完成。
+    // 对 MoE 混合推理尤其关键：HTP 算非专家层时若 CPU 自旋轮询，会和 CPU 跑的专家矩阵乘抢核，
+    // 既慢又费电发热。统一设为 0（多会话下旧代码曾强制 OPPOLL=1）。
+    setenv("GGML_HEXAGON_OPPOLL", "0", 1);
+
     // v12：恢复多会话（v11 的强制单会话已撤销——那是基于误判 v10 日志的错误决定）。
     // v10 那次 backend=vulkan 是 UI 手动选了 Vulkan 触发 hybrid 保护，与 ndev=3 无关。
     bool enable = (g_hex_session_mode == "auto" || g_hex_session_mode == "manual");
@@ -164,7 +208,7 @@ static void apply_hexagon_session_env() {
     if (!enable || n <= 1) {
         unsetenv("GGML_HEXAGON_DEVICES");
         unsetenv("GGML_HEXAGON_NDEV");
-        unsetenv("GGML_HEXAGON_OPPOLL");
+        setenv("GGML_HEXAGON_OPPOLL", "0", 1);
         LOGI("apply_hexagon_session_env: v12 MBUF=,256M HOSTBUF=0 DMA64=0, single-session (mode=%s)",
              g_hex_session_mode.c_str());
         return;
@@ -172,7 +216,7 @@ static void apply_hexagon_session_env() {
     std::string devices = "HTP0:0";
     for (int i = 1; i < n; ++i) devices += ",HTP0:" + std::to_string(i);
     setenv("GGML_HEXAGON_DEVICES", devices.c_str(), 1);
-    setenv("GGML_HEXAGON_OPPOLL", "1", 1);
+    setenv("GGML_HEXAGON_OPPOLL", "0", 1);
     char ndev[8];
     snprintf(ndev, sizeof(ndev), "%d", n);
     setenv("GGML_HEXAGON_NDEV", ndev, 1);
@@ -196,6 +240,242 @@ static ggml_backend_reg_t load_backend_lib(const char* name) {
     ggml_backend_reg_t reg = ggml_backend_load(path.c_str());
     LOGI("load_backend_lib(%s): %s -> %s", name, path.c_str(), reg ? "ok" : "failed");
     return reg;
+}
+
+// 按 ggml_backend_score() 挑选当前 CPU 支持的最高指令集变体库（libggml-cpu-android_*.so）。
+// 必须在 llama_backend_init() 之前调用：reg_count()>0 后 llama_backend_init 就不会再去
+// 错误的默认目录（可执行文件目录 / cwd）扫描后端。
+static ggml_backend_reg_t ensure_cpu_backend_loaded() {
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr) {
+        ggml_backend_dev_t d = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        return ggml_backend_dev_backend_reg(d);
+    }
+    if (g_native_lib_dir.empty()) {
+        // 兜底：通过已加载的 libggml.so 路径反推 nativeLibraryDir，防止未先调 setBackendSearchPath
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<void*>(&ggml_backend_load), &info) && info.dli_fname) {
+            std::string p = info.dli_fname;
+            size_t slash = p.rfind('/');
+            if (slash != std::string::npos && slash > 0) {
+                g_native_lib_dir = p.substr(0, slash);
+                LOGI("ensure_cpu_backend: inferred native_lib_dir=%s", g_native_lib_dir.c_str());
+            }
+        }
+    }
+    ggml_backend_reg_t best_reg = nullptr;
+    int best_score = 0;
+    std::string best_path;
+
+    if (!g_native_lib_dir.empty()) {
+        DIR* dir = opendir(g_native_lib_dir.c_str());
+        if (dir) {
+            struct dirent* ent = nullptr;
+            while ((ent = readdir(dir)) != nullptr) {
+                const char* fn = ent->d_name;
+                if (strncmp(fn, "libggml-cpu-", 12) != 0) continue;
+                size_t len = strlen(fn);
+                if (len < 4 || strcmp(fn + len - 3, ".so") != 0) continue;
+                std::string path = g_native_lib_dir + "/" + fn;
+                // 先只 dlopen 取 score 再 dlclose，不注册非最优变体（避免把低分 CPU backend 留在 registry）
+                void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+                if (!h) {
+                    LOGE("ensure_cpu_backend: dlopen score failed for %s: %s", fn, dlerror());
+                    continue;
+                }
+                typedef int (*ScoreFn)();
+                ScoreFn sfn = reinterpret_cast<ScoreFn>(dlsym(h, "ggml_backend_score"));
+                int score = sfn ? sfn() : 0;
+                dlclose(h);
+                LOGI("ensure_cpu_backend: variant %s score=%d", fn, score);
+                if (score > best_score) {
+                    best_score = score;
+                    best_path = path;
+                }
+            }
+            closedir(dir);
+        }
+    }
+    if (!best_path.empty()) {
+        best_reg = ggml_backend_load(best_path.c_str());
+        LOGI("ensure_cpu_backend: selected %s -> reg=%p score=%d", best_path.c_str(), (void*)best_reg, best_score);
+    }
+    if (!best_reg) {
+        best_reg = load_backend_lib("cpu");
+    }
+    return best_reg;
+}
+
+// 读取 /proc/meminfo（MB）
+static uint64_t read_meminfo_mb(const char* key) {
+    FILE* f = fopen("/proc/meminfo", "r");
+    if (!f) return 0;
+    char line[256];
+    size_t key_len = strlen(key);
+    uint64_t val_mb = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, key, key_len) == 0 && line[key_len] == ':') {
+            unsigned long long kb = 0;
+            if (sscanf(line + key_len + 1, "%llu", &kb) == 1) val_mb = (uint64_t)(kb / 1024ULL);
+            break;
+        }
+    }
+    fclose(f);
+    return val_mb;
+}
+
+// 找出 SoC 性能核（cpuinfo_max_freq >= 全局最大频率的 80%），并返回性能核数量。
+// 避免把 1.8GHz+ 的 A520 能效核误判成大核。
+static std::vector<int> detect_perf_cores() {
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1) ncpu = 4;
+    if (ncpu > 64) ncpu = 64;
+    long freqs[64] = {0};
+    long max_f = 0;
+    for (int i = 0; i < ncpu; ++i) {
+        char p[128];
+        snprintf(p, sizeof(p), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        FILE* f = fopen(p, "r");
+        if (!f) {
+            snprintf(p, sizeof(p), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", i);
+            f = fopen(p, "r");
+        }
+        if (f) {
+            if (fscanf(f, "%ld", &freqs[i]) != 1) freqs[i] = 0;
+            fclose(f);
+        }
+        if (freqs[i] > max_f) max_f = freqs[i];
+    }
+    std::vector<int> perf;
+    if (max_f > 0) {
+        const long thresh = (max_f * 8) / 10;
+        for (int i = 0; i < ncpu; ++i) {
+            if (freqs[i] >= thresh) perf.push_back(i);
+        }
+    }
+    if (perf.empty()) {
+        for (int i = 0; i < std::min<long>(ncpu, 8); ++i) perf.push_back(i);
+    }
+    return perf;
+}
+
+static bool ensure_perf_cores_detected() {
+    if (!g_perf_cores.empty()) return true;
+    g_perf_cores = detect_perf_cores();
+    return !g_perf_cores.empty();
+}
+
+// 释放当前线程池（必须在 llama_free(g_ctx) / detach 之后调用）。
+static void release_threadpools() {
+    if (g_tp_free_fn) {
+        if (g_tp_gen)   { g_tp_free_fn(g_tp_gen);   g_tp_gen = nullptr; }
+        if (g_tp_batch) { g_tp_free_fn(g_tp_batch); g_tp_batch = nullptr; }
+    } else {
+        g_tp_gen = nullptr;
+        g_tp_batch = nullptr;
+    }
+}
+
+static void cleanup_context_threadpools_and_model() {
+    if (g_ctx) {
+        llama_detach_threadpool(g_ctx);
+        llama_free(g_ctx);
+        g_ctx = nullptr;
+    }
+    release_threadpools();
+    if (g_model) {
+        llama_model_free(g_model);
+        g_model = nullptr;
+    }
+    g_vocab = nullptr;
+    bridge_set_vocab(nullptr);
+    g_kv_tokens.clear();
+    g_ctx_used.store(0);
+}
+
+// 基于 CPU 后端 proc_address 创建并挂载大核线程池。
+static void attach_big_core_threadpools(llama_context* ctx, ggml_backend_reg_t cpu_reg,
+                                        int n_gen, int n_batch) {
+    if (!ctx || !cpu_reg) return;
+    TpNewFn tp_new = reinterpret_cast<TpNewFn>(
+        ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_new"));
+    TpFreeFn tp_free = reinterpret_cast<TpFreeFn>(
+        ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_free"));
+    if (!tp_new || !tp_free) {
+        LOGI("attach_big_core_threadpools: proc_address missing, fallback to llama default pool");
+        return;
+    }
+    ensure_perf_cores_detected();
+    const int n_big = (int)g_perf_cores.size();
+    if (n_gen <= 0) n_gen = std::min(n_big, 4);
+    n_gen = std::max(1, std::min(n_gen, n_big));
+    if (n_batch <= 0) n_batch = n_big;
+    n_batch = std::max(1, std::min(n_batch, std::min(n_big, 16)));
+
+    auto make_pool = [&](int nthreads) -> struct ggml_threadpool* {
+        struct ggml_threadpool_params tpp;
+        ggml_threadpool_params_init(&tpp, nthreads);
+        memset(tpp.cpumask, 0, sizeof(tpp.cpumask));
+        for (int i = 0; i < nthreads && i < GGML_MAX_N_THREADS; ++i) {
+            int cpu = g_perf_cores[i % n_big];
+            if (cpu >= 0 && cpu < GGML_MAX_N_THREADS) tpp.cpumask[cpu] = true;
+        }
+        tpp.n_threads = nthreads;
+        tpp.strict_cpu = true; // 严格按掩码绑定性能核，不迁移到小核
+        tpp.poll = 20;         // 短自旋后即休眠，兼顾延迟与能耗（NPU 混合时不空转抢电）
+        return tp_new(&tpp);
+    };
+    g_tp_free_fn = tp_free;
+    g_tp_gen = make_pool(n_gen);
+    g_tp_batch = make_pool(n_batch);
+    if (g_tp_gen) {
+        llama_attach_threadpool(ctx, g_tp_gen, g_tp_batch ? g_tp_batch : g_tp_gen);
+        LOGI("attach_big_core_threadpools: attached gen=%d batch=%d big_cores=%d",
+             n_gen, n_batch, n_big);
+    }
+}
+
+// 加载前直接读 GGUF 元数据（不需要先创建 llama_model），用于精确识别 MoE 与架构。
+struct GgufMeta {
+    std::string arch;
+    uint32_t n_expert = 0;
+    uint32_t n_layer = 0;
+};
+
+static GgufMeta read_gguf_meta(const char* path) {
+    GgufMeta m;
+    if (!path) return m;
+    struct ggml_context* cctx = nullptr;
+    struct gguf_init_params gp = { true, &cctx };
+    gguf_context* g = gguf_init_from_file(path, gp);
+    if (!g) {
+        if (cctx) ggml_free(cctx);
+        return m;
+    }
+    int64_t ka = gguf_find_key(g, "general.architecture");
+    if (ka >= 0 && gguf_get_kv_type(g, ka) == GGUF_TYPE_STRING) {
+        const char* s = gguf_get_val_str(g, ka);
+        if (s) m.arch = s;
+    }
+    if (!m.arch.empty()) {
+        std::string ek = m.arch + ".expert_count";
+        int64_t ke = gguf_find_key(g, ek.c_str());
+        if (ke >= 0 && gguf_get_kv_type(g, ke) == GGUF_TYPE_UINT32) {
+            m.n_expert = gguf_get_val_u32(g, ke);
+        }
+        std::string lk = m.arch + ".block_count";
+        int64_t kl = gguf_find_key(g, lk.c_str());
+        if (kl >= 0 && gguf_get_kv_type(g, kl) == GGUF_TYPE_UINT32) {
+            m.n_layer = gguf_get_val_u32(g, kl);
+        }
+    }
+    gguf_free(g);
+    if (cctx) ggml_free(cctx);
+    return m;
+}
+
+// CPU abort callback：llama_decode 在 CPU 算子间轮询它，用户停止或卸载时立即中断。
+static bool llama_abort_cb(void*) {
+    return g_interrupt.load(std::memory_order_relaxed) || g_unloading.load(std::memory_order_relaxed);
 }
 
 // 遍历当前注册的 backend / device，排查"后端没被加载"时最有用的一条日志。
@@ -242,16 +522,22 @@ static bool htp_device_present() {
 // 成功后手动注册进 ggml 的全局 registry。
 static bool retry_hexagon_registration() {
 #if defined(POCKET_NPU)
-    // ggml_backend_hexagon_reg() 构造 registry 时会读取 GGML_HEXAGON_DEVICES/MBUF 等 env
-    // 并固化（之后 setenv 无效）。这条重试路径绕过 load_backend_lib()（那里才有 apply），
-    // 必须在 reg() 之前 apply，让多会话 + MBUF=,256M 在首次注册时就生效。
-    // 多会话把 4.5GiB 权重分摊到各自约 3GiB IOVA 的独立会话，是跑大模型的唯一路径。
+    // GGML_BACKEND_DL=ON 时 ggml_backend_hexagon_reg 不在主库链接符号里，必须走
+    // load_backend_lib("hexagon") -> ggml_backend_load() 动态加载并内部注册。
+#if defined(GGML_BACKEND_DL)
+    if (!htp_device_present()) {
+        apply_hexagon_session_env();
+        load_backend_lib("hexagon");
+    }
+    return htp_device_present();
+#else
     apply_hexagon_session_env();
     ggml_backend_reg_t reg = ggml_backend_hexagon_reg();
     LOGI("retry_hexagon_registration: reg=%p", (void*) reg);
     if (!reg) return false;
     ggml_backend_register(reg);
     return htp_device_present();
+#endif
 #else
     return false;
 #endif
@@ -286,6 +572,7 @@ Java_com_aibox_infra_jni_NativeBridge_vulkanAvailable(JNIEnv*, jclass) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_aibox_infra_jni_NativeBridge_npuAvailable(JNIEnv*, jclass) {
 #if defined(POCKET_NPU)
+    ensure_cpu_backend_loaded();
     // FastRPC 节点存在只是必要条件；真正的判据是 ggml 里有没有注册出 HTP 设备。
     // 之前只看 /dev 节点，导致「NPU 可用」但实际回退到 Vulkan/CPU，最后在推理时崩溃。
     static const char* kFastRpcNodes[] = {
@@ -396,6 +683,24 @@ Java_com_aibox_infra_jni_NativeBridge_setBackendSearchPath(JNIEnv* env, jclass, 
     g_native_lib_dir = dir;
     LOGI("setBackendSearchPath: %s", dir);
     env->ReleaseStringUTFChars(jdir, dir);
+    // 尽早加载最优 CPU 指令集变体，避免后续 llama_backend_init() 触发默认路径盲扫
+    ensure_cpu_backend_loaded();
+    llama_backend_init();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_setHexagonPowerMode(JNIEnv* env, jclass, jstring jmode) {
+    std::string mode = "performance";
+    if (jmode) {
+        const char* s = env->GetStringUTFChars(jmode, nullptr);
+        if (s) { mode = s; env->ReleaseStringUTFChars(jmode, s); }
+    }
+    if (mode != "performance" && mode != "balanced" && mode != "powersave" && mode != "auto") {
+        mode = "performance";
+    }
+    g_hex_power_mode = mode;
+    apply_hexagon_session_env();
+    LOGI("setHexagonPowerMode: %s (若 hexagon 已加载则下次加载后端前生效)", mode.c_str());
 }
 
 /**
@@ -476,463 +781,463 @@ Java_com_aibox_infra_jni_NativeBridge_nativeLastError(JNIEnv* env, jclass) {
 }
 
 // ---------- 加载 ----------
+static bool is_gdn_hybrid_arch_name(const std::string& a) {
+    return a == "qwen35" || a == "qwen35moe" || a == "qwen3next" ||
+           a == "qwen4exp" || a == "qwen3_5" || a == "qwen3_5moe";
+}
+static bool is_lfm2_arch_name(const std::string& a) {
+    return a == "lfm2" || a == "lfm2moe" || a == "lfm2_moe";
+}
+static bool is_other_ssm_arch_name(const std::string& a) {
+    return a == "mamba" || a == "mamba2" || a.rfind("rwkv", 0) == 0 ||
+           a == "ssm" || a == "jamba";
+}
+
+// 专家张量正则：匹配 gate/up/down_exps（含 gate_up_exps 与 *_ch_exps）。
+// 用 static 数组保证字符串指针常驻（llama_model_load 期间只保存指针）。
+static llama_model_tensor_buft_override s_moe_cpu_overrides[2] = {
+    { "\\.ffn_(up|down|gate|gate_up)_(ch|)exps", nullptr },
+    { nullptr, nullptr }
+};
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
     JNIEnv* env, jclass, jstring jpath, jstring jbackend,
     jint nGpuLayers, jint threads,
     jint physicalBatch, jint batch,
     jint ctxLen, jstring jkvq,
-    jboolean jforceFa)
+    jboolean jforceFa, jstring jmoePolicy,
+    jint jmoeCacheMb, jfloat jmoeCacheCpuShare)
 {
     if (!jpath || !jbackend || !jkvq) {
         LOGE("llamaLoad: null string argument");
         return JNI_FALSE;
     }
-    const char* path = env->GetStringUTFChars(jpath, nullptr);
-    const char* backend = env->GetStringUTFChars(jbackend, nullptr);
-    const char* kvq = env->GetStringUTFChars(jkvq, nullptr);
-    if (!path || !backend || !kvq) {
-        if (path)    env->ReleaseStringUTFChars(jpath, path);
-        if (backend) env->ReleaseStringUTFChars(jbackend, backend);
-        if (kvq)     env->ReleaseStringUTFChars(jkvq, kvq);
-        LOGE("llamaLoad: GetStringUTFChars returned null");
+    auto read_jstr = [&](jstring js) -> std::string {
+        if (!js) return "";
+        const char* c = env->GetStringUTFChars(js, nullptr);
+        if (!c) return "";
+        std::string out(c);
+        env->ReleaseStringUTFChars(js, c);
+        return out;
+    };
+    const std::string sp_path = read_jstr(jpath);
+    const std::string s_backend_req = read_jstr(jbackend);
+    const std::string s_kvq_req = read_jstr(jkvq);
+    const std::string s_moe_policy = jmoePolicy ? read_jstr(jmoePolicy) : "auto";
+    const int moe_cache_mb = jmoeCacheMb < 0 ? 0 : (int)jmoeCacheMb;
+    const float moe_cache_cpu_share = std::max(0.0f, std::min(1.0f, (float)jmoeCacheCpuShare));
+    if (sp_path.empty() || s_backend_req.empty()) {
+        set_last_error("llamaLoad: empty path or backend");
         return JNI_FALSE;
     }
+
     const bool forceFa = (jforceFa == JNI_TRUE);
-    g_backend_str = backend;
-
     std::lock_guard<std::mutex> lk(g_mutex);
-    bool ok = false;
-
-    // 检测是否为 1-bit / ternary 模型（Bonsai 等），日志提示
-    std::string path_str(path);
-    bool is_1bit = path_str.find("bonsai") != std::string::npos ||
-                   path_str.find("q1_0") != std::string::npos ||
-                   path_str.find("ternary") != std::string::npos;
-    if (is_1bit) {
-        LOGI("llamaLoad: detected 1-bit/ternary model, GPU backend strongly recommended");
-    }
-
-    // 上一次 unload / 生成被中断后，这两个标志可能还留着，会让新加载后的第一次
-    // 生成直接走 "unloading in progress, abort" 分支（表现为加载完立刻结束/卡住）。
-    g_interrupt.store(false);
-    g_unloading.store(false);
-    g_n_past_total = 0;
-    g_last_prompt.clear();
-
-    if (g_ctx)   { llama_free(g_ctx); g_ctx = nullptr; }
-    if (g_model) { llama_model_free(g_model); g_model = nullptr; }
-    g_vocab = nullptr;
-    g_ctx_used.store(0);
-
-    llama_backend_init();
-
-    // llama.cpp 的默认后端搜索路径在 Android 上不包含 APK 的 nativeLibraryDir，
-    // 所以 libggml-hexagon / libggml-vulkan 不会被自动注册。按用户选择显式加载一次。
-    if (g_backend_str == "npu" && !htp_device_present()) {
-        load_backend_lib("hexagon");
-    } else if (g_backend_str == "vulkan" && !device_present("Vulkan")) {
-        load_backend_lib("vulkan");
-    } else if (g_backend_str == "opencl" && !device_present("OpenCL")) {
-        // 修复：原来 OpenCL 没有加载分支，即使 openclAvailable()=true、用户选了 OpenCL，
-        // backend 也从未被 dlopen，最终静默回退 CPU。现在显式加载 libggml-opencl.so；
-        // 若该 so 未编进 APK（普通 CI 包），load_backend_lib 会打日志并安全返回 null，
-        // 后续设备钉选发现没有 OpenCL 设备会自动回退 CPU，不会崩溃。
-        load_backend_lib("opencl");
-    }
-    dump_backends("llamaLoad:init");
     set_last_error("");
 
-    // ---- 参数合法性校正 ----
-    // llama.cpp 对非法参数是 throw / GGML_ABORT，而不是返回错误码；跨过 JNI 就会 abort，
-    // 在用户看来就是「闪退」。所以这里先钳制到合法区间。
-    const int ctx_len = ctxLen < 256 ? 256 : ctxLen;
-    int n_batch  = batch > 0 ? batch : 2048;
-    int n_ubatch = physicalBatch > 0 ? physicalBatch : 512;
-    if (n_ubatch > n_batch) {
-        LOGI("llamaLoad: n_ubatch(%d) > n_batch(%d), clamp to n_batch", n_ubatch, n_batch);
-        n_ubatch = n_batch;
-    }
-    if (n_batch > ctx_len) {
-        LOGI("llamaLoad: n_batch(%d) > n_ctx(%d), clamp to n_ctx", n_batch, ctx_len);
-        n_batch = ctx_len;
-        if (n_ubatch > n_batch) n_ubatch = n_batch;
-    }
-
-    // 该 .so 里到底有没有可用的 GPU 后端（Vulkan/OpenCL 没编进来时 ggml 会静默忽略层数，
-    // 但某些驱动初始化失败会直接抛异常）
-    int n_gpu_layers = nGpuLayers;
-    if (n_gpu_layers > 0 && !llama_supports_gpu_offload()) {
-        LOGI("llamaLoad: backend=%s 但本库未注册 GPU 后端，n_gpu_layers 置 0", backend);
-        n_gpu_layers = 0;
-    }
-    // 1-bit / ternary 量化（Q1_0 等）在 Vulkan 上缺少完整的内核覆盖，
-    // 设备驱动会在 prompt eval 阶段直接 SIGSEGV（日志里连异常都没有）。
-    // 这类模型强制走 CPU，稳定优先。同时把 g_backend_str 改成 cpu，让下面的设备钉选
-    // 走"仅 CPU + no_host"路径，避免零 offload 时权重仍被放进 Vulkan_Host buffer
-    // （这正是 565-573 行注释描述、会导致 prompt eval 闪退的场景）。
-    bool is_1bit_gpu = is_1bit &&
-        (std::string(backend) == "vulkan" || std::string(backend) == "opencl");
-    if (is_1bit_gpu) {
-        LOGI("llamaLoad: 1-bit/ternary 模型在 GPU 上易触发驱动崩溃，强制走 CPU (ngl=0, device=CPU, no_host)");
-        n_gpu_layers = 0;
-        g_backend_str = "cpu";
-    }
-
-    // ---- 加载前的保守架构判断（只能看文件名）----
-    // 真正的 general.architecture 要 load 之后才能读到，但 GPU 层数 / host buffer
-    // / repack 这些决策必须在 load 之前定下来，否则模型已经被放到 GPU 上再改就晚了
-    // （这正是之前 mamba/rwkv「回退 CPU」只改了日志、实际权重仍在 Vulkan_Host 的原因）。
+    // 检测 1-bit / ternary 模型
+    std::string path_str = sp_path;
     std::string low_name = path_str;
     for (auto& c : low_name) c = (char)tolower((unsigned char)c);
-    auto name_has = [&low_name](const char* s) {
-        return low_name.find(s) != std::string::npos;
-    };
-    bool name_hybrid = name_has("qwen3.5") || name_has("qwen35") ||
-                       name_has("qwen3next") || name_has("qwen3-next") ||
-                       name_has("lfm2") || name_has("clef") ||
-                       // LFM2.5-8B-A1B 等 MoE 变体：general.architecture = lfm2moe，
-                       // 文件名含 lfm2 已能覆盖；这里显式列出便于审阅与将来按子串精确匹配。
-                       name_has("lfm2moe") ||
-                       // Qwen4-35B-A3B：Gated DeltaNet + QSA 混合注意力，
-                       // general.architecture = qwen4exp，与 qwen35 同属 hybrid 家族。
-                       name_has("qwen4");
-    bool name_non_transformer = name_hybrid || name_has("mamba") ||
-                                name_has("rwkv") || name_has("ssm") ||
-                                name_has("jamba");
-    // 注意：NPU（Hexagon）是 hybrid 模型的官方推荐路径，不能一刀切降级 CPU。
-    // 只有 Vulkan/OpenCL/CPU 这些路径才对 hybrid 强制 CPU。
-    bool npu_backend = (std::string(backend) == "npu");
-    bool npu_hybrid = name_hybrid && npu_backend;
-    if (name_non_transformer) {
-        if (npu_hybrid) {
-            LOGI("llamaLoad: hybrid 模型 + NPU 后端，保留 HTP 卸载");
-        } else {
-            if (n_gpu_layers > 0) {
-                LOGI("llamaLoad: 文件名显示是 non-transformer/hybrid，强制 CPU（ngl -> 0）");
-            }
+    auto name_has = [&low_name](const char* s) { return low_name.find(s) != std::string::npos; };
+    bool is_1bit = name_has("bonsai") || name_has("q1_0") || name_has("ternary");
+
+    g_interrupt.store(false);
+    g_unloading.store(false);
+    cleanup_context_threadpools_and_model();
+    set_last_error("");
+
+    // 1) 先加载 CPU 最优指令集变体，保证 reg_count > 0 后再调 llama_backend_init()
+    ggml_backend_reg_t cpu_reg = ensure_cpu_backend_loaded();
+    ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+
+    // 2) 按请求后端显式加载对应动态后端库
+    std::string g_backend = s_backend_req;
+    if (g_backend == "npu" && !htp_device_present()) {
+        apply_hexagon_session_env();
+        if (!retry_hexagon_registration()) load_backend_lib("hexagon");
+    } else if (g_backend == "vulkan" && !device_present("Vulkan")) {
+        load_backend_lib("vulkan");
+    } else if (g_backend == "opencl" && !device_present("OpenCL")) {
+        load_backend_lib("opencl");
+    }
+    llama_backend_init();
+    dump_backends("llamaLoad:init");
+
+    // 3) GGUF 元数据预读（精确 arch / expert_count，不依赖文件名猜测）
+    GgufMeta meta = read_gguf_meta(path_str.c_str());
+    std::string arch = meta.arch;
+    for (auto& c : arch) c = (char)tolower((unsigned char)c);
+    if (arch.empty()) {
+        if (name_has("qwen3.5") || name_has("qwen35")) arch = "qwen35";
+        else if (name_has("qwen4")) arch = "qwen4exp";
+        else if (name_has("lfm2moe")) arch = "lfm2moe";
+        else if (name_has("lfm2") || name_has("lfm")) arch = "lfm2";
+        else if (name_has("mamba")) arch = "mamba";
+        else if (name_has("rwkv")) arch = "rwkv";
+    }
+    const uint32_t n_expert_meta = meta.n_expert;
+    const bool is_moe = (n_expert_meta > 0) || name_has("moe");
+    const bool is_gdn = is_gdn_hybrid_arch_name(arch);
+    const bool is_lfm2 = is_lfm2_arch_name(arch);
+    const bool is_ssm_other = is_other_ssm_arch_name(arch);
+    // LFM2 / LFM2MOE 也是 hybrid（shortconv + 周期 attention），FA 关闭、前缀缓存只走纯追加
+    const bool is_hybrid_all = is_gdn || is_lfm2 ||
+        (name_has("qwen3.5") || name_has("qwen35") || name_has("qwen4")) || name_has("clef");
+    g_hybrid_arch = is_hybrid_all;
+    const bool is_non_transformer_fa_block = is_hybrid_all || is_ssm_other ||
+        (arch == "gemma2");
+
+    // 4) 参数合法性校正
+    const int ctx_len = ctxLen < 256 ? 256 : (int)ctxLen;
+    int n_batch = batch > 0 ? (int)batch : 2048;
+    int n_ubatch = physicalBatch > 0 ? (int)physicalBatch : 512;
+    if (n_ubatch > n_batch) n_ubatch = n_batch;
+    if (n_batch > ctx_len) n_batch = ctx_len;
+    if (n_ubatch > n_batch) n_ubatch = n_batch;
+    g_n_ubatch_cfg = n_ubatch;
+
+    ensure_perf_cores_detected();
+    const int n_big = std::max(1, (int)g_perf_cores.size());
+    int n_threads_gen = threads > 0 ? (int)threads : std::min(n_big, 4);
+    n_threads_gen = std::max(1, std::min(n_threads_gen, 16));
+    int n_threads_batch = std::max(n_threads_gen, std::min(n_big, 16));
+
+    // 5) GPU/NPU 层数与架构护栏
+    int n_gpu_layers = (g_backend == "cpu") ? 0 : (int)nGpuLayers;
+    if (n_gpu_layers > 0 && !llama_supports_gpu_offload()) {
+        LOGI("llamaLoad: backend=%s 但未检测到 GPU/NPU offload 设备，ngl -> 0", g_backend.c_str());
+        n_gpu_layers = 0;
+    }
+    bool gpu_fallback_cpu = false;
+    if (is_1bit && g_backend != "cpu" && g_backend != "npu") {
+        LOGI("llamaLoad: 1-bit/ternary 在 Vulkan/OpenCL 上易崩驱动，强制 CPU");
+        n_gpu_layers = 0;
+        g_backend = "cpu";
+        gpu_fallback_cpu = true;
+    }
+    // GDN（qwen35/qwen3next/qwen4exp）与 Mamba/RWKV 在 Vulkan/OpenCL 上不稳定 -> CPU；
+    // NPU（HTP）保留卸载；LFM2/LFM2MOE 允许 Vulkan 卸载非专家层（支持 SSM_CONV + MUL_MAT_ID）。
+    if (is_gdn || is_ssm_other) {
+        if (g_backend == "vulkan" || g_backend == "opencl") {
+            LOGI("llamaLoad: GDN/SSM arch '%s' on %s forced to CPU", arch.c_str(), g_backend.c_str());
             n_gpu_layers = 0;
-            g_backend_str = "cpu";
+            g_backend = "cpu";
+            gpu_fallback_cpu = true;
+        } else if (is_ssm_other && g_backend == "npu") {
+            LOGI("llamaLoad: pure SSM arch '%s' on NPU forced to CPU", arch.c_str());
+            n_gpu_layers = 0;
+            g_backend = "cpu";
+            gpu_fallback_cpu = true;
         }
     }
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = n_gpu_layers;
-    // hybrid / SSM 关掉 repack 额外 buffer：
-    // arm64 上 qwen35 系模型 + repack 会在 graph 调度阶段 GGML_ASSERT（上游 issue #30583），
-    // 而且这批模型常见的 Q4_K_M 本来也吃不到 repack 收益。
-    if (name_non_transformer) {
-        mp.use_extra_bufts = false;
-    }
+    mp.split_mode = LLAMA_SPLIT_MODE_LAYER; // moe_cache 不支持 TENSOR split
 
-    // Hexagon 和 Vulkan 在 ggml 里都注册为 GPU 类型。如果不显式指定设备，
-    // llama.cpp 会把所有 GPU 设备都纳入默认列表，模型可能被拆到 NPU 上
-    // （或反过来选错设备）。按用户选择的后端强制只用一个设备。
-    // 最多 8 个虚拟会话 + 1 个 nullptr 终止符。
-    // 之前这里是 [2] 且只取第一个 HTP 设备就 break —— 即使 GGML_HEXAGON_DEVICES
-    // 开了多个虚拟会话，llama.cpp 也只会看到 1 个设备，层切分形同虚设，大模型仍
-    // 因单个 3.5GB 窗口装不下而回退/失败。现在 NPU 路径收集所有 HTP* 设备，
-    // 让多会话真正生效（每个会话独立地址窗口，突破大模型加载上限）。
+    // 设备钉选：CPU 或 GPU/NPU
     static ggml_backend_dev_t s_selected[9] = { nullptr };
     for (auto& d : s_selected) d = nullptr;
-    // 多 HTP 会话必须显式均分 tensor_split：否则 llama.cpp 走 all_zero 分支，
-    // 按设备 free memory 分配；HTP 虚拟会话常报 0 free，导致 splits 异常、
-    // 全部层压到第一个会话 → 单会话 IOVA 耗尽 → fastrpc_mmap failed → SIGABRT。
-    // llama_max_devices()=16；未选中的设备保持 0。
     static float s_tensor_split[16] = { 0.0f };
     for (auto& f : s_tensor_split) f = 0.0f;
-    const char* want_dev = nullptr;
-    if (g_backend_str == "npu")         want_dev = "HTP";
-    else if (g_backend_str == "vulkan") want_dev = "Vulkan";
-    else if (g_backend_str == "opencl") want_dev = "OpenCL";
 
-    if (want_dev != nullptr) {
+    auto pin_cpu_device = [&]() {
+        for (auto& d : s_selected) d = nullptr;
+        if (cpu_dev) {
+            s_selected[0] = cpu_dev;
+            mp.devices = s_selected;
+        } else {
+            mp.devices = nullptr;
+        }
+        mp.n_gpu_layers = 0;
+        mp.no_host = true;
+        n_gpu_layers = 0;
+        g_backend = "cpu";
+    };
+
+    if (g_backend == "cpu") {
+        pin_cpu_device();
+    } else {
+        const char* want_dev = g_backend == "npu" ? "HTP" : (g_backend == "vulkan" ? "Vulkan" : "OpenCL");
         int nsel = 0;
         for (size_t i = 0; i < ggml_backend_dev_count() && nsel < 8; ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
-            if (d == nullptr) continue;
+            if (!d) continue;
             ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
-            const char* reg_name = r ? ggml_backend_reg_name(r) : nullptr;
-            const char* dev_name = ggml_backend_dev_name(d);
-            if ((reg_name && strstr(reg_name, want_dev)) ||
-                (dev_name && strstr(dev_name, want_dev))) {
+            const char* rn = r ? ggml_backend_reg_name(r) : nullptr;
+            const char* dn = ggml_backend_dev_name(d);
+            if ((rn && strstr(rn, want_dev)) || (dn && strstr(dn, want_dev))) {
                 s_selected[nsel++] = d;
-                // 逐个打印，便于诊断"设置了多会话实际只有 1 个设备"的问题
-                if (g_backend_str == "npu") {
-                    size_t free_mb = 0, total_mb = 0;
-                    ggml_backend_dev_memory(d, &free_mb, &total_mb);
-                    LOGI("llamaLoad: HTP device[%d]=%s free=%dMiB total=%dMiB",
-                         nsel - 1, dev_name ? dev_name : "?",
-                         (int)(free_mb / (1024 * 1024)), (int)(total_mb / (1024 * 1024)));
+                if (g_backend == "npu") {
+                    size_t fmb = 0, tmb = 0;
+                    ggml_backend_dev_memory(d, &fmb, &tmb);
+                    LOGI("llamaLoad: HTP[%d]=%s free=%lluMiB total=%lluMiB", nsel - 1,
+                         dn ? dn : "?", (unsigned long long)(fmb >> 20), (unsigned long long)(tmb >> 20));
                 }
-                // Vulkan/OpenCL 只需一个设备；NPU(HTP) 需收集全部虚拟会话
-                if (g_backend_str != "npu") break;
+                if (g_backend != "npu") break;
             }
         }
         if (nsel > 0) {
-            s_selected[nsel] = nullptr;  // mp.devices 以 nullptr 结尾
+            s_selected[nsel] = nullptr;
             mp.devices = s_selected;
-            // 显式均分：让 all_zero=false，splits 直接用我们的比例，
-            // 绕开 HTP 会话 free memory=0 导致的错误分层。
-            if (g_backend_str == "npu" && nsel > 1) {
-                const float share = 1.0f / static_cast<float>(nsel);
+            mp.no_host = false;
+            if (g_backend == "npu" && nsel > 1) {
+                const float share = 1.0f / (float)nsel;
                 for (int i = 0; i < nsel; ++i) s_tensor_split[i] = share;
                 mp.tensor_split = s_tensor_split;
-                LOGI("llamaLoad: NPU %d session(s), tensor_split=%.3f each", nsel, share);
             }
-            LOGI("llamaLoad: backend=%s -> %d device(s), first=%s (%s)", backend, nsel,
-                 ggml_backend_dev_name(s_selected[0]),
-                 ggml_backend_dev_description(s_selected[0]));
         } else {
-            LOGE("llamaLoad: backend=%s 没有匹配的 %s 设备", backend, want_dev);
-            if (g_backend_str == "npu") {
-                // 不能再"假装加载成功"：之前会用默认设备（Vulkan/CPU）跑，
-                // 界面显示 NPU，实际在别的后端上崩掉。
-                set_last_error("HTP 设备未注册：hexagon 后端没有产生 HTP 设备，"
-                               "请检查 skel 架构、ADSP_LIBRARY_PATH 与 FastRPC 权限");
-                env->ReleaseStringUTFChars(jpath, path);
-                env->ReleaseStringUTFChars(jbackend, backend);
-                env->ReleaseStringUTFChars(jkvq, kvq);
+            LOGE("llamaLoad: 没有匹配的 %s 设备", want_dev);
+            if (g_backend == "npu") {
+                set_last_error("HTP 设备未注册：请检查 skel 架构、ADSP_LIBRARY_PATH 与 FastRPC 权限");
                 return JNI_FALSE;
             }
-            // 用户选的后端没有可用设备：退到纯 CPU，避免 llama.cpp 自行挑一个 GPU
-            ggml_backend_dev_t fallback_cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-            if (fallback_cpu != nullptr) {
-                s_selected[0] = fallback_cpu;
-                mp.devices = s_selected;
-                mp.no_host = true;
-                LOGI("llamaLoad: no %s device, fallback to CPU only", want_dev);
-            }
-        }
-    } else {
-        // backend=cpu 时也要显式钉住 CPU 设备，否则 llama.cpp 会把第一个 GPU
-        // （Vulkan）当作 host buffer：权重被放进 Vulkan_Host 的显存映射里，
-        // CPU 每次矩阵乘都要读 Adreno 驱动分配的内存，prompt eval 时直接闪退。
-        // 日志证据：offloaded 0/25 layers，但 Vulkan_Host model buffer = 813MB。
-        ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (cpu_dev != nullptr) {
-            s_selected[0] = cpu_dev;
-            mp.devices = s_selected;
-            mp.no_host = true;
-            LOGI("llamaLoad: backend=cpu -> 仅使用 CPU 设备（禁用 Vulkan host buffer）");
+            pin_cpu_device();
+            gpu_fallback_cpu = true;
         }
     }
 
-    try {
-        g_model = llama_model_load_from_file(path, mp);
-    } catch (const std::exception& e) {
-        // Vulkan/Metal 设备初始化失败时走这里，之前会直接 abort 掉进程
-        set_last_error(std::string("model_load: ") + e.what());
-        LOGE("llama_model_load_from_file threw: %s", e.what());
-        g_model = nullptr;
-    } catch (...) {
-        set_last_error("model_load: unknown exception");
-        LOGE("llama_model_load_from_file threw unknown exception");
-        g_model = nullptr;
+    // 6) MoE 专项策略：纯内存 repack / 纯 mmap 流式 / NPU或Vulkan非专家 + CPU mmap 专家
+    // 预估内存：只有纯内存（load_mode=NONE 打包进 malloc）才真正把专家全部变为不可回收匿名页。
+    struct stat stf;
+    uint64_t file_mb = (stat(path_str.c_str(), &stf) == 0 && stf.st_size > 0)
+                       ? (uint64_t)(stf.st_size / (1024LL * 1024LL)) : 0;
+    uint64_t avail_mb = read_meminfo_mb("MemAvailable");
+    uint64_t total_mb = read_meminfo_mb("MemTotal");
+    const uint64_t overhead_mb = std::max<uint64_t>(1200, (uint64_t)(ctx_len / 3));
+    const bool fits_ram_comfortably =
+        (file_mb > 0) && (avail_mb > 0) &&
+        (file_mb + overhead_mb <= (avail_mb * 78ULL) / 100ULL) &&
+        (total_mb == 0 || file_mb <= (total_mb * 60ULL) / 100ULL);
+
+    std::string moe_mode = "none";
+    bool moe_use_host_experts = false;
+    // MoE 关闭 lazy 张量读取，确保专家 override 与 mmap buffer_from_host_ptr 生效
+    if (is_moe) mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
+
+    const bool accel_active = (g_backend == "npu" || g_backend == "vulkan" || g_backend == "opencl") && n_gpu_layers != 0;
+    bool do_hybrid_moe = false;
+    bool do_ram_moe = false;
+
+    if (is_moe) {
+        if (s_moe_policy == "hybrid") {
+            do_hybrid_moe = accel_active;
+        } else if (s_moe_policy == "ram") {
+            do_ram_moe = fits_ram_comfortably && g_backend == "cpu";
+        } else if (s_moe_policy == "mmap") {
+            do_hybrid_moe = accel_active; // mmap 在加速器上 = 专家仍走 CPU mmap 零拷贝
+        } else {
+            // auto：加速器可用且已卸载层 -> 非专家上加速器 + 专家 CPU mmap；纯 CPU 则按容量选 RAM repack 或 mmap 流式
+            if (accel_active) {
+                do_hybrid_moe = true;
+            } else if (g_backend == "cpu" && fits_ram_comfortably) {
+                do_ram_moe = true;
+            }
+        }
+    }
+
+    if (is_moe && do_hybrid_moe && accel_active) {
+        s_moe_cpu_overrides[0].buft = ggml_backend_cpu_buffer_type();
+        mp.tensor_buft_overrides = s_moe_cpu_overrides;
+        mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+        mp.use_extra_bufts = false; // 关键：不打包进 malloc，专家零拷贝驻留文件 mmap
+        mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
+        moe_use_host_experts = true;
+        moe_mode = g_backend == "npu" ? "hybrid-npu-experts_mmap" : "hybrid-vulkan-experts_mmap";
+        LOGI("llamaLoad: MoE hybrid mode -> non-expert on %s (ngl=%d), experts on CPU zero-copy mmap",
+             g_backend.c_str(), n_gpu_layers);
+    } else if (is_moe && do_ram_moe && g_backend == "cpu") {
+        pin_cpu_device();
+        mp.load_mode = LLAMA_LOAD_MODE_NONE; // 不走 mmap，权重读入 repack/CPU 缓冲，避免 mmap 页缓存双占
+        mp.use_extra_bufts = !is_gdn;        // 开启 i8mm/dotprod repack 打包内核（MUL_MAT_ID 原生支持）
+        mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
+        moe_mode = "cpu-ram-repack";
+        LOGI("llamaLoad: MoE RAM fit (file=%lluMB avail=%lluMB total=%lluMB) -> LOAD_MODE_NONE + repack",
+             (unsigned long long)file_mb, (unsigned long long)avail_mb, (unsigned long long)total_mb);
+    } else if (is_moe) {
+        // 超内存 / 内存偏紧 / 显式 mmap：纯 CPU mmap 零拷贝按需换页（若原在 GPU 非专家也统一走纯 mmap CPU 或保留非专家 GPU）
+        if (s_moe_policy == "ram" && !fits_ram_comfortably) {
+            LOGI("llamaLoad: MoE policy=ram 但当前可用内存不足以安全全量常驻，自动退回 mmap 流式保护内存");
+        }
+        if (g_backend == "cpu") {
+            pin_cpu_device();
+        }
+        mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+        mp.use_extra_bufts = false; // 保持纯 mmap，不额外 malloc 复制专家
+        mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
+        moe_mode = (g_backend == "cpu") ? "cpu-mmap-stream" : ("hybrid-" + g_backend + "-experts_mmap");
+        if (g_backend != "cpu") {
+            // 加速器路径但没走 do_hybrid_moe（例如 policy=mmap 的非加速器分支）：专家也钉到 CPU mmap
+            s_moe_cpu_overrides[0].buft = ggml_backend_cpu_buffer_type();
+            mp.tensor_buft_overrides = s_moe_cpu_overrides;
+            mp.use_extra_bufts = false;
+            moe_use_host_experts = true;
+        }
+        LOGI("llamaLoad: MoE mmap streaming mode (%s), file=%lluMB avail=%lluMB",
+             moe_mode.c_str(), (unsigned long long)file_mb, (unsigned long long)avail_mb);
+    } else {
+        // 非 MoE：CPU 保持默认 mmap 零拷贝，非 GDN 架构开启 per-tensor repack 提速
+        mp.load_mode = LLAMA_LOAD_MODE_AUTO;
+        mp.use_extra_bufts = (g_backend == "cpu") ? (!is_gdn && !is_ssm_other) : mp.use_extra_bufts;
+        if (mp.no_host && g_backend != "cpu") mp.no_host = false;
+        (void)gpu_fallback_cpu;
+    }
+
+    // 模型加载（可带一次去覆盖重试，防特殊设备/布局不兼容）
+    auto try_load_model = [&]() -> llama_model* {
+        try {
+            return llama_model_load_from_file(path_str.c_str(), mp);
+        } catch (const std::exception& e) {
+            set_last_error(std::string("model_load: ") + e.what());
+            LOGE("llama_model_load_from_file threw: %s", e.what());
+            return nullptr;
+        } catch (...) {
+            set_last_error("model_load: unknown exception");
+            LOGE("llama_model_load_from_file threw unknown exception");
+            return nullptr;
+        }
+    };
+
+    g_model = try_load_model();
+    if (!g_model && mp.tensor_buft_overrides != nullptr) {
+        LOGE("llamaLoad: 带专家 CPU override 加载失败，去除 override 重试");
+        mp.tensor_buft_overrides = nullptr;
+        mp.use_extra_bufts = false;
+        moe_use_host_experts = false;
+        if (g_model) { llama_model_free(g_model); g_model = nullptr; }
+        g_model = try_load_model();
+    }
+    if (!g_model && moe_mode == "cpu-ram-repack") {
+        LOGE("llamaLoad: RAM repack 加载失败，退回纯 mmap 流式");
+        mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+        mp.use_extra_bufts = false;
+        moe_mode = "cpu-mmap-stream";
+        g_model = try_load_model();
     }
     if (!g_model) {
-        LOGE("llama_model_load_from_file failed: %s", path);
-        // 不能用 goto(后面有 std::string 局部变量,跨 scope 跳转会编译失败)
-        env->ReleaseStringUTFChars(jpath, path);
-        env->ReleaseStringUTFChars(jbackend, backend);
-        env->ReleaseStringUTFChars(jkvq, kvq);
+        LOGE("llama_model_load_from_file failed: %s", path_str.c_str());
+        if (get_last_error().empty()) set_last_error("model_load failed (请检查 GGUF 文件完整性或更换后端)");
         return JNI_FALSE;
     }
 
     g_vocab = llama_model_get_vocab(g_model);
-
-    // ============ 架构检测 ============
-    // 检测 Mamba/RWKV/SSM 等非 Transformer 架构
-    // 这些架构与 Vulkan 后端不兼容(已知 bug),与 FlashAttention 也不兼容
-    // 检测到后:
-    //   - 若用户请求 Vulkan/OpenCL,自动降级到 CPU
-    //   - 强制 forceFa = false(覆盖调用方)
-    std::string model_arch = detect_model_arch(g_model);
-    // 如果读不到 metadata,降级用文件名启发式
-    if (model_arch == "unknown") {
-        std::string low_path = path_str;
-        for (auto& c : low_path) c = (char)tolower((unsigned char)c);
-        if (low_path.find("mamba") != std::string::npos)       model_arch = "mamba";
-        else if (low_path.find("rwkv") != std::string::npos)   model_arch = "rwkv";
-        // LFM2.5 系列是 hybrid（卷积 + 注意力），不是纯 Mamba。此前误判为 mamba
-        // 虽也走 CPU，但会丢失架构语义；改为按实际架构字符串归类。
-        else if (low_path.find("lfm2moe") != std::string::npos) model_arch = "lfm2moe";
-        else if (low_path.find("lfm") != std::string::npos)     model_arch = "lfm2";
-        else if (low_path.find("qwen4") != std::string::npos)  model_arch = "qwen4exp";
-        else if (low_path.find("jamba") != std::string::npos)  model_arch = "mamba";
-        LOGI("llamaLoad: metadata arch unknown, fallback to filename heuristic: '%s'", model_arch.c_str());
-    }
-    // Qwen3.5 / Qwen3-Next 这类 hybrid（SSM + full attention）架构：
-    // 部分层带 recurrent state，与 GPU 部分卸载混跑时容易在 prompt eval 阶段
-    // 直接 SIGSEGV（Adreno 驱动连异常都不给）。稳定优先，统一走 CPU。
-    bool is_hybrid_arch = (model_arch == "qwen35" ||
-                           model_arch == "qwen35moe" ||
-                           model_arch == "qwen3next" ||
-                           model_arch == "lfm2" ||
-                           model_arch == "lfm2moe" ||   // LFM2.5-8B-A1B 等 MoE 变体
-                           model_arch == "qwen4exp" ||  // Qwen4-35B-A3B（Deltanet+QSA hybrid）
-                           model_arch == "clef");
-    bool is_non_transformer = (model_arch == "mamba" ||
-                                model_arch == "rwkv6" ||
-                                model_arch == "rwkv" ||
-                                model_arch == "ssm" ||
-                                model_arch == "jamba" ||
-                                model_arch == "gemma2" /* gemma2 也偶有 FA 兼容问题 */ ||
-                                is_hybrid_arch);
-    g_hybrid_arch = is_hybrid_arch || name_hybrid;
-    if (is_non_transformer) {
-        LOGI("llamaLoad: detected non-transformer/hybrid arch '%s', FA forced off",
-             model_arch.c_str());
-    }
-    // 文件名没提示、但实际架构是 hybrid/non-transformer：模型此时已经按 GPU 放置了，
-    // 必须重新以 CPU 加载，否则会出现「日志说 CPU、权重却在 Vulkan_Host」的崩溃。
-    if ((is_non_transformer || is_hybrid_arch) && n_gpu_layers > 0 &&
-        !(is_hybrid_arch && npu_backend)) {
-        LOGI("llamaLoad: arch '%s' 必须走 CPU，重新加载且不卸载到 GPU", model_arch.c_str());
-        llama_model_free(g_model);
-        g_model = nullptr;
-        g_vocab = nullptr;
-        bridge_set_vocab(nullptr);
-        n_gpu_layers = 0;
-        g_backend_str = "cpu";
-        mp.n_gpu_layers = 0;
-        mp.use_extra_bufts = false;
-        ggml_backend_dev_t reload_cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (reload_cpu != nullptr) {
-            s_selected[0] = reload_cpu;
-            s_selected[1] = nullptr;
-            mp.devices = s_selected;
-            mp.no_host = true;
-        }
-        try {
-            g_model = llama_model_load_from_file(path, mp);
-        } catch (const std::exception& e) {
-            set_last_error(std::string("model_reload: ") + e.what());
-            LOGE("llamaLoad: CPU reload threw: %s", e.what());
-            g_model = nullptr;
-        } catch (...) {
-            set_last_error("model_reload: unknown exception");
-            g_model = nullptr;
-        }
-        if (!g_model) {
-            // 这里不能用 goto fail：会跨过下面 effectiveFa 的初始化
-            env->ReleaseStringUTFChars(jpath, path);
-            env->ReleaseStringUTFChars(jbackend, backend);
-            env->ReleaseStringUTFChars(jkvq, kvq);
-            return JNI_FALSE;
-        }
-        g_vocab = llama_model_get_vocab(g_model);
-        bridge_set_vocab(g_vocab);
-    }
-    bool effectiveFa = is_non_transformer ? false : forceFa;
-
-    // 若架构是 Mamba/RWKV/SSM/hybrid、或 1-bit 量化，且 backend 是 vulkan/opencl，
-    // 强制保持 cpu（is_1bit_gpu 已在前面把 g_backend_str 置 cpu，这里避免被 else 分支覆盖回去）。
-    // (在 native 层修改 g_backend_str + 后续逻辑用 cpu 路径)
-    bool need_fallback_to_cpu = (is_1bit_gpu || is_non_transformer || is_hybrid_arch) &&
-                                 (std::string(backend) == "vulkan" ||
-                                  std::string(backend) == "opencl");
-    if (need_fallback_to_cpu) {
-        LOGI("llamaLoad: arch '%s' incompatible with %s backend, fallback to cpu",
-             model_arch.c_str(), backend);
-        g_backend_str = "cpu";
-    } else {
-        g_backend_str = backend;
-    }
     bridge_set_vocab(g_vocab);
 
-    {
-        llama_context_params cp = llama_context_default_params();
-        cp.n_ctx        = ctx_len;
-        cp.n_batch      = n_batch;
-        cp.n_ubatch     = n_ubatch;
-        cp.n_threads    = threads > 0 ? threads : 4;
-        cp.n_threads_batch = threads > 0 ? threads : 4;
-        // 关键修复: 只在 effectiveFa=true 时启用 FlashAttention
-        // LFM2.5 / Mamba / RWKV 等非 Transformer 架构不兼容 FA, 强制开会导致输出问号
-        // effectiveFa 在前面由 detect_model_arch + 调用方 forceFa 综合得出
-        if (effectiveFa) {
-            POCKET_SET_FLASH_ATTN(cp);
-        }
-        cp.no_perf      = false;
+    // 7) Context 参数
+    bool effectiveFa = is_non_transformer_fa_block ? false : forceFa;
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = ctx_len;
+    cp.n_batch = n_batch;
+    cp.n_ubatch = n_ubatch;
+    cp.n_threads = n_threads_gen;
+    cp.n_threads_batch = n_threads_batch;
+    if (effectiveFa) POCKET_SET_FLASH_ATTN(cp);
+    cp.no_perf = false;
+    cp.abort_callback = llama_abort_cb;
+    cp.abort_callback_data = nullptr;
 
-        std::string kvq_str(kvq);
-        // llama.cpp v1.0.0 起：量化 V cache 必须先开 FlashAttention，否则
-        // llama-context.cpp 直接 throw std::runtime_error → 跨 JNI abort（闪退）。
-        // 非 Transformer 架构又不能开 FA，所以这里降级成 f16 而不是硬开 FA。
-        if (kvq_str != "f16" && kvq_str != "fp16" && !effectiveFa) {
-            LOGI("llamaLoad: kv=%s 需要 FlashAttention，本模型未启用 FA → 降级为 f16",
-                 kvq_str.c_str());
-            kvq_str = "f16";
-        }
-        if (kvq_str == "q8_0")       cp.type_k = cp.type_v = GGML_TYPE_Q8_0;
-        else if (kvq_str == "q4_0")  cp.type_k = cp.type_v = GGML_TYPE_Q4_0;
-        else                         cp.type_k = cp.type_v = GGML_TYPE_F16;
-        // 记录真正生效的值（kvq_str 可能刚被降级成 f16）
-        {
-            std::lock_guard<std::mutex> effLk(g_effective_mtx);
-            g_effective_kv = kvq_str;
-        }
-        g_effective_fa.store(effectiveFa);
-        g_effective_threads.store(cp.n_threads);
+    // MoE 热专家缓存（实验可选，默认 0 关闭）：专家必须在 host buffer 才有效
+    if (is_moe && moe_use_host_experts && moe_cache_mb > 0 && n_gpu_layers != 0) {
+        cp.moe_cache_size = (size_t)moe_cache_mb * 1024ULL * 1024ULL;
+        cp.moe_cache_cpu_share = moe_cache_cpu_share;
+        LOGI("llamaLoad: moe_cache enabled budget=%dMB cpu_share=%.2f", moe_cache_mb, moe_cache_cpu_share);
+    }
 
+    std::string kvq_str = s_kvq_req;
+    if (effectiveFa) {
+        if (kvq_str == "q8_0")      { cp.type_k = cp.type_v = GGML_TYPE_Q8_0; }
+        else if (kvq_str == "q4_0") { cp.type_k = cp.type_v = GGML_TYPE_Q4_0; }
+        else { kvq_str = "f16"; cp.type_k = cp.type_v = GGML_TYPE_F16; }
+    } else {
+        // 无 FA（LFM2/hybrid）时量化 V 不被支持，但 K 可以单独用 Q8_0 减半 K cache 带宽；
+        // 若模型对 type_k != type_v 有限制（如 MLA）则下面自动回退 F16/F16。
+        cp.type_v = GGML_TYPE_F16;
+        cp.type_k = (kvq_str == "f16" || kvq_str == "fp16") ? GGML_TYPE_F16 : GGML_TYPE_Q8_0;
+        kvq_str = (cp.type_k == GGML_TYPE_Q8_0) ? "q8_0_k/f16_v" : "f16";
+    }
+
+    auto init_ctx = [&]() -> llama_context* {
         try {
-            g_ctx = llama_init_from_model(g_model, cp);
+            return llama_init_from_model(g_model, cp);
         } catch (const std::exception& e) {
             set_last_error(std::string("context_init: ") + e.what());
             LOGE("llama_init_from_model threw: %s", e.what());
-            g_ctx = nullptr;
+            return nullptr;
         } catch (...) {
             set_last_error("context_init: unknown exception");
             LOGE("llama_init_from_model threw unknown exception");
-            g_ctx = nullptr;
+            return nullptr;
         }
+    };
+
+    g_ctx = init_ctx();
+    if (!g_ctx && (cp.moe_cache_size > 0)) {
+        LOGI("llamaLoad: moe_cache 初始化失败，关闭 moe_cache 重试 context");
+        cp.moe_cache_size = 0;
+        cp.moe_cache_cpu_share = 0.0f;
+        g_ctx = init_ctx();
+    }
+    if (!g_ctx && cp.type_k != GGML_TYPE_F16) {
+        LOGI("llamaLoad: 量化 K cache 初始化失败，回退 F16 KV 重试 context");
+        cp.type_k = cp.type_v = GGML_TYPE_F16;
+        kvq_str = "f16";
+        g_ctx = init_ctx();
+    }
+    if (!g_ctx && effectiveFa) {
+        LOGI("llamaLoad: 开启 FA context 失败，关闭 FA 并以 F16 KV 重试");
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        cp.type_k = cp.type_v = GGML_TYPE_F16;
+        kvq_str = "f16";
+        effectiveFa = false;
+        g_ctx = init_ctx();
     }
     if (!g_ctx) {
         LOGE("llama_init_from_model failed");
-        llama_model_free(g_model); g_model = nullptr;
-        g_vocab = nullptr; bridge_set_vocab(nullptr);
-        goto fail;
+        cleanup_context_threadpools_and_model();
+        return JNI_FALSE;
     }
 
-    g_pool.warmup(ctx_len, n_ubatch, n_batch, std::string(kvq));
+    {
+        std::lock_guard<std::mutex> effLk(g_effective_mtx);
+        g_effective_kv = kvq_str;
+        g_effective_moe_mode = moe_mode;
+    }
+    g_effective_fa.store(effectiveFa);
+    g_backend_str = g_backend;
 
+    attach_big_core_threadpools(g_ctx, cpu_reg, n_threads_gen, n_threads_batch);
+    g_effective_threads.store(n_threads_gen);
+    llama_perf_context_reset(g_ctx);
 
-    ok = true;
-    LOGI("loaded via %s, ctx=%d, threads=%d, kv=%s", g_backend_str.c_str(), ctxLen, threads, kvq);
-    LOGI("llamaLoad: ready arch=%s backend=%s n_ctx=%d n_batch=%d n_ubatch=%d ngl=%d hybrid=%d",
-         model_arch.c_str(), g_backend_str.c_str(), ctx_len, n_batch, n_ubatch, n_gpu_layers,
-         g_hybrid_arch ? 1 : 0);
+    g_pool.warmup(ctx_len, n_ubatch, n_batch, s_kvq_req);
+    g_kv_tokens.clear();
+    g_ctx_used.store(0);
 
-fail:
-    env->ReleaseStringUTFChars(jpath, path);
-    env->ReleaseStringUTFChars(jbackend, backend);
-    env->ReleaseStringUTFChars(jkvq, kvq);
-    return ok ? JNI_TRUE : JNI_FALSE;
+    LOGI("llamaLoad: ready arch=%s backend=%s n_ctx=%d n_batch=%d n_ubatch=%d ngl=%d threads=%d/%d kv=%s fa=%d moe=%s(%s, expert_count=%u)",
+         arch.c_str(), g_backend.c_str(), ctx_len, n_batch, n_ubatch, n_gpu_layers,
+         n_threads_gen, n_threads_batch, kvq_str.c_str(), effectiveFa ? 1 : 0,
+         moe_mode.c_str(), is_moe ? "MoE" : "dense", n_expert_meta);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaUnload(JNIEnv*, jclass) {
-    // 先置中断标志，再抢锁：否则生成线程会一直持有 g_mutex 跑到 EOG，
-    // 切模型时主线程卡住 → ANR（用户同样感知为「闪退」）。
     g_unloading.store(true);
     g_interrupt.store(true);
     std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_ctx)   { llama_free(g_ctx); g_ctx = nullptr; }
-    if (g_model) { llama_model_free(g_model); g_model = nullptr; }
-    g_vocab = nullptr;
-    bridge_set_vocab(nullptr);
-    g_ctx_used.store(0);
-    g_n_past_total = 0;
-    g_last_prompt.clear();
+    cleanup_context_threadpools_and_model();
     {
         std::lock_guard<std::mutex> effLk(g_effective_mtx);
         g_effective_kv = "unknown";
+        g_effective_moe_mode = "none";
     }
     g_effective_fa.store(false);
     g_effective_threads.store(0);
     g_pool.releaseAll();
     g_unloading.store(false);
+    g_interrupt.store(false);
     LOGI("unloaded");
 }
 
@@ -993,218 +1298,332 @@ static bool call_string_cb(JNIEnv* env, jobject cb, const std::string& s) {
     return true;
 }
 
-// ---------- 流式补全（同步执行，由 Kotlin 协程在 Dispatchers.Default 调用） ----------
-extern "C" JNIEXPORT void JNICALL
-Java_com_aibox_infra_jni_NativeBridge_llamaCompletion(
-    JNIEnv* env, jclass, jstring jprompt,
-    jobject tokenCb, jobject stopCb)
-{
-    if (!g_ctx || !g_model || !g_vocab) {
-        LOGE("llamaCompletion: no_model");
-        call_string_cb(env, stopCb, "no_model");
-        return;
-    }
-    if (!jprompt) {
-        LOGE("llamaCompletion: empty_prompt");
-        call_string_cb(env, stopCb, "empty_prompt");
-        return;
-    }
+// ---------- 流式补全统一热路径（同步执行，由 Kotlin 协程在 Dispatchers.Default 调用） ----------
 
-    const char* prompt = env->GetStringUTFChars(jprompt, nullptr);
-    if (!prompt) {
-        LOGE("llamaCompletion: GetStringUTFChars failed");
-        call_string_cb(env, stopCb, "oom");
-        return;
+// 返回可安全转 jstring 的完整 UTF-8 前缀字节数（截断处绝不落在多字节字符中间）
+static size_t utf8_complete_prefix_len(const std::string& s) {
+    const size_t n = s.size();
+    size_t i = 0;
+    while (i < n) {
+        unsigned char b = (unsigned char)s[i];
+        size_t need = 0;
+        if (b < 0x80) need = 1;
+        else if ((b & 0xE0) == 0xC0) need = 2;
+        else if ((b & 0xF0) == 0xE0) need = 3;
+        else if ((b & 0xF8) == 0xF0) need = 4;
+        else { ++i; continue; }
+        if (i + need > n) break;
+        bool cont_ok = true;
+        for (size_t k = 1; k < need; ++k) {
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80) { cont_ok = false; break; }
+        }
+        if (!cont_ok) { ++i; continue; }
+        i += need;
     }
-    std::string sp(prompt);
-    env->ReleaseStringUTFChars(jprompt, prompt);
+    return i;
+}
 
-    // 锁住全局状态，避免 unload 与生成并发（use-after-free → SIGSEGV）
-    std::lock_guard<std::mutex> lk(g_mutex);
-    // 上面的空指针检查是无锁的快速失败；拿到锁后必须再检查一次，
-    // 因为 close() 可能刚好在两次检查之间把 g_ctx 释放掉。
+struct ExplicitBatch {
+    std::vector<llama_pos> pos;
+    std::vector<int32_t> n_seq;
+    std::vector<llama_seq_id> seq_vals;
+    std::vector<llama_seq_id*> seq_ids;
+    std::vector<int8_t> logits;
+
+    llama_batch make(llama_token* tokens, int n, llama_pos start_pos, bool only_last_logits) {
+        pos.resize(n); n_seq.resize(n); seq_vals.resize(n); seq_ids.resize(n); logits.resize(n);
+        for (int j = 0; j < n; ++j) {
+            pos[j] = start_pos + j;
+            n_seq[j] = 1;
+            seq_vals[j] = 0;
+            seq_ids[j] = &seq_vals[j];
+            logits[j] = (only_last_logits && j == n - 1) ? 1 : 0;
+        }
+        llama_batch b{};
+        b.n_tokens = n;
+        b.token = tokens;
+        b.embd = nullptr;
+        b.pos = pos.data();
+        b.n_seq_id = n_seq.data();
+        b.seq_id = seq_ids.data();
+        b.logits = logits.data();
+        return b;
+    }
+};
+
+static bool detect_text_eog_cut(const std::string& s, size_t& cut_out) {
+    size_t cut = std::string::npos;
+    for (const char* eog : {"<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|eom_id|>"}) {
+        size_t p = s.find(eog);
+        if (p != std::string::npos && (cut == std::string::npos || p < cut)) cut = p;
+    }
+    if (cut != std::string::npos) { cut_out = cut; return true; }
+    return false;
+}
+
+// 前置条件：已持有 g_mutex
+static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_special,
+                                  jobject tokenCb, jobject stopCb) {
     if (!g_ctx || !g_model || !g_vocab) {
-        LOGE("llamaCompletion: model unloaded during start");
         call_string_cb(env, stopCb, "no_model");
         return;
     }
     if (g_unloading.load()) {
-        LOGE("llamaCompletion: unloading in progress, abort");
         call_string_cb(env, stopCb, "no_model");
         return;
     }
-    LOGI("llamaCompletion: prompt_len=%zu  ctx=%p  n_past_total=%d  last_len=%zu",
-         sp.size(), (void*)g_ctx, g_n_past_total, g_last_prompt.size());
-
     g_interrupt.store(false);
 
-
-    // 判断是否需要清空 KV cache 重头 eval：
-    // 1. 当前 prompt 不是上次 prompt 的前缀扩展（即前缀变化或缩短）
-    // 2. 当前 prompt 为空
-    // 否则增量 eval：跳过前 g_n_past_total 个 token，只 eval 新增部分。
-    bool need_clear = false;
-    if (sp.empty()) {
-        need_clear = true;
-        LOGI("llamaCompletion: empty prompt, clear KV");
-    } else if (g_n_past_total == 0) {
-        need_clear = false;  // 第一次，无需 clear
-    } else if (sp.size() < g_last_prompt.size() ||
-               sp.compare(0, g_last_prompt.size(), g_last_prompt) != 0) {
-        // 前缀不匹配（比如用户改了 system prompt 或清空了对话），重置
-        need_clear = true;
-        LOGI("llamaCompletion: prompt prefix changed, clear KV (last_len=%zu new_len=%zu)",
-             g_last_prompt.size(), sp.size());
-    } else {
-        LOGI("llamaCompletion: incremental eval (skip %d tokens, eval %zu new tokens)",
-             g_n_past_total, sp.size() - g_last_prompt.size());
-    }
-
-    if (need_clear) {
-        llama_memory_t mem = llama_get_memory(g_ctx);
-        if (mem) llama_memory_clear(mem, true);
-        g_n_past_total = 0;
-        g_ctx_used.store(0);
-    }
-    g_last_prompt = sp;
-
-    // tokenize 整个 prompt
+    // 1. Tokenize（保留模板自带 BOS 判断由调用方通过 add_special 控制）
     std::vector<llama_token> tokens;
     {
-        int32_t n = llama_tokenize(g_vocab, sp.c_str(), (int32_t)sp.size(),
-                                   nullptr, 0, true, true);
+        int32_t n = llama_tokenize(g_vocab, sp.c_str(), (int32_t)sp.size(), nullptr, 0, add_special, true);
         if (n < 0) n = -n;
-        tokens.resize((size_t)n);
-        int32_t actual = llama_tokenize(g_vocab, sp.c_str(), (int32_t)sp.size(),
-                                        tokens.data(), n, true, true);
+        tokens.resize((size_t)std::max<int32_t>(n, 1));
+        int32_t actual = llama_tokenize(g_vocab, sp.c_str(), (int32_t)sp.size(), tokens.data(), (int32_t)tokens.size(), add_special, true);
         if (actual < 0) actual = -actual;
         tokens.resize((size_t)actual);
     }
-    LOGI("llamaCompletion: total_tokens=%zu  skip=%d  eval=%zu",
-         tokens.size(), g_n_past_total, (size_t)(tokens.size() > (size_t)g_n_past_total ? tokens.size() - g_n_past_total : 0));
     if (tokens.empty()) {
         call_string_cb(env, stopCb, "empty_tokens");
         return;
     }
 
     const int maxCtx = (int)llama_n_ctx(g_ctx);
-    if ((int)tokens.size() > maxCtx - 4) {
-        tokens.erase(tokens.begin(), tokens.end() - (maxCtx - 4));
-        // 截断后 KV cache 中的 token 和新 prompt 不再匹配，必须清空
-        llama_memory_t mem = llama_get_memory(g_ctx);
-        if (mem) llama_memory_clear(mem, true);
-        g_n_past_total = 0;
-        g_ctx_used.store(0);
-        LOGI("llamaCompletion: prompt truncated, KV cleared");
+    llama_memory_t mem = llama_get_memory(g_ctx);
+
+    // 超长截断：保留尾部窗口并全量重建 KV（保证位置从 0 连续，不破坏 recurrent 状态约束）
+    bool truncated = false;
+    const size_t max_prompt = (size_t)std::max(32, maxCtx - 8);
+    if (tokens.size() > max_prompt) {
+        tokens.erase(tokens.begin(), tokens.end() - (long)max_prompt);
+        truncated = true;
     }
 
+    // 2. 精确 token 级最长公共前缀（LCP）复用
+    size_t lcp = 0;
+    const size_t common_max = std::min(tokens.size(), g_kv_tokens.size());
+    while (lcp < common_max && tokens[lcp] == g_kv_tokens[lcp]) ++lcp;
+    if (lcp == tokens.size() && lcp > 0) --lcp; // 至少 decode 最后一个 prompt token 以拿到采样 logits
+
+    bool cleared = false;
+    auto clear_kv_state = [&]() {
+        if (mem) llama_memory_clear(mem, true);
+        g_kv_tokens.clear();
+        g_ctx_used.store(0);
+        cleared = true;
+    };
+
+    if (truncated || lcp == 0 || g_kv_tokens.empty()) {
+        if (!g_kv_tokens.empty() || !cleared) clear_kv_state();
+        lcp = 0;
+    } else if (lcp == g_kv_tokens.size()) {
+        // 纯追加（最常见多轮对话：历史未变、新增尾部 token）——KV 与 conv state 原样复用
+    } else {
+        // 前缀发生分歧：hybrid/recurrent 不支持低成本任意位置回滚（n_rs_seq=0 时 seq_rm 必失败），
+        // 对标准 Transformer KV 才尝试 seq_rm，hybrid 直接全清重算保证状态绝对正确。
+        if (g_hybrid_arch || !mem) {
+            clear_kv_state();
+            lcp = 0;
+        } else {
+            bool ok_rm = false;
+            try { ok_rm = llama_memory_seq_rm(mem, 0, (llama_pos)lcp, -1); } catch (...) { ok_rm = false; }
+            if (ok_rm) {
+                g_kv_tokens.resize(lcp);
+            } else {
+                clear_kv_state();
+                lcp = 0;
+            }
+        }
+    }
+    int n_past = (int)g_kv_tokens.size();
+
+    // 3. Prefill：按 n_ubatch 分块，显式 pos + 仅末 token 计算 logits（省掉全 prompt 词表 LM head 投影）
     std::string stop_reason = "stop";
     bool stopped = false;
-    int n_past = g_n_past_total;  // 从上次结束的位置开始
+    const size_t chunk_size = (size_t)std::max(64, std::min(g_n_ubatch_cfg, 512));
+    const size_t total_prompt = tokens.size();
+    const size_t reused_tokens = (size_t)n_past;
+    const size_t eval_start = (size_t)n_past;
+    const auto prefill_t0 = std::chrono::steady_clock::now();
+    ExplicitBatch pb;
 
-    // 1. prompt 阶段：只 eval 新增的 token（跳过前 g_n_past_total 个）
-    LOGI("llamaCompletion: prompt eval begin, skip %d tokens", g_n_past_total);
-    for (size_t i = (size_t)g_n_past_total; i < tokens.size(); i += 256) {
-        if (g_interrupt.load()) { stop_reason = "interrupted"; stopped = true; break; }
-        int n = std::min((int)256, (int)(tokens.size() - i));
-        llama_batch batch = llama_batch_get_one(&tokens[i], n);
+    for (size_t i = eval_start; i < total_prompt; i += chunk_size) {
+        if (g_interrupt.load() || g_unloading.load()) {
+            stop_reason = "interrupted";
+            stopped = true;
+            break;
+        }
+        const int n = (int)std::min(chunk_size, total_prompt - i);
+        const bool last_chunk = (i + (size_t)n == total_prompt);
+        llama_batch batch = pb.make(tokens.data() + i, n, (llama_pos)n_past, last_chunk);
         int rc = -1;
         try {
             rc = llama_decode(g_ctx, batch);
         } catch (const std::exception& e) {
-            // Vulkan 设备/显存异常会以 C++ 异常形式抛出，跨 JNI 就是 abort（闪退）
-            set_last_error(std::string("decode: ") + e.what());
-            LOGE("llamaCompletion: prompt decode threw: %s", e.what());
+            set_last_error(std::string("prefill decode: ") + e.what());
+            LOGE("prefill decode threw: %s", e.what());
+            rc = -99;
         } catch (...) {
-            set_last_error("decode: unknown exception");
-            LOGE("llamaCompletion: prompt decode threw unknown exception");
+            set_last_error("prefill decode: unknown exception");
+            rc = -99;
         }
         if (rc != 0) {
-            LOGE("llamaCompletion: prompt decode failed rc=%d at i=%zu", rc, i);
-            stop_reason = "decode_failed"; stopped = true; break;
+            if (rc == 2 || g_interrupt.load() || g_unloading.load()) {
+                stop_reason = "interrupted";
+            } else {
+                stop_reason = "decode_failed";
+                set_last_error("prefill decode failed rc=" + std::to_string(rc));
+            }
+            // 部分 ubatch 可能已写入内存，清空以确保 KV 与 g_kv_tokens 严格一致
+            clear_kv_state();
+            n_past = 0;
+            stopped = true;
+            break;
         }
-        n_past += n;
+        g_kv_tokens.insert(g_kv_tokens.end(), tokens.begin() + (long)i, tokens.begin() + (long)(i + n));
+        n_past = (int)g_kv_tokens.size();
         g_ctx_used.store(n_past);
     }
-    g_n_past_total = n_past;
-    LOGI("llamaCompletion: prompt eval done, n_past=%d", n_past);
+    const double prefill_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - prefill_t0).count();
+    const int eval_tokens = stopped ? 0 : (int)(total_prompt - eval_start);
+    const float prefill_tps = (prefill_ms > 1.0 && eval_tokens > 0)
+        ? (float)(eval_tokens * 1000.0 / prefill_ms) : 0.0f;
+    g_prefill_tps.store(prefill_tps);
 
-    // 2. generation 阶段
+    // 4. Decode 循环：只在 decode 成功后更新 KV 镜像，UTF-8 完整边界回调，内置复读与 EOG 兜底
+    int gen_count = 0;
+    float decode_tps = 0.0f;
     if (!stopped) {
-        llama_sampler* s = bridge_build_sampler();
-        char piece_buf[256];
-        int gen_count = 0;
-        LOGI("llamaCompletion: generation begin (max 2048 tokens)");
-        for (int i = 0; i < 2048; i++) {
-            if (g_interrupt.load()) { stop_reason = "interrupted"; break; }
-            llama_token id = llama_sampler_sample(s, g_ctx, -1);
-            if (llama_vocab_is_eog(g_vocab, id)) { stop_reason = "stop"; LOGI("llamaCompletion: EOG at i=%d", i); break; }
+        if (n_past >= maxCtx - 1) {
+            stop_reason = "length";
+        } else {
+            llama_perf_context_reset(g_ctx);
+            llama_sampler* s = bridge_build_sampler();
+            std::string utf8_pending;
+            utf8_pending.reserve(128);
+            std::vector<llama_token> recent;
+            recent.reserve(24);
+            ExplicitBatch db;
+            int max_gen = std::min((int)g_max_gen_tokens.load(), std::max(1, maxCtx - n_past - 1));
 
-            int r = llama_token_to_piece(g_vocab, id, piece_buf, sizeof(piece_buf), 0, true);
-            std::string piece(r > 0 ? piece_buf : "", r > 0 ? (size_t)r : 0);
-            if (!call_string_cb(env, tokenCb, piece)) {
-                LOGE("llamaCompletion: token callback failed at i=%d", i);
-                stop_reason = "callback_error"; break;
-            }
-            gen_count++;
+            for (int i = 0; i < max_gen; ++i) {
+                if (g_interrupt.load() || g_unloading.load()) { stop_reason = "interrupted"; break; }
 
-            llama_batch batch = llama_batch_get_one(&id, 1);
-            int rc = 0;
-            try {
-                rc = llama_decode(g_ctx, batch);
-            } catch (const std::exception& e) {
-                set_last_error(std::string("decode: ") + e.what());
-                LOGE("llamaCompletion: gen decode threw: %s", e.what());
-                rc = -1;
-            } catch (...) {
-                set_last_error("decode: unknown exception");
-                LOGE("llamaCompletion: gen decode threw unknown exception");
-                rc = -1;
+                llama_token id = llama_sampler_sample(s, g_ctx, -1);
+                if (llama_vocab_is_eog(g_vocab, id)) { stop_reason = "stop"; break; }
+
+                // 连续 8 token 原样重复 3 次（24 token 窗口）判定退化复读
+                recent.push_back(id);
+                if (recent.size() > 24) recent.erase(recent.begin());
+                if (recent.size() == 24) {
+                    bool repeated = true;
+                    for (int k = 0; k < 8; ++k) {
+                        if (recent[8 + k] != recent[k] || recent[16 + k] != recent[k]) { repeated = false; break; }
+                    }
+                    if (repeated) { stop_reason = "repetition"; break; }
+                }
+
+                char piece_buf[256];
+                int r = llama_token_to_piece(g_vocab, id, piece_buf, sizeof(piece_buf), 0, true);
+                if (r > (int)sizeof(piece_buf)) {
+                    std::vector<char> big((size_t)r + 1);
+                    int r2 = llama_token_to_piece(g_vocab, id, big.data(), r, 0, true);
+                    if (r2 > 0) utf8_pending.append(big.data(), (size_t)r2);
+                } else if (r > 0) {
+                    utf8_pending.append(piece_buf, (size_t)r);
+                }
+
+                // 结束标记字符串兜底：命中即截断并停止（该 token 不进 KV，保持镜像一致）
+                size_t cut = 0;
+                if (detect_text_eog_cut(utf8_pending, cut)) {
+                    std::string head = utf8_pending.substr(0, cut);
+                    size_t hlen = utf8_complete_prefix_len(head);
+                    if (hlen > 0) call_string_cb(env, tokenCb, head.substr(0, hlen));
+                    stop_reason = "stop";
+                    break;
+                }
+
+                // 先 decode 进 KV 再回调文本：任何退出点 g_kv_tokens 都等于 KV 实际内容
+                llama_token dec_tok = id;
+                llama_batch dbatch = db.make(&dec_tok, 1, (llama_pos)g_kv_tokens.size(), true);
+                int rc = 0;
+                try {
+                    rc = llama_decode(g_ctx, dbatch);
+                } catch (const std::exception& e) {
+                    set_last_error(std::string("gen decode: ") + e.what());
+                    LOGE("gen decode threw: %s", e.what());
+                    rc = -99;
+                } catch (...) {
+                    set_last_error("gen decode: unknown exception");
+                    rc = -99;
+                }
+                if (rc != 0) {
+                    stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted" : "decode_failed";
+                    clear_kv_state();
+                    break;
+                }
+                g_kv_tokens.push_back(id);
+                g_ctx_used.store((int)g_kv_tokens.size());
+                ++gen_count;
+
+                const size_t clen = utf8_complete_prefix_len(utf8_pending);
+                if (clen > 0) {
+                    std::string out = utf8_pending.substr(0, clen);
+                    utf8_pending.erase(0, clen);
+                    if (!call_string_cb(env, tokenCb, out)) {
+                        stop_reason = "callback_error";
+                        break;
+                    }
+                }
+                if ((int)g_kv_tokens.size() >= maxCtx - 1) { stop_reason = "length"; break; }
             }
-            if (rc != 0) {
-                LOGE("llamaCompletion: gen decode failed at i=%d", i);
-                stop_reason = "decode_failed"; break;
+
+            // 收尾：吐出尾部已完整但未因 buffer 截断送出的字符（不含残缺多字节序列）
+            const size_t clen_tail = utf8_complete_prefix_len(utf8_pending);
+            if (clen_tail > 0 && stop_reason != "callback_error") {
+                call_string_cb(env, tokenCb, utf8_pending.substr(0, clen_tail));
             }
-            n_past++;
-            g_n_past_total = n_past;
-            g_ctx_used.store(n_past);
-            if (n_past >= maxCtx - 1) { stop_reason = "length"; break; }
+            llama_sampler_free(s);
+
+            auto pd = llama_perf_context(g_ctx);
+            if (pd.t_eval_ms > 0.0 && pd.n_eval > 0) decode_tps = (float)(pd.n_eval / (pd.t_eval_ms / 1000.0));
         }
-        LOGI("llamaCompletion: generation done, generated=%d reason=%s", gen_count, stop_reason.c_str());
-        llama_sampler_free(s);
     }
 
-    // 最终回调 stop
-    LOGI("llamaCompletion: calling stop_cb reason=%s", stop_reason.c_str());
+    LOGI("completion summary: backend=%s prompt=%zu reused=%zu prefill_new=%d prefill_tps=%.1f gen=%d decode_tps=%.2f reason=%s moe=%s",
+         g_backend_str.c_str(), total_prompt, reused_tokens, eval_tokens, prefill_tps,
+         gen_count, decode_tps, stop_reason.c_str(), g_effective_moe_mode.c_str());
     call_string_cb(env, stopCb, stop_reason);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaCompletion(
+    JNIEnv* env, jclass, jstring jprompt,
+    jobject tokenCb, jobject stopCb)
+{
+    if (!jprompt) { call_string_cb(env, stopCb, "empty_prompt"); return; }
+    const char* prompt = env->GetStringUTFChars(jprompt, nullptr);
+    if (!prompt) { call_string_cb(env, stopCb, "oom"); return; }
+    std::string sp(prompt);
+    env->ReleaseStringUTFChars(jprompt, prompt);
+
+    std::lock_guard<std::mutex> lk(g_mutex);
+    run_completion_locked(env, sp, true, tokenCb, stopCb);
+}
+
 // ---------- chat template 版补全 ----------
-// 把 messages 数组用模型内置 chat template 格式化，然后走相同的增量 eval + 生成流程
 extern "C" JNIEXPORT void JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
     JNIEnv* env, jclass,
     jobjectArray jMessages, jboolean jThinkingMode,
     jobject tokenCb, jobject stopCb)
 {
-    if (!g_ctx || !g_model || !g_vocab) {
-        LOGE("llamaCompletionChat: no_model");
-        call_string_cb(env, stopCb, "no_model");
-        return;
-    }
-    if (!jMessages) {
-        call_string_cb(env, stopCb, "empty_messages");
-        return;
-    }
-
-    // 1. 把 jMessages (Array<ChatMsg>) 拆成 std::vector<llama_chat_message>
+    if (!jMessages) { call_string_cb(env, stopCb, "empty_messages"); return; }
     jsize n_msg = env->GetArrayLength(jMessages);
-    if (n_msg <= 0) {
-        call_string_cb(env, stopCb, "empty_messages");
-        return;
-    }
+    if (n_msg <= 0) { call_string_cb(env, stopCb, "empty_messages"); return; }
 
-    // 找 ChatMsg class 的 role / content 字段
     jclass msgCls = env->FindClass("com/aibox/infra/jni/NativeBridge$ChatMsg");
     if (!msgCls || env->ExceptionCheck()) {
         env->ExceptionClear();
@@ -1222,279 +1641,63 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
         return;
     }
 
-    std::vector<llama_chat_message> chat;
-    chat.reserve(n_msg);
-    // 持久化 string 内容到 std::string，chat[i].role/content 指向 .c_str()
     std::vector<std::pair<std::string, std::string>> strings;
     strings.reserve(n_msg);
-
-    bool thinkingMode = (jThinkingMode == JNI_TRUE);
-
     for (jsize i = 0; i < n_msg; i++) {
         jobject msg = env->GetObjectArrayElement(jMessages, i);
         if (!msg) continue;
         jstring jrole = (jstring) env->GetObjectField(msg, roleFid);
         jstring jcontent = (jstring) env->GetObjectField(msg, contentFid);
-        std::string role = "user";
-        std::string content;
-        if (jrole) {
-            const char* r = env->GetStringUTFChars(jrole, nullptr);
-            if (r) { role = r; env->ReleaseStringUTFChars(jrole, r); }
-        }
-        if (jcontent) {
-            const char* c = env->GetStringUTFChars(jcontent, nullptr);
-            if (c) { content = c; env->ReleaseStringUTFChars(jcontent, c); }
-        }
-
-        // 不再往 system message 里塞 /think：Qwen3 等模板只识别 user turn 里的标志，
-        // 且系统提示词为空时会被整条跳过。统一在下面追加到最后一条 user message。
+        std::string role = "user", content;
+        if (jrole) { const char* r = env->GetStringUTFChars(jrole, nullptr); if (r) { role = r; env->ReleaseStringUTFChars(jrole, r); } }
+        if (jcontent) { const char* c = env->GetStringUTFChars(jcontent, nullptr); if (c) { content = c; env->ReleaseStringUTFChars(jcontent, c); } }
         strings.emplace_back(std::move(role), std::move(content));
         if (jrole) env->DeleteLocalRef(jrole);
         if (jcontent) env->DeleteLocalRef(jcontent);
         env->DeleteLocalRef(msg);
     }
     env->DeleteLocalRef(msgCls);
+    if (strings.empty()) { call_string_cb(env, stopCb, "empty_messages"); return; }
 
-    // 2. 拿模型内置 chat template（同时用它判断是否支持思考开关）
+    std::vector<llama_chat_message> chat;
+    chat.reserve(strings.size());
+    for (auto& p : strings) chat.push_back({p.first.c_str(), p.second.c_str()});
+
     const char* tmpl = llama_model_chat_template(g_model, nullptr);
-
-    // 只有模板本身带思考逻辑（Qwen3 / Qwen3.5 的 enable_thinking、<think>）时才做硬开关。
-    // LFM / Llama / Bonsai 等没有思考模式的模型，预填 </think> 只会污染 prompt。
-    const bool template_supports_thinking =
-        tmpl && (strstr(tmpl, "no_think") != nullptr ||
-                 strstr(tmpl, "enable_thinking") != nullptr ||
-                 strstr(tmpl, "think") != nullptr);
-
-    // 关闭思考时不往用户消息里塞 /no_think（Qwen3.5 会把它当普通文本，而且不生效），
-    // 改成在 assistant 起始后预填 </think>（等价于 enable_thinking=false 的硬开关）。
-    for (auto& p : strings) {
-        chat.push_back({p.first.c_str(), p.second.c_str()});
-    }
-    LOGI("llamaCompletionChat: n_msg=%zu  thinking=%d template_think=%d",
-         chat.size(), thinkingMode ? 1 : 0, template_supports_thinking ? 1 : 0);
-
     if (!tmpl) {
-        LOGE("llamaCompletionChat: model has no chat template, fallback to llamaCompletion");
-        // 拼简化 prompt
-        std::string sp;
-        for (auto& p : strings) {
-            sp += p.first + ": " + p.second + "\n";
-        }
-        sp += "Assistant: ";
-        // 走原有逻辑（用 sp 作为 prompt）
-        // 这里简化：直接调 call_string_cb 报错，让 Kotlin 侧用旧路径
         call_string_cb(env, stopCb, "no_chat_template");
         return;
     }
 
-    // 3. 用 llama_chat_apply_template 格式化 prompt
     std::vector<char> buf(8192);
-    int32_t needed = llama_chat_apply_template(tmpl, chat.data(), chat.size(),
-                                                /*add_ass=*/true,
-                                                buf.data(), (int32_t)buf.size());
-    if (needed < 0) {
-        LOGE("llamaCompletionChat: apply template failed");
-        call_string_cb(env, stopCb, "template_failed");
-        return;
-    }
+    int32_t needed = llama_chat_apply_template(tmpl, chat.data(), chat.size(), true, buf.data(), (int32_t)buf.size());
+    if (needed < 0) { call_string_cb(env, stopCb, "template_failed"); return; }
     if (needed > (int32_t)buf.size()) {
         buf.resize(needed + 1);
-        needed = llama_chat_apply_template(tmpl, chat.data(), chat.size(),
-                                            true, buf.data(), (int32_t)buf.size());
-        if (needed < 0) {
-            LOGE("llamaCompletionChat: apply template (retry) failed");
-            call_string_cb(env, stopCb, "template_failed");
-            return;
-        }
+        needed = llama_chat_apply_template(tmpl, chat.data(), chat.size(), true, buf.data(), (int32_t)buf.size());
+        if (needed < 0) { call_string_cb(env, stopCb, "template_failed"); return; }
     }
     std::string sp(buf.data(), needed);
 
-    // 思考关：assistant 起始后预填一个“空思考块”，等价于 enable_thinking=false。
-    // 只写 </think> 时部分模型会把它当普通文本继续“思考”，必须给成完整空块。
-    // （llama_chat_apply_template 不走 Jinja，无法传 enable_thinking，只能用预填实现硬开关）
+    const bool thinkingMode = (jThinkingMode == JNI_TRUE);
+    const bool template_supports_thinking =
+        strstr(tmpl, "no_think") != nullptr || strstr(tmpl, "enable_thinking") != nullptr || strstr(tmpl, "think") != nullptr;
     if (!thinkingMode && template_supports_thinking) {
         const std::string tail = sp.size() > 32 ? sp.substr(sp.size() - 32) : sp;
-        const bool already_closed = tail.find("</think>") != std::string::npos ||
-                                    tail.find("<|/think|>") != std::string::npos;
-        if (!already_closed) {
+        if (tail.find("</think>") == std::string::npos && tail.find("<|/think|>") == std::string::npos) {
             if (!sp.empty() && sp.back() != '\n') sp += "\n";
             sp += "<think>\n\n</think>\n\n";
-            LOGI("llamaCompletionChat: thinking off, prefilled empty think block");
         }
     }
-    LOGI("llamaCompletionChat: formatted prompt_len=%zu", sp.size());
 
-    // 4. 锁 + 增量 eval + 生成（复用 llamaCompletion 逻辑）
-    std::lock_guard<std::mutex> lk(g_mutex);
-    // 与 llamaCompletion 相同的二次检查：tokenize 期间模型可能已被 close()
-    if (!g_ctx || !g_model || !g_vocab) {
-        LOGE("llamaCompletionChat: model unloaded during start");
-        call_string_cb(env, stopCb, "no_model");
-        return;
-    }
-    if (g_unloading.load()) {
-        LOGE("llamaCompletionChat: unloading in progress, abort");
-        call_string_cb(env, stopCb, "no_model");
-        return;
-    }
-    g_interrupt.store(false);
-
-    // 增量 eval 判断
-    bool need_clear = false;
-    if (sp.empty()) {
-        need_clear = true;
-    } else if (g_n_past_total == 0) {
-        need_clear = false;
-    } else if (sp.size() < g_last_prompt.size() ||
-               sp.compare(0, g_last_prompt.size(), g_last_prompt) != 0) {
-        need_clear = true;
-        LOGI("llamaCompletionChat: prompt prefix changed, clear KV");
-    }
-    if (need_clear) {
-        llama_memory_t mem = llama_get_memory(g_ctx);
-        if (mem) llama_memory_clear(mem, true);
-        g_n_past_total = 0;
-        g_ctx_used.store(0);
-    }
-    g_last_prompt = sp;
-
-    // tokenize
-    // 模板可能已经自带 BOS（Llama3 的 <|begin_of_text|>、ChatML 的 <|im_start|>、
-    // Gemma 的 <bos> 等），这时再让 tokenizer 加一次就会重复起始符，部分模型
-    // 会因此复读或答非所问；只有模板没带起始标记时才按模型默认补。
     const bool prompt_has_bos =
-        sp.rfind("<s>", 0) == 0 ||
-        sp.rfind("<bos>", 0) == 0 ||
-        sp.rfind("<|begin_of_text|>", 0) == 0 ||
-        sp.rfind("<|startoftext|>", 0) == 0 ||
-        sp.rfind("<|im_start|>", 0) == 0 ||
-        sp.rfind("<|start_header_id|>", 0) == 0 ||
+        sp.rfind("<s>", 0) == 0 || sp.rfind("<bos>", 0) == 0 ||
+        sp.rfind("<|begin_of_text|>", 0) == 0 || sp.rfind("<|startoftext|>", 0) == 0 ||
+        sp.rfind("<|im_start|>", 0) == 0 || sp.rfind("<|start_header_id|>", 0) == 0 ||
         sp.rfind("<|start|>", 0) == 0;
-    const bool add_special = !prompt_has_bos;
-    LOGI("llamaCompletionChat: prompt_has_bos=%d add_special=%d",
-         prompt_has_bos ? 1 : 0, add_special ? 1 : 0);
-    std::vector<llama_token> tokens;
-    {
-        int32_t n = llama_tokenize(g_vocab, sp.c_str(), (int32_t)sp.size(),
-                                   nullptr, 0, add_special, true);
-        if (n < 0) n = -n;
-        tokens.resize((size_t)n);
-        int32_t actual = llama_tokenize(g_vocab, sp.c_str(), (int32_t)sp.size(),
-                                        tokens.data(), n, add_special, true);
-        if (actual < 0) actual = -actual;
-        tokens.resize((size_t)actual);
-    }
-    LOGI("llamaCompletionChat: tokens=%zu skip=%d eval=%zu arch_backend=%s",
-         tokens.size(), g_n_past_total,
-         (size_t)(tokens.size() > (size_t)g_n_past_total ? tokens.size() - g_n_past_total : 0),
-         g_backend_str.c_str());
-    if (tokens.empty()) {
-        call_string_cb(env, stopCb, "empty_tokens");
-        return;
-    }
 
-    const int maxCtx = (int)llama_n_ctx(g_ctx);
-    if ((int)tokens.size() > maxCtx - 4) {
-        tokens.erase(tokens.begin(), tokens.end() - (maxCtx - 4));
-        llama_memory_t mem = llama_get_memory(g_ctx);
-        if (mem) llama_memory_clear(mem, true);
-        g_n_past_total = 0;
-        g_ctx_used.store(0);
-    }
-
-    std::string stop_reason = "stop";
-    bool stopped = false;
-    int n_past = g_n_past_total;
-
-    // prompt eval
-    // hybrid(SSM) 模型用更小的 prefill 分块：这类架构的 recurrent state
-    // 在大 ubatch 下更容易触发驱动/内核问题，宁可慢一点也要稳。
-    const int prompt_chunk = g_hybrid_arch ? 64 : 256;
-    LOGI("llamaCompletionChat: prompt chunk=%d hybrid=%d", prompt_chunk, g_hybrid_arch ? 1 : 0);
-    for (size_t i = (size_t)g_n_past_total; i < tokens.size(); i += prompt_chunk) {
-        if (g_interrupt.load()) { stop_reason = "interrupted"; stopped = true; break; }
-        int n = std::min(prompt_chunk, (int)(tokens.size() - i));
-        // 分块日志：native 崩溃时能看出是在第几块、第几个 token 挂掉的
-        LOGI("llamaCompletionChat: prompt eval chunk i=%zu/%zu n=%d n_past=%d",
-             i, tokens.size(), n, n_past);
-        llama_batch batch = llama_batch_get_one(&tokens[i], n);
-        int rc = llama_decode(g_ctx, batch);
-        if (rc != 0) {
-            LOGE("llamaCompletionChat: prompt decode failed rc=%d at i=%zu", rc, i);
-            stop_reason = "decode_failed"; stopped = true; break;
-        }
-        n_past += n;
-        g_ctx_used.store(n_past);
-        LOGI("llamaCompletionChat: chunk done n_past=%d", n_past);
-    }
-    g_n_past_total = n_past;
-    LOGI("llamaCompletionChat: prompt eval done, n_past=%d", n_past);
-
-    // generation
-    if (!stopped) {
-        // 只统计“本次生成”：prefill 的 n_eval 会把 t/s 拉高，UI 上看到的
-        // 就不是真实出字速度了。生成结束后由外部读取 llama_perf_context。
-        llama_perf_context_reset(g_ctx);
-        llama_sampler* s = bridge_build_sampler();
-        char piece_buf[256];
-        int gen_count = 0;
-        std::vector<llama_token> recent;
-        recent.reserve(64);
-        for (int i = 0; i < 2048; i++) {
-            if (g_interrupt.load()) { stop_reason = "interrupted"; break; }
-            llama_token id = llama_sampler_sample(s, g_ctx, -1);
-            if (llama_vocab_is_eog(g_vocab, id)) { stop_reason = "stop"; break; }
-
-            // 退化复读检测：连续 8 个 token 原样重复 3 次即判定为循环。
-            // 比字符串级检测更早、更省，也不会被空格 / 标点变化绕过。
-            recent.push_back(id);
-            if (recent.size() > 24) recent.erase(recent.begin());
-            if (recent.size() == 24) {
-                bool repeated = true;
-                for (int k = 0; k < 8; k++) {
-                    if (recent[8 + k] != recent[k] || recent[16 + k] != recent[k]) {
-                        repeated = false;
-                        break;
-                    }
-                }
-                if (repeated) { stop_reason = "repetition"; break; }
-            }
-
-            int r = llama_token_to_piece(g_vocab, id, piece_buf, sizeof(piece_buf), 0, true);
-            std::string piece(r > 0 ? piece_buf : "", r > 0 ? (size_t)r : 0);
-
-            // 部分模型的结束符没有被 vocab 标成 EOG（或模板把结束符当文本输出），
-            // 做一层字符串兜底：命中就截断并结束，避免 <|im_end|> 泄漏到气泡里。
-            size_t cut = std::string::npos;
-            for (const char* eog : {"<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|eom_id|>"}) {
-                size_t p = piece.find(eog);
-                if (p != std::string::npos && (cut == std::string::npos || p < cut)) cut = p;
-            }
-            if (cut != std::string::npos) {
-                if (cut > 0) call_string_cb(env, tokenCb, piece.substr(0, cut));
-                stop_reason = "stop";
-                break;
-            }
-
-            if (!call_string_cb(env, tokenCb, piece)) {
-                stop_reason = "callback_error"; break;
-            }
-            gen_count++;
-
-            llama_batch batch = llama_batch_get_one(&id, 1);
-            if (llama_decode(g_ctx, batch) != 0) {
-                stop_reason = "decode_failed"; break;
-            }
-            n_past++;
-            g_n_past_total = n_past;
-            g_ctx_used.store(n_past);
-            if (n_past >= maxCtx - 1) { stop_reason = "length"; break; }
-        }
-        LOGI("llamaCompletionChat: generation done, generated=%d reason=%s", gen_count, stop_reason.c_str());
-        llama_sampler_free(s);
-    }
-
-    call_string_cb(env, stopCb, stop_reason);
+    std::lock_guard<std::mutex> lk(g_mutex);
+    run_completion_locked(env, sp, !prompt_has_bos, tokenCb, stopCb);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1521,6 +1724,26 @@ Java_com_aibox_infra_jni_NativeBridge_llamaEffectiveFlashAttn(JNIEnv*, jclass) {
 extern "C" JNIEXPORT jint JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaEffectiveThreads(JNIEnv*, jclass) {
     return (jint)g_effective_threads.load();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaEffectiveMoeMode(JNIEnv* env, jclass) {
+    std::string m;
+    {
+        std::lock_guard<std::mutex> lk(g_effective_mtx);
+        m = g_effective_moe_mode;
+    }
+    return env->NewStringUTF(m.c_str());
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaPrefillTokensPerSecond(JNIEnv*, jclass) {
+    return (jfloat)g_prefill_tps.load();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaSetMaxGenTokens(JNIEnv*, jclass, jint n) {
+    g_max_gen_tokens.store(n > 0 ? n : 8192);
 }
 
 extern "C" JNIEXPORT jfloat JNICALL

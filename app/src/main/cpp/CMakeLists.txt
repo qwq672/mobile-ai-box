@@ -46,6 +46,20 @@ if(EXISTS ${LLAMA_DIR}/CMakeLists.txt)
     endif()
     set(GGML_HEXAGON  ${AIBOX_NPU}    CACHE BOOL "" FORCE)
     set(GGML_OPENBLAS OFF CACHE BOOL "" FORCE)
+
+    # ===== v28 推理后端关键优化 =====
+    # 1) GGML_BACKEND_DL + GGML_CPU_ALL_VARIANTS: 交叉编译默认 GGML_NATIVE=OFF 且未设
+    #    GGML_CPU_ARM_ARCH 时，上游 CMake 对 ARM 没有兜底 -march，会编成纯 ARMv8.0
+    #    （无 dotprod / 无 i8mm，量化矩阵乘只能走最慢的基础 NEON）。开启全部 ARM 变体后，
+    #    native 运行时按 ggml_backend_score() 选择当前 SoC 支持的最快指令集库。
+    # 2) GGML_OPENMP=OFF: 手机端 OpenMP 线程池跨大小核迁移、自旋耗电，且抢占自建
+    #    大核线程池（ggml_threadpool）的 CPU。改用 llama 原生非 OpenMP 线程池 + 绑核。
+    set(GGML_NATIVE          OFF CACHE BOOL "" FORCE)
+    set(GGML_BACKEND_DL      ON  CACHE BOOL "" FORCE)
+    set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+    set(GGML_OPENMP          OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS    ON  CACHE BOOL "" FORCE)
+
     set(LLAMA_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
     set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)

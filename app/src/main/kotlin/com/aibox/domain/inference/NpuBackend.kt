@@ -71,6 +71,7 @@ class NpuBackend(
             "虚拟会话: mode=$sessionMode count=$sessionCount"
         )
 
+        runCatching { native.setHexagonPowerMode(config.htpPowerMode) }
         val gpuLayers = if (config.nGpuLayers == 0) Int.MAX_VALUE / 2 else config.nGpuLayers
         val threads = config.effectiveThreads(cpuInfo.bigCores)
         val ok = try {
@@ -83,7 +84,10 @@ class NpuBackend(
                 batch = config.batch,
                 contextLength = config.contextLength,
                 kvQuant = config.kvQuant,
-                forceFa = config.flashAttention || config.forceFlashAttention
+                forceFa = config.flashAttention || config.forceFlashAttention,
+                moePolicy = config.moePolicy,
+                moeCacheMb = config.moeCacheMb,
+                moeCacheCpuShare = config.moeCacheCpuShare
             )
         } catch (e: Throwable) { false }
         loaded = ok

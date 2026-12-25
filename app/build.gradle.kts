@@ -42,8 +42,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 26122527
-        versionName = "v261225-27"
+        versionCode = 26122528
+        versionName = "v261225-28"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())
@@ -65,7 +65,13 @@ android {
                     "-DANDROID_PLATFORM=android-28",  // API 28+ 有 Vulkan 1.1 (vkGetPhysicalDeviceFeatures2)
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DAIBOX_NPU=${if (aiboxNpu) "ON" else "OFF"}",
-                    "-DAIBOX_VERSION_NAME=${versionName}"
+                    "-DAIBOX_VERSION_NAME=${versionName}",
+                    // ARM 多指令集 CPU 后端动态加载（修复线上库无 dotprod/i8mm）+ 关闭 OpenMP
+                    "-DGGML_NATIVE=OFF",
+                    "-DGGML_BACKEND_DL=ON",
+                    "-DGGML_CPU_ALL_VARIANTS=ON",
+                    "-DGGML_OPENMP=OFF",
+                    "-DBUILD_SHARED_LIBS=ON"
                 )
                 if (aiboxNpu) {
                     // ggml-hexagon 读的是 CMake 变量，不是环境变量
@@ -175,8 +181,78 @@ android {
         // 所以必须让安装时把 jni 库解压到 nativeLibraryDir。
         jniLibs {
             useLegacyPackaging = true
+            // MODULE 后端库与 CMake 共享库若有重叠，统一去重（libggml.so / libggml-base.so 不在此列）
+            pickFirsts += setOf(
+                "**/libggml-cpu-*.so",
+                "**/libggml-vulkan.so",
+                "**/libggml-opencl.so",
+                "**/libggml-hexagon.so"
+            )
+            // CMake 对 MODULE 库也会生成 .so.0 / .so.0.0.x 版本化符号链接，绝不入 APK
+            excludes += setOf("**/libggml-*.so.*")
         }
     }
+}
+
+// ============================================================================
+// 打包 GGML 动态后端 MODULE 库（GGML_BACKEND_DL=ON 时它们不再链接进 libggml.so，
+// AGP 的 externalNativeBuild 只自动收集 DT_NEEDED 共享库，不会收集 MODULE 库）。
+// 从 CMake 运行时输出目录 bin/ 复制 libggml-cpu-android_*.so 以及
+// libggml-vulkan.so / libggml-opencl.so / libggml-hexagon.so 到 jniLibs。
+// 注意：绝不收集 libggml-htp-*.so（那是 Hexagon DSP skel，由 CI 放进 assets/hexagon/）。
+// ============================================================================
+val ggmlDynamicJniDir = layout.buildDirectory.dir("generated/ggmlDynamicJni/arm64-v8a")
+val stageGgmlBackends = tasks.register("stageGgmlBackends") {
+    // 用本闭包内的局部 val 捕获序列化对象，避免捕获脚本对象引用（兼容 configuration cache）
+    val outputDir = ggmlDynamicJniDir.get().asFile
+    val searchRoots = listOf(
+        File(projectDir, ".cxx/Release"),
+        File(projectDir, "build/intermediates/cxx/Release")
+    )
+    outputs.dir(outputDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        if (outputDir.exists()) {
+            outputDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+        outputDir.mkdirs()
+        val moduleName = Regex("""^libggml-(cpu-[^/]+|vulkan|opencl|hexagon)\.so$""")
+        val copied = sortedSetOf<String>()
+        searchRoots.forEach { root ->
+            if (!root.isDirectory) return@forEach
+            root.walkTopDown().forEach { f ->
+                if (!f.isFile) return@forEach
+                if (!moduleName.matches(f.name)) return@forEach
+                // 解引用符号链接后写入纯文件名 .so，避免 AGP 打包 .so.0 链接
+                val real = f.canonicalFile
+                if (!real.isFile) return@forEach
+                val target = File(outputDir, f.name)
+                real.inputStream().use { inp -> target.outputStream().use { out -> inp.copyTo(out) } }
+                target.setReadable(true, true)
+                copied += f.name
+            }
+        }
+        if (copied.isEmpty()) {
+            throw GradleException("stageGgmlBackends 未找到任何 GGML MODULE 后端库（检查 .cxx/Release/**/bin）")
+        }
+        logger.lifecycle("stageGgmlBackends: 已打包 ${copied.size} 个动态后端库 -> ${copied.joinToString()}")
+    }
+}
+
+android.sourceSets.getByName("main").jniLibs.srcDir(ggmlDynamicJniDir)
+
+tasks.matching {
+    it.name in setOf("externalNativeBuildRelease", "mergeReleaseJniLibFolders", "mergeReleaseNativeLibs")
+}.configureEach {
+    if (name == "externalNativeBuildRelease") {
+        finalizedBy(stageGgmlBackends)
+    } else {
+        dependsOn(stageGgmlBackends)
+        mustRunAfter("externalNativeBuildRelease")
+    }
+}
+stageGgmlBackends.configure {
+    dependsOn("externalNativeBuildRelease")
 }
 
 dependencies {

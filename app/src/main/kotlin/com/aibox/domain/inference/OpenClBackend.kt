@@ -38,7 +38,10 @@ class OpenClBackend(
             batch = config.batch,
             contextLength = config.contextLength,
             kvQuant = config.kvQuant,
-            forceFa = config.flashAttention || config.forceFlashAttention
+            forceFa = config.flashAttention || config.forceFlashAttention,
+            moePolicy = config.moePolicy,
+            moeCacheMb = config.moeCacheMb,
+            moeCacheCpuShare = config.moeCacheCpuShare
         )
         loaded = ok
         if (ok) native.llamaSetSampler(

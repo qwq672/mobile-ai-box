@@ -67,7 +67,21 @@ data class InferenceConfig(
     // 注：autoLoadModel 字段已删除（G-settings-fix）
     // "模型预加载" 开关归 OptimizationSettings.preloadModel 统一管理
     // （开关式优化 → OptimizationSettings；本字段原属 V1 dead code 无消费方）
-    val systemPrompt: String = ""
+    val systemPrompt: String = "",
+    /**
+     * MoE 专家放置策略（仅 MoE 模型生效）：
+     * - "auto"：自动判断——加速器卸载非专家 + 专家 CPU mmap；纯 CPU 能安全常驻内存则走 repack 内存模式，否则 mmap 流式
+     * - "ram"：强制尝试纯内存 repack（装得下才用，不安全时自动退回 mmap 流式保护内存）
+     * - "mmap"：强制零拷贝 mmap 流式（不额外复制专家进 malloc，内存占用最低）
+     * - "hybrid"：优先多后端混合（加速器跑非专家，CPU 跑专家）
+     */
+    val moePolicy: String = "auto",
+    /** MoE 热专家设备端缓存（MB），默认 0 关闭；非 0 时启用上游实验性 moe_cache（失败自动回退关闭） */
+    val moeCacheMb: Int = 0,
+    /** MoE 热缓存未命中交给 CPU 计算的比例（0~1），仅在 moeCacheMb>0 时生效 */
+    val moeCacheCpuShare: Float = 0.0f,
+    /** HTP DSP 真实性能档位：performance / balanced / powersave / auto（对应 GGML_HEXAGON_POWER_MODE） */
+    val htpPowerMode: String = "performance"
 ) {
     /**
      * 计算实际使用的线程数。
@@ -75,5 +89,5 @@ data class InferenceConfig(
      * - 用户设 0 (UI 显示「自动」) 时按大核数，但限制在 [2, 4]
      *   （大核通常 2-4 个，再多就是中核或小核，反而拖慢推理 + 发烫）
      */
-    fun effectiveThreads(bigCores: Int): Int = if (cpuThreads <= 0) bigCores.coerceIn(2, 6) else cpuThreads
+    fun effectiveThreads(bigCores: Int): Int = if (cpuThreads <= 0) bigCores.coerceIn(2, 6) else cpuThreads.coerceIn(1, 16)
 }

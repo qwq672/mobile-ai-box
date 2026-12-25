@@ -163,18 +163,20 @@ class ModelsViewModel : ViewModel() {
                 )
                 com.aibox.domain.power.PowerMode.NORMAL -> effectiveConfig
             }
-            // HTP 档位：当前版本用批大小近似（厂商 DSP 性能接口接入后会直接下发）。
+            // HTP 档位：v28 起直接下发 GGML_HEXAGON_POWER_MODE 到 DSP 性能档（性能档不再只削批大小）。
+            // 均衡/省电档保留适度批大小上限以降低峰值功率，DSP 本身也切到对应电源档。
             val htp = container.powerController.effectiveHtp.value
+            val htpBase = powerCapped.copy(htpPowerMode = htp)
             val loadedConfig = when (htp) {
-                com.aibox.domain.power.HtpPerfMode.BALANCED -> powerCapped.copy(
-                    physicalBatch = minOf(powerCapped.physicalBatch, 512),
-                    batch = minOf(powerCapped.batch, 1024)
+                com.aibox.domain.power.HtpPerfMode.BALANCED -> htpBase.copy(
+                    physicalBatch = minOf(htpBase.physicalBatch, 512),
+                    batch = minOf(htpBase.batch, 1024)
                 )
-                com.aibox.domain.power.HtpPerfMode.POWERSAVE -> powerCapped.copy(
-                    physicalBatch = minOf(powerCapped.physicalBatch, 256),
-                    batch = minOf(powerCapped.batch, 512)
+                com.aibox.domain.power.HtpPerfMode.POWERSAVE -> htpBase.copy(
+                    physicalBatch = minOf(htpBase.physicalBatch, 256),
+                    batch = minOf(htpBase.batch, 512)
                 )
-                else -> powerCapped
+                else -> htpBase
             }
             if (loadedConfig != effectiveConfig) {
                 LogSystem.info(
