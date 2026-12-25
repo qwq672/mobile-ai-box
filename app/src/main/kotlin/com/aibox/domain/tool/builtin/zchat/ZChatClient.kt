@@ -166,7 +166,9 @@ class ZChatClient private constructor(private val appContext: Context) {
         val msg: String,
         val data: JSONObject?,
         val httpCode: Int,
-        val rawPreview: String
+        val rawPreview: String,
+        /** 部分接口（get_private_msgs / get_group_msgs 等）的 data 直接是 JSON 数组，单独保存在此，绝不丢成 null。 */
+        val dataArray: JSONArray? = null
     )
 
     private val cookieJar = PersistentCookieJar(appContext)
@@ -205,8 +207,27 @@ class ZChatClient private constructor(private val appContext: Context) {
 
     private fun csrfFromHtml(html: String): String {
         Regex("""CSRF_TOKEN\s*=\s*['"]([^'"]+)['"]""").find(html)?.let { return it.groupValues[1] }
+        Regex("""ZC_CSRF\s*=\s*['"]([^'"]+)['"]""").find(html)?.let { return it.groupValues[1] }
         Regex("""name=["']csrf_token["'][^>]*value=["']([^"']+)["']""").find(html)?.let { return it.groupValues[1] }
         Regex("""value=["']([^"']+)["'][^>]*name=["']csrf_token["']""").find(html)?.let { return it.groupValues[1] }
+        Regex("""name=["']csrf["'][^>]*value=["']([^"']+)["']""").find(html)?.let { return it.groupValues[1] }
+        Regex("""value=["']([^"']+)["'][^>]*name=["']csrf["']""").find(html)?.let { return it.groupValues[1] }
+        return ""
+    }
+
+    /** 仅提取主站会话 CSRF（CSRF_TOKEN / window.ZC_CSRF / csrf_token input），不拿 ZeroID 登录表单自身 csrf 充当登录成功依据。 */
+    private fun siteCsrfFromHtml(html: String): String {
+        Regex("""CSRF_TOKEN\s*=\s*['"]([^'"]+)['"]""").find(html)?.let { return it.groupValues[1] }
+        Regex("""ZC_CSRF\s*=\s*['"]([^'"]+)['"]""").find(html)?.let { return it.groupValues[1] }
+        Regex("""name=["']csrf_token["'][^>]*value=["']([^"']+)["']""").find(html)?.let { return it.groupValues[1] }
+        Regex("""value=["']([^"']+)["'][^>]*name=["']csrf_token["']""").find(html)?.let { return it.groupValues[1] }
+        return ""
+    }
+
+    /** ZeroID 登录失败时通过 window.ZC_FLASH_ERR 返回明确原因（如「账号或密码不正确」）。 */
+    private fun flashErrorFromHtml(html: String): String {
+        Regex("""window\.ZC_FLASH_ERR\s*=\s*"([^"]*)"""").find(html)?.let { return it.groupValues[1].trim() }
+        Regex("""ZC_FLASH_ERR\s*=\s*'([^']*)'""").find(html)?.let { return it.groupValues[1].trim() }
         return ""
     }
 
@@ -329,7 +350,9 @@ class ZChatClient private constructor(private val appContext: Context) {
             val req = Request.Builder()
                 .url(postUrl)
                 .header("User-Agent", USER_AGENT)
-                .header("Referer", landingUrl.toString())
+                .header("Origin", "https://zeroid.appdoge.cn")
+                .header("Referer", "https://zeroid.appdoge.cn/?app=zchat")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .post(bodyBuilder.build())
                 .build()
             httpClient.newCall(req).execute().use { resp ->
@@ -342,8 +365,14 @@ class ZChatClient private constructor(private val appContext: Context) {
             return Outcome.failure("ZeroID 登录请求网络异常：${t.javaClass.simpleName}: ${redact(t.message)}")
         }
 
+        val flashErr = flashErrorFromHtml(postRespText)
+        if (flashErr.isNotBlank()) {
+            LogSystem.warn(TAG, "zeroid login flash error: ${redact(flashErr)}")
+            return Outcome.failure("ZeroID 登录被拒绝：${redact(flashErr)}（请核对用户名/邮箱与密码；若提示需新设备验证，请先在浏览器登录一次完成验证）")
+        }
         val stillOnZeroId = postFinalUrl.host.contains("zeroid.appdoge.cn") ||
-            (postRespText.contains("name=\"password\"") && postRespText.contains("form_action"))
+            (postRespText.contains("name=\"password\"") && postRespText.contains("form_action")) ||
+            siteCsrfFromHtml(postRespText).isBlank()
         if (stillOnZeroId) {
             val hint = when {
                 postRespText.contains("邮箱验证") || postRespText.contains("新设备") || postRespText.contains("设备验证") ->
@@ -355,18 +384,23 @@ class ZChatClient private constructor(private val appContext: Context) {
             return Outcome.failure("ZeroID 登录未成功：$hint")
         }
 
-        // 4. 回 ZChat 主页取 CSRF_TOKEN
-        val homeHtml: String
-        try {
-            httpClient.newCall(Request.Builder().url("$BASE_URL/").header("User-Agent", USER_AGENT).build())
-                .execute().use { resp ->
+        // 4. 优先使用登录回调页已有的主站 CSRF（实测登录成功 302 回 https://zchat.appdoge.cn/ 已含 CSRF_TOKEN），提不到再 GET 主页
+        var csrf = siteCsrfFromHtml(postRespText)
+        if (csrf.isBlank()) {
+            val homeHtml: String
+            try {
+                httpClient.newCall(
+                    Request.Builder().url("$BASE_URL/").header("User-Agent", USER_AGENT)
+                        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8").build()
+                ).execute().use { resp ->
                     if (!resp.isSuccessful) return Outcome.failure("登录后获取 ZChat 主页失败：HTTP ${resp.code}")
                     homeHtml = resp.body?.string().orEmpty()
                 }
-        } catch (t: Throwable) {
-            return Outcome.failure("登录后读取 ZChat 主页网络失败：${redact(t.message)}")
+            } catch (t: Throwable) {
+                return Outcome.failure("登录后读取 ZChat 主页网络失败：${redact(t.message)}")
+            }
+            csrf = siteCsrfFromHtml(homeHtml).ifBlank { csrfFromHtml(homeHtml) }
         }
-        val csrf = csrfFromHtml(homeHtml)
         if (csrf.isBlank()) {
             return Outcome.failure("登录回调后未在 ZChat 主页提取到 CSRF_TOKEN（可能登录态未生效或被跳转）。")
         }
@@ -415,7 +449,12 @@ class ZChatClient private constructor(private val appContext: Context) {
     private class RawHttpResult(val status: Int, val finalHost: String, val isHtml: Boolean, val body: String)
 
     private fun rawHttpPost(url: String, formBody: FormBody? = null, multipart: MultipartBody? = null): RawHttpResult {
-        val rb = Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json, text/plain, */*")
+        val rb = Request.Builder().url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Origin", BASE_URL)
+            .header("Referer", "$BASE_URL/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Accept", "application/json, text/javascript, */*; q=0.01")
         when {
             formBody != null -> rb.post(formBody)
             multipart != null -> rb.post(multipart)
@@ -435,12 +474,20 @@ class ZChatClient private constructor(private val appContext: Context) {
         }
         val obj = runCatching { JSONObject(r.body) }.getOrNull()
             ?: return ApiResponse(false, "响应非 JSON（HTTP ${r.status}）：${r.body.take(120)}", null, r.status, r.body.take(200))
+        val ok = when (val sv = obj.opt("success")) {
+            is Boolean -> sv
+            is Number -> sv.toInt() != 0
+            is String -> sv == "true" || sv == "1"
+            else -> false
+        }
+        val rawData = obj.opt("data")
         return ApiResponse(
-            success = obj.optBoolean("success", false),
+            success = ok,
             msg = obj.optString("msg", ""),
-            data = obj.optJSONObject("data"),
+            data = rawData as? JSONObject,
             httpCode = r.status,
-            rawPreview = obj.opt("data")?.toString().orEmpty().take(500)
+            rawPreview = rawData?.toString().orEmpty().take(500),
+            dataArray = rawData as? JSONArray
         )
     }
 
@@ -596,51 +643,25 @@ class ZChatClient private constructor(private val appContext: Context) {
         }
     }
 
-    /** 上传巨博图片：先 multipart `file` 字段尝试，若明确报缺参再回退 `image_data` form；均失败返回真实 msg。 */
+    /**
+     * 上传巨博图片（已用测试账号真机实测验证）：urlencoded 表单 `image_data=data:image/jpeg;base64,...`，
+     * 返回 `data.url`（形如 `storage/jubo/<uid>/xxx.jpg` 的相对路径）。该相对路径原样回传给 jubo_post.images / jubo_comment.image 即可。
+     * 写上传失败绝不自动重试或重登重放。
+     */
     suspend fun uploadJuboImage(imagePath: String, username: String, password: String): Outcome<String> {
-        val bytes = imageToJpegBytes(appContext, imagePath, maxSide = 1280, quality = 85)
-            ?: return Outcome.failure("无法读取或压缩图片：$imagePath")
-        val tmp = File(appContext.cacheDir, "zchat_jubo_${System.currentTimeMillis()}.jpg")
-        try {
-            tmp.writeBytes(bytes)
-            val s = when (val r = ensureSession(username, password)) {
-                is Outcome.Success -> r.value
-                is Outcome.Failure -> return Outcome.failure(r.reason)
+        val dataUrl = imageToJpegDataUrl(appContext, imagePath, maxSide = 1280, quality = 85)
+            ?: return Outcome.failure("无法读取或压缩图片：$imagePath（支持本地文件路径或 content:// URI）")
+        return when (val r = callAction("jubo_upload_image", mapOf("image_data" to dataUrl), isWrite = true, username = username, password = password)) {
+            is Outcome.Failure -> Outcome.failure(r.reason)
+            is Outcome.Success -> {
+                val api = r.value
+                val url = api.data?.optString("url").orEmpty().trim()
+                if (api.success && url.isNotBlank()) Outcome.success(url)
+                else Outcome.failure(
+                    "巨博图片上传被服务端拒绝：${redact(api.msg).ifBlank { "未返回 data.url" }}" +
+                        (api.data?.optString("msg")?.takeIf { it.isNotBlank() }?.let { "（data.msg=$it）" } ?: "")
+                )
             }
-            // 注意：callAction 走 form，multipart 直接用一次性 HTTP（写上传失败不重放）
-            val uploadOnce = fun(fileField: String?): Outcome<String> {
-                val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
-                    .addFormDataPart("action", "jubo_upload_image")
-                    .addFormDataPart("csrf_token", s.csrfToken)
-                if (fileField != null) {
-                    mb.addFormDataPart(fileField, "image.jpg", okhttp3.RequestBody.create("image/jpeg".toMediaType(), tmp))
-                }
-                val pr = rawHttpPost("$BASE_URL/", multipart = mb.build())
-                val api = parseApiResult(pr)
-                if (!api.success) return Outcome.failure(redact(api.msg).ifBlank { "HTTP ${api.httpCode}" })
-                val d = api.data
-                val url = listOf("url", "image", "src", "path").firstNotNullOfOrNull { k -> d?.optString(k)?.takeIf { it.startsWith("http") || it.startsWith("/") } }
-                    ?: d?.optString("data")?.takeIf { it.startsWith("http") }
-                    ?: ""
-                return if (url.isNotBlank()) Outcome.success(url)
-                else Outcome.failure("jubo_upload_image 成功但未找到图片 URL 字段，原始 data=${redact(d?.toString())}")
-            }
-            val first = withContext(Dispatchers.IO) { runCatching { uploadOnce("file") }.getOrElse { Outcome.failure("上传网络异常：${redact(it.message)}") } }
-            if (first is Outcome.Success) return first
-            val reason = (first as? Outcome.Failure)?.reason.orEmpty()
-            // 仅在明确参数/字段错误（非网络不确定）时尝试 image_data 备选
-            if (reason.contains("参数") || reason.contains("字段") || reason.contains("图片") || reason.contains("empty") || reason.contains("image", ignoreCase = true)) {
-                val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val alt = callAction("jubo_upload_image", mapOf("image_data" to dataUrl), isWrite = true, username = username, password = password)
-                if (alt is Outcome.Success && alt.value.success) {
-                    val d = alt.value.data
-                    val url = d?.optString("url").orEmpty().ifBlank { d?.optString("image").orEmpty() }
-                    if (url.isNotBlank()) return Outcome.success(url)
-                }
-            }
-            return Outcome.failure("巨博图片上传未成功：$reason（可在网页端 F12 核对 jubo_upload_image 的文件字段名后反馈校准）")
-        } finally {
-            runCatching { tmp.delete() }
         }
     }
 

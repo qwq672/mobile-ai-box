@@ -125,8 +125,8 @@ class ZChatQueryTool(appContext: Context, repo: ToolSettingsRepository) : BaseZC
     override val icon = "查"
     override val category = ToolCategory.BASIC
     override val description =
-        "查询 ZChat（巨信）账户/积分/禁言状态、私聊或群历史消息、群成员、搜索用户与群、发现群、" +
-            "我的小程序列表与源码、积分价格、巨博时间线与详情。只读接口，绝不执行写操作。"
+        "查询 ZChat（巨信）账户/积分/禁言状态、私聊或群历史消息（不改动已读状态）、群成员、搜索用户与群、发现群、" +
+            "本账号小程序列表与详情（miniapp_detail 仅限自己发布的小程序）、积分价格、巨博时间线与详情（含评论）。只读接口，绝不执行写操作。"
 
     private val queryMap = linkedMapOf(
         "initial" to "get_initial_data",
@@ -150,11 +150,11 @@ class ZChatQueryTool(appContext: Context, repo: ToolSettingsRepository) : BaseZC
             ParamSpec("query", ParamType.STRING, "查询类型", enum = queryMap.keys.toList())
         ),
         optional = listOf(
-            ParamSpec("target_id", ParamType.STRING, "目标 ID：private_msgs 填好友 uid；group_msgs/group_members 填群号；miniapp_detail 填小程序 rid；jubo_detail 填巨博 id"),
+            ParamSpec("target_id", ParamType.STRING, "目标 ID：private_msgs 填好友 uid；group_msgs/group_members 填群号；miniapp_detail 填自己小程序的 rid；jubo_detail 填巨博 id"),
             ParamSpec("keyword", ParamType.STRING, "搜索关键词（query=global_search 时必填）"),
-            ParamSpec("limit", ParamType.INTEGER, "返回条数（1~50，默认取工具选项）"),
-            ParamSpec("offset", ParamType.INTEGER, "偏移量（discover_groups / jubo_list 分页用）"),
-            ParamSpec("cursor", ParamType.STRING, "分页游标或 last_id（消息/时间线翻页用，不填取最新一页）")
+            ParamSpec("limit", ParamType.INTEGER, "本地返回条数上限（1~50，默认取工具选项；部分接口服务端固定返回一页后在本地截取）"),
+            ParamSpec("offset", ParamType.INTEGER, "偏移量（discover_groups 分页用）"),
+            ParamSpec("cursor", ParamType.STRING, "分页游标：jubo_list 填上一页返回的 nextBeforeId（最早动态 id）；private_msgs/group_msgs 填当前最早消息 id（last_id）")
         )
     )
 
@@ -170,20 +170,21 @@ class ZChatQueryTool(appContext: Context, repo: ToolSettingsRepository) : BaseZC
         val form = mutableMapOf<String, String>()
         when (q) {
             "private_msgs" -> {
-                require(targetId.isNotBlank()) { "query=private_msgs 需要传 target_id（对方 uid）。" }
+                require(targetId.isNotBlank()) { "query=private_msgs 需要传 target_id（对方 uid；注意 ZChat 不允许给自己或非好友私聊）。" }
                 form["friend_id"] = targetId
                 if (cursor.isNotBlank()) {
                     form["last_id"] = cursor
                     form["direction"] = "before"
-                } else {
-                    form["mark_read"] = "1"
                 }
+                // 纯只读：不带 mark_read=1，避免 AI 查一次历史就把用户未读标记清掉
             }
             "group_msgs" -> {
                 require(targetId.isNotBlank()) { "query=group_msgs 需要传 target_id（群号）。" }
                 form["group_id"] = targetId
-                form["limit"] = limit.toString()
-                if (cursor.isNotBlank()) form["last_id"] = cursor
+                if (cursor.isNotBlank()) {
+                    form["last_id"] = cursor
+                    form["direction"] = "before"
+                }
             }
             "group_members" -> {
                 require(targetId.isNotBlank()) { "query=group_members 需要传 target_id（群号）。" }
@@ -198,20 +199,15 @@ class ZChatQueryTool(appContext: Context, repo: ToolSettingsRepository) : BaseZC
                 form["limit"] = limit.toString()
             }
             "miniapp_detail" -> {
-                require(targetId.isNotBlank()) { "query=miniapp_detail 需要传 target_id（小程序 rid）。" }
+                require(targetId.isNotBlank()) { "query=miniapp_detail 需要传 target_id（本账号已发布小程序的 rid）。" }
                 form["rid"] = targetId
             }
             "jubo_list" -> {
-                form["offset"] = offset.toString()
-                form["limit"] = limit.toString()
-                if (cursor.isNotBlank()) form["cursor"] = cursor
+                if (cursor.isNotBlank()) form["before_id"] = cursor
             }
             "jubo_detail" -> {
-                require(targetId.isNotBlank()) { "query=jubo_detail 需要传 target_id（巨博 id）。" }
-                // 官方文档未列出字段名，同时附带常见同义键（同值无副作用，PHP 按名取值）
+                require(targetId.isNotBlank()) { "query=jubo_detail 需要传 target_id（巨博数字 id）。" }
                 form["id"] = targetId
-                form["jubo_id"] = targetId
-                form["post_id"] = targetId
             }
         }
 
@@ -219,10 +215,17 @@ class ZChatQueryTool(appContext: Context, repo: ToolSettingsRepository) : BaseZC
             is Outcome.Failure -> err(r.reason)
             is Outcome.Success -> {
                 val api = r.value
-                if (!api.success || api.data == null) {
-                    return err("ZChat 返回失败（action=$serverAction）：${client.redact(api.msg).ifBlank { "无 data（HTTP ${api.httpCode}）" }}")
+                if (!api.success) {
+                    val extraHint = when {
+                        q == "miniapp_detail" && api.msg.contains("只能编辑自己的") ->
+                            "\n提示：miniapp_detail 仅用于读取/编辑你自己发布的小程序详情，服务端不允许查看他人小程序源码。若需查看他人小程序公开托管的静态文件，可用 url_reader 工具读取 https://zchat.appdoge.cn/mini/<rid>/<文件路径>。"
+                        else -> ""
+                    }
+                    val needPoints = api.data?.opt("need_points")?.toString()
+                    val pointsHint = if (!needPoints.isNullOrBlank() && needPoints != "0") "\n（该操作提示积分不足：need_points=$needPoints，balance=${api.data?.opt("balance")}）" else ""
+                    return err("ZChat 返回失败（action=$serverAction）：${client.redact(api.msg).ifBlank { "success=false" }}$pointsHint$extraHint")
                 }
-                val trimmed = trimForQuery(q, api.data, limit)
+                val trimmed = trimForQuery(q, api.data, api.dataArray, limit)
                 var text = trimmed
                 if (text.length > 16000) text = text.take(16000) + "\n…（内容过长已截断，请用分页/减少条数拉取）"
                 ok("ZChat 查询成功（$q / $serverAction）：\n$text")
@@ -230,67 +233,147 @@ class ZChatQueryTool(appContext: Context, repo: ToolSettingsRepository) : BaseZC
         }
     }
 
-    private fun trimForQuery(q: String, d: JSONObject, limit: Int): String {
+    private fun briefPost(o: JSONObject): JSONObject {
+        val b = JSONObject()
+        listOf("id", "uid", "name", "content", "images", "created_at", "mine", "likes", "liked", "comments").forEach { k ->
+            if (o.has(k)) b.put(k, o.opt(k))
+        }
+        return b
+    }
+
+    private fun trimForQuery(q: String, d: JSONObject?, arr: JSONArray?, limit: Int): String {
         return when (q) {
             "initial" -> {
+                val src = d ?: return "{}"
                 // 严禁把 wsToken 输出给模型
                 val out = JSONObject()
-                listOf("uid", "username", "dogeBalance", "checkinStreak", "checkinToday", "checkinGain", "invisible", "searchable", "muted", "muteUntil", "muteReason", "wsUrl")
-                    .forEach { k -> if (d.has(k)) out.put(k, d.opt(k)) }
+                listOf("uid", "username", "dogeBalance", "officialUid", "officialName", "checkinStreak", "checkinToday", "muted", "muteUntil", "muteReason", "wsUrl")
+                    .forEach { k -> if (src.has(k)) out.put(k, src.opt(k)) }
                 out.put("note", "wsToken 属于会话凭据，已刻意隐藏。")
-                // 附带少量会话列表摘要方便模型找人找群
-                for (key in listOf("friends", "groups", "sessions", "conversations")) {
-                    val arr = d.optJSONArray(key) ?: continue
-                    out.put("${key}Count", arr.length())
+                val friends = src.optJSONArray("friends")
+                if (friends != null) {
                     val brief = JSONArray()
-                    for (i in 0 until minOf(arr.length(), 20)) {
-                        val item = arr.optJSONObject(i) ?: continue
+                    for (i in 0 until minOf(friends.length(), 30)) {
+                        val item = friends.optJSONObject(i) ?: continue
                         val b = JSONObject()
-                        listOf("id", "uid", "username", "group_name", "remark", "name").forEach { kk ->
-                            if (item.has(kk)) b.put(kk, item.opt(kk))
-                        }
+                        listOf("id", "username", "remark").forEach { kk -> if (item.has(kk)) b.put(kk, item.opt(kk)) }
                         brief.put(b)
                     }
-                    out.put(briefKey(key), brief)
+                    out.put("friendsCount", friends.length())
+                    out.put("friendsBrief", brief)
                 }
+                val groups = src.optJSONArray("myGroups") ?: src.optJSONArray("groups")
+                if (groups != null) {
+                    val brief = JSONArray()
+                    for (i in 0 until minOf(groups.length(), 30)) {
+                        val item = groups.optJSONObject(i) ?: continue
+                        val b = JSONObject()
+                        listOf("id", "group_name", "member_count", "role").forEach { kk -> if (item.has(kk)) b.put(kk, item.opt(kk)) }
+                        brief.put(b)
+                    }
+                    out.put("myGroupsCount", groups.length())
+                    out.put("myGroupsBrief", brief)
+                }
+                out.toString(2)
+            }
+            "private_msgs", "group_msgs" -> {
+                // 实测 data 直接是消息数组；默认服务端返回最新约 30 条，这里截取末尾 limit 条并按时间正序便于阅读
+                val src = arr ?: JSONArray()
+                val sub = JSONArray()
+                val startIdx = (src.length() - limit).coerceAtLeast(0)
+                for (i in startIdx until src.length()) {
+                    val m = src.optJSONObject(i) ?: continue
+                    val b = JSONObject()
+                    listOf("id", "sender_id", "receiver_id", "group_id", "sender_name", "msg_type", "created_at", "is_recalled").forEach { k ->
+                        if (m.has(k)) b.put(k, m.opt(k))
+                    }
+                    val c = m.optString("content", "")
+                    b.put("content", if (c.length > 1500) c.take(1500) + "…(截断)" else c)
+                    sub.put(b)
+                }
+                JSONObject().put("returnedCount", sub.length()).put("messages", sub).toString(2)
+            }
+            "jubo_list" -> {
+                val items = d?.optJSONArray("items") ?: JSONArray()
+                val sub = JSONArray()
+                for (i in 0 until minOf(items.length(), limit)) {
+                    items.optJSONObject(i)?.let { sub.put(briefPost(it)) }
+                }
+                val nextBefore = if (sub.length() > 0) sub.optJSONObject(sub.length() - 1)?.opt("id") else null
+                JSONObject()
+                    .put("returnedCount", sub.length())
+                    .put("hasMore", d?.opt("hasMore") ?: false)
+                    .put("nextBeforeId", nextBefore ?: JSONObject.NULL)
+                    .put("pageHint", "翻更早的动态时把 nextBeforeId 传给下一次调用的 cursor 参数。")
+                    .put("items", sub)
+                    .toString(2)
+            }
+            "jubo_detail" -> {
+                val out = JSONObject()
+                d?.optJSONObject("item")?.let { out.put("item", briefPost(it)) }
+                val cs = d?.optJSONArray("comments") ?: JSONArray()
+                val sub = JSONArray()
+                for (i in 0 until minOf(cs.length(), limit)) {
+                    val c = cs.optJSONObject(i) ?: continue
+                    val b = JSONObject()
+                    listOf("id", "uid", "name", "content", "image", "created_at").forEach { k -> if (c.has(k)) b.put(k, c.opt(k)) }
+                    sub.put(b)
+                }
+                out.put("commentsCount", cs.length())
+                out.put("comments", sub)
                 out.toString(2)
             }
             "my_miniapps" -> {
+                val src = d ?: JSONObject()
                 val out = JSONObject()
-                for (k in listOf("quota", "max_bytes")) if (d.has(k)) out.put(k, d.opt(k))
-                val mine = d.optJSONArray("mine")
+                for (k in listOf("quota", "max_bytes")) if (src.has(k)) out.put(k, src.opt(k))
+                val mine = src.optJSONArray("mine")
                 if (mine != null) {
-                    val arr = JSONArray()
+                    val list = JSONArray()
                     for (i in 0 until minOf(mine.length(), 30)) {
                         val m = mine.optJSONObject(i) ?: continue
                         val o = JSONObject()
-                        listOf("rid", "name", "intro", "kind", "views", "offline", "is_offline", "status").forEach { kk -> if (m.has(kk)) o.put(kk, m.opt(kk)) }
-                        arr.put(o)
+                        listOf("id", "rid", "name", "intro", "kind", "icon", "logo", "bytes", "views", "status", "created_at").forEach { kk -> if (m.has(kk)) o.put(kk, m.opt(kk)) }
+                        list.put(o)
                     }
-                    out.put("mine", arr)
+                    out.put("mine", list)
                     out.put("mineCount", mine.length())
                 }
-                out.put("allCount", d.optJSONArray("all")?.length() ?: 0)
+                out.put("allCount", src.optJSONArray("all")?.length() ?: 0)
+                out.put("note", "quota 为可发布小程序个数配额；max_bytes 为单文件 HTML 粘贴模式大小上限（多文件工程上限 20 文件 / 10MB）。")
                 out.toString(2)
             }
             "miniapp_detail" -> {
+                val src = d ?: JSONObject()
                 val out = JSONObject()
-                for (k in listOf("rid", "name", "intro", "kind")) if (d.has(k)) out.put(k, d.opt(k))
-                val html = d.optString("html", "")
+                listOf("id", "rid", "name", "intro", "kind", "logo").forEach { k -> if (src.has(k)) out.put(k, src.opt(k)) }
+                val html = src.optString("html", "")
                 out.put("htmlLength", html.length)
-                if (html.isNotBlank()) out.put("html", html.take(20000) + if (html.length > 20000) "\n…(html 截断)" else "")
-                val files = d.optJSONArray("files")
-                if (files != null) out.put("files", files.toString().take(4000))
+                if (html.isNotBlank()) {
+                    out.put("html", if (html.length > 20000) html.take(20000) + "\n…(html 截断)" else html)
+                } else {
+                    out.put("htmlNote", "多文件小程序的 html 字段为空属正常现象，文件清单见 files（[{path,size}]）。线上文件正文可通过公开静态地址 https://zchat.appdoge.cn/mini/${src.optString("rid")}/<path> 用 url_reader 读取。")
+                }
+                val files = src.optJSONArray("files")
+                if (files != null) out.put("files", files.toString().let { if (it.length > 6000) it.take(6000) else it })
                 out.toString(2)
             }
-            else -> d.toString()
+            "discover_groups" -> {
+                val gs = d?.optJSONArray("groups") ?: JSONArray()
+                val sub = JSONArray()
+                for (i in 0 until minOf(gs.length(), limit)) {
+                    val g = gs.optJSONObject(i) ?: continue
+                    val o = JSONObject()
+                    listOf("id", "group_name", "member_count", "announcement", "is_member").forEach { k -> if (g.has(k)) o.put(k, g.opt(k)) }
+                    sub.put(o)
+                }
+                JSONObject().put("groups", sub).toString(2)
+            }
+            else -> {
+                val baseStr = d?.toString() ?: arr?.toString() ?: "{}"
+                baseStr
+            }
         }
-    }
-
-    private fun briefKey(key: String) = when (key) {
-        "friends" -> "friendsBrief"
-        "groups" -> "groupsBrief"
-        else -> "sessionsBrief"
     }
 }
 
@@ -361,7 +444,7 @@ class ZChatSendMessageTool(appContext: Context, repo: ToolSettingsRepository) : 
  * 3. 巨博（类似微博）发布 / 评论 / 点赞（ADVANCED 默认确认，支持带图片）。
  *
  * Action 名已核实自官方公开接口文档（jubo_post / jubo_comment / jubo_like / jubo_upload_image），
- * 具体表单字段名官方文档未展开，故同时附带常见同义键并原样回传服务端 msg/data 便于实测校准。
+ * 具体表单字段名已通过测试账号真机联调实测确认（jubo_post: content/images；jubo_comment: id/content/image；jubo_like: id）。
  */
 class ZChatJuboPublishTool(appContext: Context, repo: ToolSettingsRepository) : BaseZChatTool(appContext, repo) {
     override val id = "zchat_jubo_publish"
@@ -369,92 +452,120 @@ class ZChatJuboPublishTool(appContext: Context, repo: ToolSettingsRepository) : 
     override val icon = "博"
     override val category = ToolCategory.ADVANCED
     override val description =
-        "发布巨博（可带一张本地配图）、给巨博发表评论、点赞/切换点赞。属于公开社区写操作，默认每次弹确认，可能消耗积分。" +
-            "返回服务端真实 msg 和返回 id/链接；失败时原样透传服务端提示便于排查。"
+        "发布巨博（支持正文 + 1~多张本地配图，或纯图）、给巨博发表评论（支持评论带一张图）、点赞/切换点赞。" +
+            "属于公开社区写操作，每次弹确认；字段名已通过真实账号联调实测确认，返回服务端真实 msg、id 与点赞数。"
 
     override fun getParameterSchema() = ToolParameterSchema(
         required = listOf(
             ParamSpec("action", ParamType.STRING, "post 发新巨博 / comment 发表评论 / like 点赞或取消点赞", enum = listOf("post", "comment", "like"))
         ),
         optional = listOf(
-            ParamSpec("content", ParamType.STRING, "巨博正文（post）或评论内容（comment）；post 带图时正文可留空"),
-            ParamSpec("post_id", ParamType.STRING, "目标巨博 id（comment / like 必填）"),
-            ParamSpec("image_path", ParamType.STRING, "配图本地路径或 content:// URI（仅 post 支持，可选一张）")
+            ParamSpec("content", ParamType.STRING, "巨博正文（post）或评论内容（comment）；带图时正文可留空（纯图巨博/纯图评论）"),
+            ParamSpec("post_id", ParamType.STRING, "目标巨博数字 id（comment / like 必填）"),
+            ParamSpec("image_path", ParamType.STRING, "配图本地路径或 content:// URI：post 可配首张图（更多图用 image_paths），comment 可带 1 张评论图"),
+            ParamSpec("image_paths", ParamType.STRING, "仅 post 可选：多张配图本地路径，用英文逗号分隔（与 image_path 合并，最多 9 张）")
         )
     )
 
     override suspend fun runZChat(params: Map<String, Any>, context: ToolContext, username: String, password: String): ToolResult {
         val action = strParam(params, "action")
         val content = strParam(params, "content").take(3000)
-        val postId = strParam(params, "post_id")
-        val imagePath = strParam(params, "image_path")
+        val postId = strParam(params, "post_id").trim()
+        val imagePath = strParam(params, "image_path").trim()
 
         val session = when (val s = client.ensureSession(username, password)) {
             is Outcome.Success -> s.value
             is Outcome.Failure -> return err(s.reason)
         }
         if (session.muted) {
-            return err("账号处于禁言中（muteUntil=${session.muteUntil}），服务端拒绝写操作，本次未提交。")
+            return err("账号处于禁言中（muteUntil=${session.muteUntil.ifBlank { "未知" }}），服务端拒绝写操作，本次未提交。")
         }
 
-        when (action) {
+        suspend fun uploadOne(path: String, label: String): String? {
+            context.progressCallback?.invoke(0.3f, "上传$label 到 ZChat…")
+            return when (val up = client.uploadJuboImage(path, username, password)) {
+                is Outcome.Success -> up.value
+                is Outcome.Failure -> null
+            }
+        }
+
+        return when (action) {
             "like" -> {
-                require(postId.isNotBlank()) { "action=like 需要传 post_id（巨博 id）。" }
-                val form = mapOf("id" to postId, "jubo_id" to postId, "post_id" to postId)
-                return report("jubo_like", client.callAction("jubo_like", form, true, username, password))
-            }
-            "comment" -> {
-                require(postId.isNotBlank() && content.isNotBlank()) { "action=comment 必须提供 post_id 与 content。" }
-                val form = mapOf("id" to postId, "jubo_id" to postId, "post_id" to postId, "content" to content, "text" to content)
-                return report("jubo_comment", client.callAction("jubo_comment", form, true, username, password))
-            }
-            "post" -> {
-                require(content.isNotBlank() || imagePath.isNotBlank()) { "发巨博至少需要正文 content 或配图 image_path。" }
-                var imageUrl = ""
-                if (imagePath.isNotBlank()) {
-                    context.progressCallback?.invoke(0.3f, "上传巨博配图…")
-                    imageUrl = when (val up = client.uploadJuboImage(imagePath, username, password)) {
-                        is Outcome.Success -> up.value
-                        is Outcome.Failure -> return err(up.reason)
+                require(postId.isNotBlank()) { "action=like 需要传 post_id（巨博数字 id）。" }
+                when (val r = client.callAction("jubo_like", mapOf("id" to postId), true, username, password)) {
+                    is Outcome.Failure -> err(r.reason)
+                    is Outcome.Success -> {
+                        val api = r.value
+                        if (!api.success) return err(juboFailText("jubo_like", api))
+                        val liked = api.data?.optInt("liked", -1)
+                        val likes = api.data?.optInt("likes", -1)
+                        ok("点赞状态已更新（巨博 id=$postId）：当前 liked=${if (liked == 1) "已点赞" else "未点赞/已取消"}，总赞数 likes=$likes。服务端 msg=${client.redact(api.msg).ifBlank { "OK" }}")
                     }
                 }
-                context.progressCallback?.invoke(0.75f, "提交巨博发布…")
-                val form = mutableMapOf(
-                    "content" to content,
-                    "text" to content
-                )
-                if (imageUrl.isNotBlank()) {
-                    val arr = JSONArray().put(imageUrl)
-                    form["images"] = arr.toString()
-                    form["image"] = imageUrl
-                    form["image_url"] = imageUrl
-                }
-                return report("jubo_post", client.callAction("jubo_post", form, true, username, password))
             }
-            else -> return err("不支持的巨博操作：$action（仅支持 post / comment / like）")
+            "comment" -> {
+                require(postId.isNotBlank() && (content.isNotBlank() || imagePath.isNotBlank())) {
+                    "action=comment 需要传 post_id，且 content（评论文字）或 image_path（评论配图）至少填一项。"
+                }
+                var imgUrl = ""
+                if (imagePath.isNotBlank()) {
+                    imgUrl = uploadOne(imagePath, "评论图片") ?: return err("评论图片上传未成功，本次评论已中止未提交（未自动重试）。")
+                }
+                val form = linkedMapOf("id" to postId, "content" to content)
+                if (imgUrl.isNotBlank()) form["image"] = imgUrl
+                when (val r = client.callAction("jubo_comment", form, true, username, password)) {
+                    is Outcome.Failure -> err(r.reason)
+                    is Outcome.Success -> {
+                        val api = r.value
+                        if (!api.success) return err(juboFailText("jubo_comment", api))
+                        val cid = api.data?.optJSONObject("comment")?.opt("id")?.toString().orEmpty()
+                        ok("巨博评论成功（post_id=$postId${if (cid.isNotBlank()) "，评论 id=$cid" else ""}${if (imgUrl.isNotBlank()) "，已带图" else ""}）。服务端 msg=${client.redact(api.msg).ifBlank { "OK" }}")
+                    }
+                }
+            }
+            "post" -> {
+                val allPaths = mutableListOf<String>()
+                if (imagePath.isNotBlank()) allPaths.add(imagePath)
+                strParam(params, "image_paths").split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { allPaths.add(it) }
+                val distinctPaths = allPaths.distinct().take(9)
+                require(content.isNotBlank() || distinctPaths.isNotEmpty()) { "发巨博至少需要正文 content 或配图（image_path / image_paths）。" }
+                val urls = mutableListOf<String>()
+                for ((idx, p) in distinctPaths.withIndex()) {
+                    context.progressCallback?.invoke(0.2f + 0.5f * (idx + 1) / distinctPaths.size, "上传巨博配图 ${idx + 1}/${distinctPaths.size}…")
+                    when (val up = client.uploadJuboImage(p, username, password)) {
+                        is Outcome.Success -> urls.add(up.value)
+                        is Outcome.Failure -> return err("第 ${idx + 1} 张配图上传失败，本次巨博未发布（未自动重试）：${up.reason}")
+                    }
+                }
+                context.progressCallback?.invoke(0.85f, "提交巨博发布…")
+                val form = linkedMapOf("content" to content)
+                if (urls.isNotEmpty()) form["images"] = JSONArray().apply { urls.forEach { put(it) } }.toString()
+                when (val r = client.callAction("jubo_post", form, true, username, password)) {
+                    is Outcome.Failure -> err(r.reason)
+                    is Outcome.Success -> {
+                        val api = r.value
+                        if (!api.success) return err(juboFailText("jubo_post", api))
+                        val newId = api.data?.opt("id")?.toString().orEmpty()
+                        ok(
+                            "巨博发布成功${if (urls.isNotEmpty()) "（含 ${urls.size} 张配图）" else ""}：id=${newId.ifBlank { "见服务端返回" }}。" +
+                                "服务端 msg=${client.redact(api.msg).ifBlank { "OK" }}。" +
+                                "\n可用 zchat_query(query=jubo_detail, target_id=${newId.ifBlank { "<id>" }}) 查看详情与评论。"
+                        )
+                    }
+                }
+            }
+            else -> err("不支持的巨博操作：$action（仅支持 post / comment / like）")
         }
     }
 
-    private fun report(actionName: String, result: Outcome<ZChatClient.ApiResponse>): ToolResult {
-        return when (result) {
-            is Outcome.Failure -> err(result.reason)
-            is Outcome.Success -> {
-                val api = result.value
-                val msg = client.redact(api.msg)
-                val dataStr = client.redact(api.data?.toString())
-                if (!api.success) {
-                    err("巨博操作（$actionName）被服务端拒绝：${msg.ifBlank { "success=false" }}${if (dataStr.isNotBlank()) "\ndata=$dataStr" else ""}")
-                } else {
-                    val d = api.data
-                    val id = d?.opt("id")?.toString() ?: d?.opt("jubo_id")?.toString() ?: d?.opt("post_id")?.toString().orEmpty()
-                    ok(
-                        "服务端返回成功（$actionName）：msg=${msg.ifBlank { "OK" }}" +
-                            (if (id.isNotBlank()) "\n返回 id=$id" else "") +
-                            (if (dataStr.isNotBlank()) "\n服务端 data=$dataStr" else "")
-                    )
-                }
-            }
-        }
+    private fun juboFailText(actionName: String, api: ZChatClient.ApiResponse): String {
+        val msg = client.redact(api.msg).ifBlank { "success=false" }
+        val d = api.data
+        val mutedNow = d?.opt("muted")?.let { it == true || it.toString() == "1" } == true
+        val muteHint = if (mutedNow) {
+            "\n（服务端判定禁言：muteUntil=${d.opt("muteUntil") ?: d.opt("mute_until") ?: ""}，原因=${d.opt("muteReason") ?: d.opt("mute_reason") ?: ""}）"
+        } else ""
+        return "巨博操作（$actionName）被服务端拒绝：$msg$muteHint"
     }
 }
 
@@ -660,9 +771,8 @@ class ZChatMiniAppTool(appContext: Context, repo: ToolSettingsRepository) : Base
                     err("ZChat 服务端拒绝了${if (isPublish) "发布" else "更新"}：msg=${msg.ifBlank { "success=false" }}${if (dataStr.isNotBlank()) "\ndata=$dataStr" else ""}")
                 } else {
                     val d = api.data
-                    val newRid = d?.optString("rid")?.takeIf { it.isNotBlank() }
-                        ?: d?.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "0" }
-                        ?: effectiveRid
+                    // 实测 publish/update 均返回 data.rid（字符串）与 data.id（数字），二者绝不能混用
+                    val newRid = d?.optString("rid")?.takeIf { it.isNotBlank() } ?: effectiveRid
                     workspace.saveMeta(
                         meta.copy(
                             rid = newRid.ifBlank { meta.rid },
@@ -673,7 +783,7 @@ class ZChatMiniAppTool(appContext: Context, repo: ToolSettingsRepository) : Base
                         )
                     )
                     val links = if (newRid.isNotBlank()) {
-                        "\n运行地址：https://zchat.appdoge.cn/miniapp.php?rid=$newRid\n商店页：https://appdoge.cn/mini/$newRid"
+                        "\n运行地址（ZChat 容器页）：https://zchat.appdoge.cn/miniapp.php?rid=$newRid\n静态入口（含 <base> 与官方桥）：https://zchat.appdoge.cn/mini/$newRid/"
                     } else ""
                     ok(
                         "${if (isPublish) "小程序发布成功" else "小程序更新成功"}：名称「$name」，rid=${newRid.ifBlank { "服务端未返回，请用 my_miniapps 查询" }}。\n" +
