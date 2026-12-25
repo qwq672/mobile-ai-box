@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aibox.ui.theme.squircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -273,7 +274,7 @@ fun MarkdownText(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             color = codeBg,
-                            shape = RoundedCornerShape(10.dp)
+                            shape = squircleShape(10.dp)
                         ) {
                             Column(Modifier.padding(8.dp)) {
                                 Text(
@@ -301,7 +302,7 @@ fun MarkdownText(
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 color = codeBg,
-                                shape = RoundedCornerShape(10.dp)
+                                shape = squircleShape(10.dp)
                             ) {
                                 MindMapCanvas(block.code)
                             }
@@ -320,7 +321,7 @@ fun MarkdownText(
                     else -> Surface(
                         modifier = Modifier.fillMaxWidth(),
                         color = codeBg,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = squircleShape(10.dp)
                     ) {
                         Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
                             Row(
@@ -705,7 +706,7 @@ private fun MdTable(block: MdBlock.Table, onAskTerm: (String, String) -> Unit = 
                 .fillMaxWidth()
                 .then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
             color = rowBg,
-            shape = RoundedCornerShape(10.dp)
+            shape = squircleShape(10.dp)
         ) {
             Column(containerFill) {
                 Row(
@@ -776,7 +777,7 @@ private fun HtmlPreview(html: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = RoundedCornerShape(10.dp)
+        shape = squircleShape(10.dp)
     ) {
         Column {
             Text(
@@ -831,7 +832,7 @@ fun ThinkingSection(thinking: String, streaming: Boolean) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(squircleShape(8.dp))
                 .clickable { expanded = !expanded }
                 .padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -935,7 +936,7 @@ private fun StructSteps(code: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(10.dp)
+        shape = squircleShape(10.dp)
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             steps.forEachIndexed { idx, line ->
@@ -979,7 +980,7 @@ private fun StructCompare(code: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(10.dp)
+        shape = squircleShape(10.dp)
     ) {
         Column(Modifier.padding(12.dp)) {
             rows.forEachIndexed { idx, cells ->
@@ -1018,7 +1019,7 @@ private fun StructProsCons(code: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(10.dp)
+        shape = squircleShape(10.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -1455,7 +1456,7 @@ private fun MdImage(block: MdBlock.Image) {
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 320.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(squircleShape(10.dp))
                 .clickable { viewerOpen = true }
         )
         if (viewerOpen) {

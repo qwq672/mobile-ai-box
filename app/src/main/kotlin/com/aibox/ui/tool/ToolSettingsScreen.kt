@@ -62,6 +62,7 @@ import com.aibox.ui.components.unified.UnifiedSwitch
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
+import com.aibox.ui.theme.squircleShape
 
 /**
  * 工具调用设置页（B7 工具设置面板）。
@@ -616,7 +617,7 @@ private fun CategoryTag(category: ToolCategory) {
     }
     androidx.compose.material3.Surface(
         color = color.copy(alpha = 0.12f),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(DesignTokens.radiusSmall)
+        shape = squircleShape(DesignTokens.radiusSmall)
     ) {
         Text(
             text = text,

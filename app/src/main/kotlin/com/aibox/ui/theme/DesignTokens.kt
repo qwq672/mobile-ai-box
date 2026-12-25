@@ -60,11 +60,19 @@ object DesignTokens {
     /** 24dp。超大圆角，用于底部弹片 / 大圆卡片。 */
     val radiusXLarge: Dp = 24.dp
 
-    /** 预先实例化的圆角 Shape，避免每帧重建 [RoundedCornerShape]。 */
-    val shapeSmall = RoundedCornerShape(radiusSmall)
-    val shapeMedium = RoundedCornerShape(radiusMedium)
-    val shapeLarge = RoundedCornerShape(radiusLarge)
-    val shapeXLarge = RoundedCornerShape(radiusXLarge)
+    /**
+     * 预先实例化的连续圆角 Shape，避免每帧重建。
+     * 静态 token 不跟随全局圆角倍率；需要响应「方正/默认/圆润」设置时请改用
+     * [squircleShape] 或 [rememberSquircle]。
+     */
+    val shapeSmall: androidx.compose.ui.graphics.Shape =
+        SquircleShape(radiusSmall, squircleExponentFor(radiusSmall, 1f))
+    val shapeMedium: androidx.compose.ui.graphics.Shape =
+        SquircleShape(radiusMedium, squircleExponentFor(radiusMedium, 1f))
+    val shapeLarge: androidx.compose.ui.graphics.Shape =
+        SquircleShape(radiusLarge, squircleExponentFor(radiusLarge, 1f))
+    val shapeXLarge: androidx.compose.ui.graphics.Shape =
+        SquircleShape(radiusXLarge, squircleExponentFor(radiusXLarge, 1f))
 
     // ---------- 阴影 ----------
     /** 0dp。无阴影（用于扁平卡片）。 */
@@ -89,12 +97,13 @@ object DesignTokens {
     const val durationEmphasis: Int = 340
 
     // ---------- 圆角（概念稿：交互控件胶囊、内容块 18dp） ----------
-    /** 胶囊圆角，用于 chip / 模型切换入口 / 输入框等交互控件。 */
+    /** 全胶囊圆角：仅用于 50% 半圆控件（Switch 轨道 / SegmentedButton），不参与 squircle。 */
     val radiusControl: Dp = 999.dp
     val shapeControl = RoundedCornerShape(radiusControl)
     /** 18dp。内容块 / 卡片圆角（概念稿 --r-card）。 */
     val radiusCard: Dp = 18.dp
-    val shapeCard = RoundedCornerShape(radiusCard)
+    val shapeCard: androidx.compose.ui.graphics.Shape =
+        SquircleShape(radiusCard, squircleExponentFor(radiusCard, 1f))
 
     // ---------- 缓动函数 ----------
     /** Material 标准缓动。多数场景默认使用。 */

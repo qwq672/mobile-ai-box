@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aibox.ui.theme.squircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.Icon
@@ -69,7 +69,7 @@ fun ImageThumbGrid(
                 Box(
                     Modifier
                         .size(88.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(squircleShape(10.dp))
                         .clickable { previewPath = path },
                     contentAlignment = Alignment.Center
                 ) {

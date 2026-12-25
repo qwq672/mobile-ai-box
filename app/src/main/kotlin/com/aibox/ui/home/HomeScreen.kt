@@ -60,8 +60,13 @@ import com.aibox.ui.thermal.ThermalMonitorCard
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
+import com.aibox.ui.theme.GLASS_OFF
+import com.aibox.ui.theme.LocalGlassMode
 import com.aibox.ui.theme.edgeHighlight
+import com.aibox.ui.theme.glassSource
+import com.aibox.ui.theme.glassSurface
 import com.aibox.ui.theme.hairlineBrush
+import com.aibox.ui.theme.rememberAIBoxHazeState
 import com.aibox.ui.theme.squircleTileShape
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -137,9 +142,32 @@ fun HomeScreen(
         value = label
     }
 
-    Scaffold(
-        topBar = {
+    val hazeState = rememberAIBoxHazeState()
+    val glassMode = LocalGlassMode.current
+    val hazeEnabled = glassMode != GLASS_OFF
+
+    Box(Modifier.fillMaxSize()) {
+        // 背景与滚动内容分别是模糊源；玻璃顶栏在它们之上，不会模糊到自身
+        Box(
+            Modifier
+                .fillMaxSize()
+                .homeBackdrop()
+                .glassSource(hazeState, hazeEnabled)
+        )
+        Scaffold(
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            topBar = {
             TopAppBar(
+                modifier = Modifier.glassSurface(
+                    state = hazeState,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
+                    fallbackColor = Colors.surfaceContainerLow,
+                    mode = glassMode
+                ),
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    scrolledContainerColor = androidx.compose.ui.graphics.Color.Transparent
+                ),
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
                         Icon(Icons.Outlined.Menu, contentDescription = "菜单")
@@ -180,7 +208,8 @@ fun HomeScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner),
+                .padding(inner)
+                .glassSource(hazeState, hazeEnabled),
             state = listState,
             // P6：全局左右 20dp 基准，整页对齐到同一条竖线（概念稿 note 15）
             contentPadding = PaddingValues(
@@ -189,9 +218,9 @@ fun HomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing20)
         ) {
-            // ============== 0. 问候卡片（时段问候 + 线性符号 + 轮换建议） ==============
+            // ============== 0. 背景图上的左对齐问候（无卡片外框） ==============
             item(key = "greeting") {
-                GreetingCard()
+                GreetingHeader(Modifier.padding(top = DesignTokens.spacing24, bottom = DesignTokens.spacing8))
             }
 
             // ============== 1. 快捷方式区（实时状态条已并入底部设备状态卡，去重） ==============
@@ -292,6 +321,7 @@ fun HomeScreen(
             item(key = "bottom_spacer") {
                 Spacer(Modifier.height(DesignTokens.spacing24))
             }
+        }
         }
     }
 }

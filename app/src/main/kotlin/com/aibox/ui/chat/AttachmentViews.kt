@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aibox.ui.theme.squircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
@@ -66,7 +66,7 @@ fun PendingAttachmentBar(
                     Box(
                         Modifier
                             .size(52.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(squircleShape(10.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                         contentAlignment = Alignment.Center
                     ) {
@@ -74,7 +74,7 @@ fun PendingAttachmentBar(
                     }
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = squircleShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
                         Row(
@@ -140,7 +140,7 @@ fun MessageAttachments(
                         Modifier
                             .widthIn(max = 160.dp)
                             .height(120.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(squircleShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     ) {
                         AttachmentImage(img, Modifier.fillMaxSize())
@@ -150,7 +150,7 @@ fun MessageAttachments(
         }
         files.forEach { f ->
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = squircleShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest
             ) {
                 Row(

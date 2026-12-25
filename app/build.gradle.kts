@@ -42,8 +42,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 26122416
-        versionName = "v261224-16"
+        versionCode = 26122417
+        versionName = "v261224-17"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())
@@ -196,6 +196,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
+    // 顶栏与浮层轻磨砂玻璃（haze 1.1.1 对应 Compose 1.7.x / Kotlin 2.0.21，兼容本项目 Kotlin 2.0.20）
+    implementation("dev.chrisbanes.haze:haze:1.1.1")
 
     implementation("androidx.navigation:navigation-compose:2.8.1")
 

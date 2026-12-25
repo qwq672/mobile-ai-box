@@ -39,6 +39,8 @@ class SettingsViewModel : ViewModel() {
         // 外观：自定义主色（"dynamic" 或 #RRGGBB）与全局圆角倍率
         val accentColor: String = "dynamic",
         val cornerScale: Float = 1f,
+        /** 磨砂玻璃档位：0=关闭 / 1=标准（默认）/ 2=通透 */
+        val glassMode: Int = 1,
         // 消息呈现：true = 文档流（助手无气泡），false = 双方气泡
         val chatDocStyle: Boolean = true,
         /** 输入框回车行为：true = 回车发送，false = 回车换行（默认）。 */
@@ -142,6 +144,11 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch {
             container.settingsRepository.cornerScale.collectLatest {
                 _ui.value = _ui.value.copy(cornerScale = it)
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.glassMode.collectLatest {
+                _ui.value = _ui.value.copy(glassMode = it)
             }
         }
         viewModelScope.launch {
@@ -388,6 +395,10 @@ class SettingsViewModel : ViewModel() {
 
     fun onCornerScaleChange(scale: Float) {
         viewModelScope.launch { container.settingsRepository.setCornerScale(scale) }
+    }
+
+    fun onGlassModeChange(mode: Int) {
+        viewModelScope.launch { container.settingsRepository.setGlassMode(mode) }
     }
 
     fun onChatDocStyleChange(on: Boolean) {

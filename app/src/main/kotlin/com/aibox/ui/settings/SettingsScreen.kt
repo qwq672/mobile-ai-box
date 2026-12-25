@@ -436,6 +436,27 @@ fun SettingsScreen(
                             HelpText("统一调整气泡、卡片、输入框的圆角；0.5x 更方正，1.6x 更圆润。")
                         }
                         CardDivider()
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text(
+                                "磨砂玻璃",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                val opts = listOf(0 to "关闭", 1 to "标准", 2 to "通透")
+                                opts.forEachIndexed { i, (id, label) ->
+                                    SegmentedButton(
+                                        selected = ui.glassMode == id,
+                                        onClick = { vm.onGlassModeChange(id) },
+                                        shape = SegmentedButtonDefaults.itemShape(i, opts.size)
+                                    ) { Text(label) }
+                                }
+                            }
+                            Spacer(Modifier.size(6.dp))
+                            HelpText("仅对顶栏与悬浮输入条做轻磨砂，静态卡片不做；Android 12 以下自动退回半透明实色。")
+                        }
+                        CardDivider()
                         SwitchRow(
                             title = "减弱动态效果",
                             subtitle = "关闭打字机缓冲、呼吸光标与滚动/高度动画，回复逐 token 直出；对动画敏感或追求更低功耗时建议开启",

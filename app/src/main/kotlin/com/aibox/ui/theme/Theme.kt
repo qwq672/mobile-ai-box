@@ -110,11 +110,11 @@ private val DarkColors = darkColorScheme(
  * 形成 8/12/16/24/32 的标准梯度。避免"24 与 28 混用"，同时不造成整体变方。
  */
 private fun appShapes(scale: Float): Shapes = Shapes(
-    extraSmall = RoundedCornerShape((8 * scale).dp),
-    small = RoundedCornerShape((12 * scale).dp),
-    medium = RoundedCornerShape((16 * scale).dp),
-    large = RoundedCornerShape((24 * scale).dp),
-    extraLarge = RoundedCornerShape((32 * scale).dp)
+    extraSmall = SquircleShape(8.dp * scale, squircleExponentFor(8.dp, scale)),
+    small = SquircleShape(12.dp * scale, squircleExponentFor(12.dp, scale)),
+    medium = SquircleShape(16.dp * scale, squircleExponentFor(16.dp, scale)),
+    large = SquircleShape(24.dp * scale, squircleExponentFor(24.dp, scale)),
+    extraLarge = SquircleShape(32.dp * scale, squircleExponentFor(32.dp, scale))
 )
 
 /**
@@ -302,6 +302,7 @@ fun AIBoxTheme(
     accentColor: String = "dynamic",
     cornerScale: Float = 1f,
     neutralTheme: Boolean = false,
+    glassMode: Int = 1,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -347,6 +348,7 @@ fun AIBoxTheme(
 
     CompositionLocalProvider(
         LocalCornerScale provides cornerScale,
+        LocalGlassMode provides glassMode.coerceIn(0, 2),
         LocalNeutralAccents provides neutralAccents,
     ) {
         MaterialTheme(
@@ -371,6 +373,7 @@ fun AIBoxThemeFromSettings(content: @Composable () -> Unit) {
     val accentColor by settings.accentColor.collectAsState(initial = "dynamic")
     val cornerScale by settings.cornerScale.collectAsState(initial = 1f)
     val neutralTheme by settings.neutralTheme.collectAsState(initial = false)
+    val glassMode by settings.glassMode.collectAsState(initial = 1)
 
     val isDark = when (darkThemeMode) {
         "light" -> false
@@ -383,6 +386,7 @@ fun AIBoxThemeFromSettings(content: @Composable () -> Unit) {
         accentColor = accentColor,
         cornerScale = cornerScale,
         neutralTheme = neutralTheme,
+        glassMode = glassMode,
         content = content
     )
 }

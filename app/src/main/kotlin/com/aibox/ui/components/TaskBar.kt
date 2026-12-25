@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.aibox.util.task.TaskCenter
+import com.aibox.ui.theme.squircleShape
 
 /**
  * 任务条宿主：用 Popup 浮在窗口顶部，不占父布局空间，不影响页面测量。
@@ -56,7 +57,7 @@ fun TaskBarHost() {
                         exit = slideOutVertically(animationSpec = tween(150)) { -it } + fadeOut(tween(120))
                     ) {
                         Surface(
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                            shape = squircleShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             tonalElevation = 3.dp,
                             shadowElevation = 2.dp

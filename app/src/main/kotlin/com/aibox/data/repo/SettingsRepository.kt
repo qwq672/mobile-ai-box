@@ -63,6 +63,8 @@ class SettingsRepository(private val context: Context) {
         val ACCENT_COLOR    = stringPreferencesKey("accent_color")
         // 全局圆角倍率（0.5 = 更方正，1.0 = 默认，1.6 = 更圆润）
         val CORNER_SCALE    = stringPreferencesKey("corner_scale")
+        // 磨砂玻璃档位：0=关闭 / 1=标准（默认）/ 2=通透，仅作用于顶栏与浮层
+        val GLASS_MODE      = intPreferencesKey("glass_mode")
         // 思考强度："off" / "low" / "medium" / "high"
         val THINKING_LEVEL  = stringPreferencesKey("thinking_level")
         // 思考模式开关（旧字段，保留兼容：thinking_level 非 off 时视为 true）
@@ -150,6 +152,11 @@ class SettingsRepository(private val context: Context) {
 
     /** 自定义主色："dynamic" 表示跟随系统壁纸，其余为 #RRGGBB。 */
     val accentColor: Flow<String> = context.dataStore.data.map { it[Keys.ACCENT_COLOR] ?: "dynamic" }
+    /** 磨砂玻璃档位：0=关闭 / 1=标准（默认）/ 2=通透。 */
+    val glassMode: Flow<Int> = context.dataStore.data.map {
+        (it[Keys.GLASS_MODE] ?: 1).coerceIn(0, 2)
+    }
+
     /** 全局圆角倍率（0.5 ~ 1.6），默认 1.0。 */
     val cornerScale: Flow<Float> = context.dataStore.data.map {
         (it[Keys.CORNER_SCALE] ?: "1.0").toFloatOrNull()?.coerceIn(0.5f, 1.6f) ?: 1.0f
@@ -308,6 +315,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCornerScale(scale: Float) =
         context.dataStore.edit { it[Keys.CORNER_SCALE] = scale.coerceIn(0.5f, 1.6f).toString() }
+
+    suspend fun setGlassMode(mode: Int) =
+        context.dataStore.edit { it[Keys.GLASS_MODE] = mode.coerceIn(0, 2) }
 
     suspend fun setChatDocStyle(on: Boolean) =
         context.dataStore.edit { it[Keys.CHAT_DOC_STYLE] = on }

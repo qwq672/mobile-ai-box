@@ -15,7 +15,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aibox.ui.theme.squircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -191,7 +191,7 @@ private fun DeviceContextCard(part: MsgPart) {
                     .fillMaxWidth()
                     .background(
                         MaterialTheme.colorScheme.surfaceContainerLow,
-                        RoundedCornerShape(10.dp)
+                        squircleShape(10.dp)
                     )
                     .clickable {
                         runCatching {
@@ -223,7 +223,7 @@ private fun DeviceContextCard(part: MsgPart) {
                     .fillMaxWidth()
                     .background(
                         MaterialTheme.colorScheme.surfaceContainerLow,
-                        RoundedCornerShape(10.dp)
+                        squircleShape(10.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

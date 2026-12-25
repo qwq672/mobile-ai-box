@@ -1,6 +1,9 @@
 package com.aibox.ui.theme
 
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -31,49 +34,77 @@ import kotlin.math.sin
  * 普通圆角乘倍率时小圆角会被乘没、大圆角会乘炸，超椭圆则通过指数变化实现
  * "方是真方、圆不胶囊化"，且嵌套时两条超椭圆即使不同心也不会出现弧线打架的硬切点。
  *
- * 用途约定（AIBox 形状体系）：
- * - **容器级**（卡片 / 工作台宫格 / 聊天气泡 / 设置分组 / 底部面板）使用 squircle；
- * - **控件级**（chip / 按钮 / 输入框 / 胶囊）仍用普通圆角或全胶囊，小尺寸下 squircle 无收益。
+ * 用途约定（AIBox 形状体系，2026-12-24 统一）：
+ * - **所有圆角矩形**（卡片 / 宫格 / 聊天气泡 / 设置分组 / 按钮 / 输入框 / chip / 底部面板）
+ *   统一使用 squircle，半径各自独立，指数随半径自适应（见 [squircleExponentFor]）；
+ * - **圆形元素**（头像 / 圆点 / 圆形滑块）与**全胶囊**（50%，如 Switch 轨道）保留半圆，
+ *   它们本就不是圆角矩形，不参与 squircle。
  */
-class SquircleShape(
-    /** 角部伸展半径（外接圆角矩形的等效圆角半径）。 */
-    private val cornerRadius: Dp,
+class SquircleShape private constructor(
+    private val topLeft: Dp,
+    private val topRight: Dp,
+    private val bottomRight: Dp,
+    private val bottomLeft: Dp,
     /** 超椭圆指数。2 = 圆；4.5 ≈ iOS 连续曲率观感；≥12 视觉上接近直角。 */
-    private val exponent: Float = DEFAULT_EXPONENT,
-    /** 仅顶部两角连续曲率（底部面板用），底部保持直角贴边。 */
-    private val topCornersOnly: Boolean = false
-) : Shape {
+    private val exponent: Float
+) : CornerBasedShape(
+    topStart = CornerSize(topLeft),
+    topEnd = CornerSize(topRight),
+    bottomEnd = CornerSize(bottomRight),
+    bottomStart = CornerSize(bottomLeft)
+) {
+    /** 统一四角半径。 */
+    constructor(
+        cornerRadius: Dp,
+        exponent: Float = DEFAULT_EXPONENT,
+        topCornersOnly: Boolean = false,
+        tailRadius: Dp = cornerRadius,
+        tailAtEnd: Boolean = true
+    ) : this(
+        topLeft = cornerRadius,
+        topRight = cornerRadius,
+        bottomRight = if (topCornersOnly) 0.dp else if (tailAtEnd) tailRadius else cornerRadius,
+        bottomLeft = if (topCornersOnly) 0.dp else if (tailAtEnd) cornerRadius else tailRadius,
+        exponent = exponent
+    )
 
+    /** CornerBasedShape 传入的四角已按 LayoutDirection 归一为几何左上/右上/右下/左下。 */
     override fun createOutline(
         size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density
+        topStart: Float,
+        topEnd: Float,
+        bottomEnd: Float,
+        bottomStart: Float,
+        layoutDirection: LayoutDirection
     ): Outline {
         val w = size.width
         val h = size.height
-        if (w <= 0f || h <= 0f) return Outline.Rectangle(Rect(0f, 0f, w, h))
-        val r = with(density) { cornerRadius.toPx() }
-            .coerceIn(0f, min(w, h) / 2f)
-        if (r <= 0f || exponent >= 12f) return Outline.Rectangle(Rect(0f, 0f, w, h))
+        if (w <= 0f || h <= 0f || exponent >= 12f) {
+            return Outline.Rectangle(Rect(0f, 0f, w, h))
+        }
+        val maxR = min(w, h) / 2f
+        val rTL = topStart.coerceIn(0f, maxR)
+        val rTR = topEnd.coerceIn(0f, maxR)
+        val rBR = bottomEnd.coerceIn(0f, maxR)
+        val rBL = bottomStart.coerceIn(0f, maxR)
+        if (rTL <= 0f && rTR <= 0f && rBR <= 0f && rBL <= 0f) {
+            return Outline.Rectangle(Rect(0f, 0f, w, h))
+        }
 
         val p = 2f / exponent
         val segments = 24 // 每个角采样段数；24 段在手机上肉眼无可辨折线
-
-        val rBottom = if (topCornersOnly) 0f else r
         val path = Path()
-        path.moveTo(r, 0f)
+        path.moveTo(rTR, 0f)
 
-        // 四角（顺时针）：右上 → 右下 → 左下 → 左上；各自带独立半径（顶部模式时底角为 0）
-        // 数组：cx, cy, startAngle, endAngle, cornerRadius
+        // 四角（顺时针）：右上 → 右下 → 左下 → 左上，各自独立半径
         val corners = arrayOf(
-            floatArrayOf(w - r, r, -Math.PI.toFloat() / 2f, 0f, r),
-            floatArrayOf(w - rBottom, h - rBottom, 0f, Math.PI.toFloat() / 2f, rBottom),
-            floatArrayOf(rBottom, h - rBottom, Math.PI.toFloat() / 2f, Math.PI.toFloat(), rBottom),
-            floatArrayOf(r, r, Math.PI.toFloat(), Math.PI.toFloat() * 1.5f, r),
+            floatArrayOf(w - rTR, rTR, -Math.PI.toFloat() / 2f, 0f, rTR),
+            floatArrayOf(w - rBR, h - rBR, 0f, Math.PI.toFloat() / 2f, rBR),
+            floatArrayOf(rBL, h - rBL, Math.PI.toFloat() / 2f, Math.PI.toFloat(), rBL),
+            floatArrayOf(rTL, rTL, Math.PI.toFloat(), Math.PI.toFloat() * 1.5f, rTL),
         )
         for ((cx, cy, start, end, cr) in corners) {
             if (cr <= 0f) {
-                // 直角角：直接连到角的转折点
                 path.lineTo(cx, cy)
                 continue
             }
@@ -91,15 +122,29 @@ class SquircleShape(
         return Outline.Generic(path)
     }
 
-    override fun equals(other: Any?): Boolean =
-        other is SquircleShape && other.cornerRadius == cornerRadius &&
-            other.exponent == exponent && other.topCornersOnly == topCornersOnly
+    override fun copy(
+        topStart: CornerSize,
+        topEnd: CornerSize,
+        bottomEnd: CornerSize,
+        bottomStart: CornerSize
+    ): CornerBasedShape = this
 
-    override fun hashCode(): Int =
-        31 * (31 * cornerRadius.hashCode() + exponent.hashCode()) + topCornersOnly.hashCode()
+    override fun equals(other: Any?): Boolean =
+        other is SquircleShape && other.topLeft == topLeft && other.topRight == topRight &&
+            other.bottomRight == bottomRight && other.bottomLeft == bottomLeft &&
+            other.exponent == exponent
+
+    override fun hashCode(): Int {
+        var result = topLeft.hashCode()
+        result = 31 * result + topRight.hashCode()
+        result = 31 * result + bottomRight.hashCode()
+        result = 31 * result + bottomLeft.hashCode()
+        result = 31 * result + exponent.hashCode()
+        return result
+    }
 
     override fun toString(): String =
-        "SquircleShape(radius=$cornerRadius, n=$exponent, topOnly=$topCornersOnly)"
+        "SquircleShape(TL=$topLeft, TR=$topRight, BR=$bottomRight, BL=$bottomLeft, n=$exponent)"
 
     companion object {
         const val DEFAULT_EXPONENT = 4.5f
@@ -107,20 +152,44 @@ class SquircleShape(
 }
 
 /**
- * 取一个跟随全局圆角倍率的 squircle Shape。
+ * 半径 → 超椭圆指数的自适应映射。
+ *
+ * 统一采用连续圆角，但不同半径需要各自的曲率才好看：
+ * - r ≤ 8dp  → n = 2（干净退回普通圆角，小按钮/小标签不显方钝）；
+ * - r ≥ 18dp → n = 4.5（完整 iOS 连续曲率观感，大卡片/面板）；
+ * - 中间线性过渡；再乘全局倍率 `scale^-1.5`（方正档更方、圆润档更圆）。
+ *
+ * 注意：本函数只管指数，不动调用方各自的半径。
+ */
+internal fun squircleExponentFor(radius: Dp, scale: Float): Float {
+    val baseN = 2f + 2.5f * ((radius.value - 8f) / 10f).coerceIn(0f, 1f)
+    return (baseN / scale.pow(1.5f)).coerceIn(2.0f, 12f)
+}
+
+/**
+ * 取一个跟随全局圆角倍率的 squircle Shape（带 remember）。
  *
  * 倍率映射（与「方正 / 默认 / 圆润」语义对应）：
  * - 半径：r' = r × scale
- * - 指数：n' = 4.5 / scale^1.5 —— scale 0.5x → n≈12.7（近直角，方正档）；
- *   1.0x → 4.5（默认）；1.6x → n≈2.2（圆润档，仍不胶囊化）
+ * - 指数：见 [squircleExponentFor]
  */
 @Composable
 fun rememberSquircle(radius: Dp): Shape {
     val scale = LocalCornerScale.current
     return remember(radius, scale) {
-        val n = (SquircleShape.DEFAULT_EXPONENT / scale.pow(1.5f)).coerceIn(2.2f, 12f)
-        SquircleShape(radius * scale, n)
+        SquircleShape(radius * scale, squircleExponentFor(radius, scale))
     }
+}
+
+/**
+ * 取一个跟随全局圆角倍率的 squircle Shape（不做 remember，可用于条件分支或极度轻量场景）。
+ * Shape 构造本身只是几个浮点数，开销可忽略。
+ */
+@Composable
+@ReadOnlyComposable
+fun squircleShape(radius: Dp, topCornersOnly: Boolean = false): Shape {
+    val scale = LocalCornerScale.current
+    return SquircleShape(radius * scale, squircleExponentFor(radius, scale), topCornersOnly)
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +222,22 @@ fun innerRadius(outer: Dp, padding: Dp): Dp = (outer - padding).coerceAtLeast(0.
 fun contentInset(cornerRadius: Dp): Dp =
     max(16.dp.value, cornerRadius.value * LocalCornerScale.current * 0.45f).dp
 
+/**
+ * 聊天气泡的连续圆角形状：三角大圆角 + 一角小"尾巴"，跟随全局圆角倍率。
+ * [radius] / [tailRadius] 传基准值（如 18.dp / 5.dp），由本函数乘倍率并算指数。
+ */
+@Composable
+@ReadOnlyComposable
+fun squircleBubbleShape(radius: Dp, tailRadius: Dp, tailAtEnd: Boolean): Shape {
+    val scale = LocalCornerScale.current
+    return SquircleShape(
+        cornerRadius = radius * scale,
+        exponent = squircleExponentFor(radius, scale),
+        tailRadius = tailRadius * scale,
+        tailAtEnd = tailAtEnd
+    )
+}
+
 /** 语义化容器形状：内容卡片（默认 18dp 基准，跟随倍率）。 */
 @Composable
 fun squircleCardShape(): Shape = rememberSquircle(DesignTokens.radiusCard)
@@ -170,7 +255,10 @@ fun squircleTileShape(): Shape = rememberSquircle(DesignTokens.radiusLarge)
 fun squircleSheetShape(): Shape {
     val scale = LocalCornerScale.current
     return remember(scale) {
-        val n = (SquircleShape.DEFAULT_EXPONENT / scale.pow(1.5f)).coerceIn(2.2f, 12f)
-        SquircleShape(DesignTokens.radiusXLarge * scale, n, topCornersOnly = true)
+        SquircleShape(
+            cornerRadius = DesignTokens.radiusXLarge * scale,
+            exponent = squircleExponentFor(DesignTokens.radiusXLarge, scale),
+            topCornersOnly = true
+        )
     }
 }

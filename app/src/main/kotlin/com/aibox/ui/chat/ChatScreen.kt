@@ -149,11 +149,24 @@ import com.aibox.data.model.ChatAttachment
 import com.aibox.data.model.MsgPart
 import com.aibox.ui.shortcut.ShortcutEditorLauncher
 import com.aibox.ui.components.unified.AIBoxSheet
+import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.LocalCornerScale
+import com.aibox.ui.theme.GLASS_OFF
+import com.aibox.ui.theme.LocalGlassMode
 import com.aibox.ui.theme.ambientWarmGlow
 import com.aibox.ui.theme.contentInset
+import com.aibox.ui.theme.dayPeriodOf
+import com.aibox.ui.theme.greetingFor
 import com.aibox.ui.theme.edgeHighlight
+import com.aibox.ui.theme.SquircleShape
+import com.aibox.ui.theme.glassSource
+import com.aibox.ui.theme.glassSurface
 import com.aibox.ui.theme.hairlineBrush
+import com.aibox.ui.theme.rememberAIBoxHazeState
+import com.aibox.ui.theme.squircleBubbleShape
+import com.aibox.ui.theme.squircleExponentFor
+import com.aibox.ui.theme.Type
+import com.aibox.ui.theme.squircleShape
 import com.aibox.ui.tool.ToolConfirmDialog
 import com.aibox.util.skinFeel
 import kotlinx.coroutines.delay
@@ -384,9 +397,24 @@ fun ChatScreen(
             }
     }
 
+    val hazeState = rememberAIBoxHazeState()
+    val glassMode = LocalGlassMode.current
+
     Scaffold(
+        modifier = Modifier.background(MaterialTheme.colorScheme.background),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+                modifier = Modifier.glassSurface(
+                    state = hazeState,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    mode = glassMode
+                ),
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    scrolledContainerColor = androidx.compose.ui.graphics.Color.Transparent
+                ),
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
                         Icon(Icons.Outlined.Menu, contentDescription = "菜单")
@@ -441,7 +469,7 @@ fun ChatScreen(
                         }
                         Text(
                             title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = Type.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.SemiBold,
@@ -603,7 +631,9 @@ fun ChatScreen(
                     }
                     else -> {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .glassSource(hazeState, glassMode != GLASS_OFF),
                             state = listState,
                             // P5 统一边距基准：正文左右 20dp（别家量级），与输入区/页脚对齐同一条竖线
                             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
@@ -763,6 +793,8 @@ fun ChatScreen(
                 voiceText = voiceText,
                 onVoiceConsumed = { voiceText = null },
                 enterToSend = ui.enterToSend,
+                hazeState = hazeState,
+                glassMode = glassMode,
                 modifier = Modifier.graphicsLayer {
                     alpha = composerProgress
                     translationY = (1f - composerProgress) * 26f
@@ -1414,45 +1446,52 @@ private fun EmptyModelState() {
     }
 }
 
-/** 空会话问候池：轮换展示，避免每次进来都是同一句。 */
-private val CHAT_GREETINGS = listOf(
-    "嗨！今天想聊些什么？",
-    "聊点啥？",
-    "今天又想聊啥了？",
-    "有什么想说的？",
-    "我在，说说看？",
-    "想聊点正经的，还是随便扯扯？",
-    "今天想解决什么问题？",
-    "要不要聊聊你最近在想的事？",
-    "有需要我搭把手的地方吗？",
-    "来，随便开个头。",
-    "今天有什么新鲜事？",
-    "想聊什么都可以。"
-)
-
-/** 空会话建议池（18 条，每条独立随机抽取展示，无定时轮播）。 */
+/**
+ * 空会话建议池（30 条，全部自包含，适合第一次对话 / 任务开始）。
+ *
+ * 剔除"把这段话改写""这段代码哪里有问题""解释一下这件事"等依赖上文的句子，
+ * 并加入"最近有啥事"这类真正适合开场的闲聊。每次进入随机抽 3 条，无定时轮播。
+ */
 private val CHAT_SUGGESTIONS = listOf(
+    "最近有啥事",
+    "今天有什么值得聊的？",
+    "给我讲个冷知识吧",
     "用三句话介绍一下你自己",
-    "帮我列出今天的待办清单",
+    "聊聊你最擅长的三件事",
+    "帮我列一份今天的待办清单",
+    "把一件复杂的事拆成小步骤",
     "用通俗的话解释一下 MoE 模型",
-    "把这段话改写得更简洁",
-    "帮我写一段周末出行计划",
-    "翻译成英文并润色",
-    "总结一下这段文字的要点",
-    "给我三个标题选项",
     "用一个比喻解释注意力机制",
+    "什么是本地推理，和云端有什么不一样？",
+    "帮我写一段周末出行计划",
+    "给我三个标题选项：关于秋天的短句",
     "帮我写一封请假邮件",
-    "这段代码可能哪里有问题",
-    "推荐三本入门书",
+    "推荐三本入门书，附一句话理由",
     "我想练口语，陪我聊两句",
-    "把这段需求拆成任务列表",
     "帮我想几个产品名字",
-    "用表格对比一下 A 和 B",
+    "用表格对比一下 A 和 B 方案",
     "帮我安排一个番茄钟计划",
-    "解释一下这件事为什么会这样"
+    "为什么手机跑大模型会发热？",
+    "给我一个提高专注力的小方法",
+    "想学一个新技能，从哪开始？",
+    "帮我把一个模糊的想法理清楚",
+    "写一首关于夜晚的短诗",
+    "给我讲个睡前小故事",
+    "如果明天只有一件事要做，该做什么？",
+    "帮我想几个周末不外出也能做的事",
+    "给我一份简单的自我介绍模板",
+    "聊聊最近让你觉得有意思的事",
+    "我想认真聊会儿，帮我开个头",
+    "随便问点什么，陪我打发会儿时间"
 )
 
-/** 空会话：居中问候 + 建议提问（参考 Gemini / DeepSeek 的起始页）。 */
+/**
+ * 空会话：左对齐时段问候 + 靠左建议（2026-12-24）。
+ *
+ * 与消息流共用同一条 20dp 左基线、从顶部起始，去掉中央图标与居中排布——
+ * 空态即"对话的第一条内容"，发出第一句时只是往下续，不发生页面跳变。
+ * 问候与主页共用 [greetingFor] 成对语料，标点按语气：逗号等你接，句号带主张。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EmptyChatState(
@@ -1463,8 +1502,8 @@ private fun EmptyChatState(
     characterEmoji: String = "",
     personaName: String = ""
 ) {
-    // 三条建议各自独立随机、互不绑定；进入空会话抽一次，刷新本页即可换一批。
-    // 不做定时轮播——用户不该盯着屏幕等它变，也不该整组翻页。
+    val period = dayPeriodOf(java.time.LocalDateTime.now().hour)
+    val pair = remember(period) { greetingFor(period) }
     val suggestions = remember(characterName) {
         if (characterName.isNotBlank()) {
             listOf("你好呀", "我们聊聊吧", "今天过得怎么样？")
@@ -1472,78 +1511,78 @@ private fun EmptyChatState(
             CHAT_SUGGESTIONS.shuffled().take(3)
         }
     }
-    val randomGreeting = remember { CHAT_GREETINGS.random() }
-    val title = greeting.ifBlank { randomGreeting }
-    val subtitle = if (characterName.isNotBlank()) {
+    val roleSubtitle = if (characterName.isNotBlank()) {
         buildString {
             append("正在扮演 $characterName")
             if (personaName.isNotBlank()) append(" · 你是 $personaName")
         }
     } else ""
+
     Column(
         // 暖色氛围光：空态是全屏唯一"无内容区域"，也是 AIBox 唯一的色彩签名
-        // （晚霞橙，alpha ≤0.08——注意到才发现的档位；有消息后即被内容盖掉）
         modifier = modifier
             .ambientWarmGlow()
-            .padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .padding(start = DesignTokens.spacing20, end = DesignTokens.spacing20, top = 96.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.Top
     ) {
-        // 中央符号：干净线性符号，不套"灰圆 + 默认头像"外观
-        Box(contentAlignment = Alignment.Center) {
+        if (greeting.isNotBlank()) {
+            // 角色扮演：角色的开场白就是对话第一条消息，靠左自然接续
             if (characterEmoji.isNotBlank()) {
                 Text(characterEmoji, style = MaterialTheme.typography.headlineMedium)
-            } else {
-                Icon(
-                    Icons.Outlined.SmartToy,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(40.dp)
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(
+                greeting,
+                style = Type.headingMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+            if (roleSubtitle.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    roleSubtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center
-        )
-        if (subtitle.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
+        } else {
             Text(
-                subtitle,
-                style = MaterialTheme.typography.labelMedium,
+                pair.headline,
+                style = Type.headingMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                pair.followUp,
+                style = Type.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Spacer(Modifier.height(24.dp))
-        // 建议：带图标的轻 chip，内容宽度、不占通栏，轻、可点、不压屏
+        Spacer(Modifier.height(32.dp))
+        // 建议：与问候同一条左基线的一列可点句子，轻行式，不用按钮壳
         suggestions.forEach { s ->
-            Surface(
-                onClick = { onSuggestion(s) },
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.padding(vertical = 4.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(squircleShape(10.dp))
+                    .clickable(onClick = { onSuggestion(s) })
+                    .padding(horizontal = DesignTokens.spacing8, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Outlined.Bolt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        s,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(16.dp)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                )
+                Spacer(Modifier.width(DesignTokens.spacing12))
+                Text(
+                    text = s,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }
@@ -1563,7 +1602,7 @@ private fun ErrorBar(text: String, onDismiss: () -> Unit) {
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         color = MaterialTheme.colorScheme.errorContainer,
-        shape = RoundedCornerShape(10.dp)
+        shape = squircleShape(10.dp)
     ) {
         Row(
             Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -1700,9 +1739,6 @@ private fun MessageItem(
     val parts = remember(m.content, m.parts) {
         if (m.parts.isNotEmpty()) m.parts else parseTimeline(m.content)
     }
-    val scale = LocalCornerScale.current
-    val bubbleRadius = (18 * scale).toInt().dp
-    val tailRadius = (5 * scale).toInt().coerceAtLeast(2).dp
 
     val longPress = Modifier.combinedClickable(
         onClick = {},
@@ -1728,10 +1764,7 @@ private fun MessageItem(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(
-                            topStart = bubbleRadius, topEnd = bubbleRadius,
-                            bottomEnd = tailRadius, bottomStart = bubbleRadius
-                        ),
+                        shape = squircleBubbleShape(18.dp, 5.dp, tailAtEnd = true),
                         modifier = Modifier
                             .widthIn(max = 340.dp)
                             .then(longPress)
@@ -1784,10 +1817,7 @@ private fun MessageItem(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(
-                            topStart = bubbleRadius, topEnd = bubbleRadius,
-                            bottomEnd = bubbleRadius, bottomStart = tailRadius
-                        ),
+                        shape = squircleBubbleShape(18.dp, 5.dp, tailAtEnd = false),
                         modifier = Modifier
                             .widthIn(max = 340.dp)
                             .then(longPress)
@@ -2108,6 +2138,8 @@ private fun Composer(
     voiceText: String? = null,
     onVoiceConsumed: () -> Unit = {},
     enterToSend: Boolean = false,
+    hazeState: dev.chrisbanes.haze.HazeState? = null,
+    glassMode: Int = 1,
     modifier: Modifier = Modifier
 ) {
     var input by rememberSaveable { mutableStateOf("") }
@@ -2213,15 +2245,31 @@ private fun Composer(
                 animationSpec = InfiniteRepeatableSpec(tween(1400), repeatMode = RepeatMode.Reverse),
                 label = "pulse"
             )
-            val composerShape = RoundedCornerShape(radius)
+            val composerShape: androidx.compose.ui.graphics.Shape = if (expanded) {
+                SquircleShape(radius, squircleExponentFor(24.dp, cornerScale))
+            } else {
+                RoundedCornerShape(50) // 全胶囊例外：收起态是半圆输入条
+            }
+            val composerGlass = if (hazeState != null) {
+                Modifier.glassSurface(
+                    state = hazeState,
+                    shape = composerShape,
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    mode = glassMode
+                )
+            } else {
+                Modifier
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, composerShape)
+                    .border(1.dp, hairlineBrush(), composerShape)
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(composerGlass)
+                    // 流式生成"活性光"叠加在玻璃边缘之上
                     .edgeHighlight(composerShape, alpha = 0.12f * glowAlpha * pulse),
                 shape = composerShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                // 渐变 hairline 替代均匀描边：上实下虚，层次更细腻
-                border = BorderStroke(1.dp, hairlineBrush()),
+                color = androidx.compose.ui.graphics.Color.Transparent,
                 // 浅色主题下 6dp 投影会形成硬边 + 双描边，改为纯边框分层
                 shadowElevation = 0.dp
             ) {
@@ -2512,7 +2560,7 @@ private fun PowerNoticeBanner() {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = squircleShape(12.dp),
         color = if (critical) MaterialTheme.colorScheme.errorContainer
         else MaterialTheme.colorScheme.secondaryContainer
     ) {

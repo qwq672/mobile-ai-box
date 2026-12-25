@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aibox.ui.theme.squircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
@@ -375,7 +376,7 @@ private fun CharacterCard(
     }
     Card(
         modifier = modifier.aspectRatio(2f / 3f),
-        shape = RoundedCornerShape(DesignTokens.radiusLarge),
+        shape = squircleShape(DesignTokens.radiusLarge),
         colors = CardDefaults.cardColors(containerColor = Colors.surfaceContainerLow),
         onClick = onStart
     ) {
@@ -389,7 +390,7 @@ private fun CharacterCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1.6f)
-                    .clip(RoundedCornerShape(DesignTokens.radiusMedium)),
+                    .clip(squircleShape(DesignTokens.radiusMedium)),
                 contentAlignment = Alignment.Center
             ) {
                 if (cardBitmap != null) {
@@ -654,7 +655,7 @@ private fun CharacterEditorPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(DesignTokens.radiusLarge)),
+                    .clip(squircleShape(DesignTokens.radiusLarge)),
                 contentAlignment = Alignment.Center
             ) {
                 if (cardBitmap != null) {

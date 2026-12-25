@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aibox.ui.theme.squircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material3.Icon
@@ -61,7 +61,7 @@ fun ThermalWidget(
             if (onClick != null) Modifier.clickable { onClick() } else Modifier
         ),
         color = bgColor,
-        shape = RoundedCornerShape(DesignTokens.radiusSmall)
+        shape = squircleShape(DesignTokens.radiusSmall)
     ) {
         Row(
             modifier = Modifier.padding(
