@@ -57,7 +57,7 @@ data class CloudConfig(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-        const val DEFAULT_MODEL = "deepseek-chat"
+        const val DEFAULT_MODEL = "deepseek-flash"
     }
 }
 
@@ -82,7 +82,9 @@ data class CloudToolCall(
 data class CloudTurn(
     val content: String,
     val toolCalls: List<CloudToolCall>,
-    val finishReason: String
+    val finishReason: String,
+    /** 上游返回的真实输入 token 数（stream_options.include_usage 或供应商默认下发）；未返回为 0。 */
+    val promptTokens: Int = 0
 )
 
 /**
@@ -100,21 +102,71 @@ data class CloudPreset(
     /** 余额端点相对路径；deepseek=/user/balance（跨域去掉 /v1），openrouter=/auth/key。 */
     val balancePath: String = "",
     /** 供应商自带联网搜索（用于默认勾选能力开关）。 */
-    val builtinWeb: Boolean = false
+    val builtinWeb: Boolean = false,
+    /** 默认是否声明支持视觉（保存到 profile.supportsVision，走真实图片输入链路）。 */
+    val supportsVision: Boolean = false,
+    /** 上下文窗口（tokens），0 表示不自动开启上下文提醒。 */
+    val contextWindowTokens: Int = 0,
+    /** 副标题一句能力摘要。 */
+    val summary: String = "",
+    /** 获取 Key 的控制台地址。 */
+    val keyPortalUrl: String = ""
 )
 
 object CloudPresets {
+    const val AGNES_CN_URL = "https://apihub.agnes-ai.cn/v1"
+    const val AGNES_INTL_URL = "https://apihub.agnes-ai.com/v1"
+
     val all: List<CloudPreset> = listOf(
-        CloudPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-v4-flash",
-            balancePath = "/user/balance"),
-        CloudPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-        CloudPreset("moonshot", "Kimi（Moonshot）", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
-        CloudPreset("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
-        CloudPreset("dashscope", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+        CloudPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash",
+            supportsVision = true,
+            balancePath = "/user/balance",
+            contextWindowTokens = 1000000,
+            summary = "V4.1 多模态 · 深度思考 · 官方余额监控与低额提醒",
+            keyPortalUrl = "https://platform.deepseek.com/api_keys"),
+        CloudPreset("moonshot", "Kimi（Moonshot）", "https://api.moonshot.cn/v1", "kimi-k3",
+            supportsVision = true,
+            contextWindowTokens = 1000000,
+            summary = "K3 原生视觉 · 1M 长上下文 · 工具调用与余额查询",
+            keyPortalUrl = "https://platform.moonshot.cn/console/api-keys"),
+        CloudPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini",
+            supportsVision = true,
+            contextWindowTokens = 128000,
+            summary = "多模态看图 · 原生工具调用 · 思考档位",
+            keyPortalUrl = "https://platform.openai.com/api-keys"),
+        CloudPreset("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct",
+            contextWindowTokens = 32768,
+            summary = "多开源模型聚合 · 原生工具 · 官方余额查询",
+            keyPortalUrl = "https://cloud.siliconflow.cn/account/ak"),
+        CloudPreset("agnes", "Agnes AI", AGNES_CN_URL, "agnes-3.0-flash",
+            supportsVision = true,
+            contextWindowTokens = 524288,
+            summary = "限时免费多模态 · 原生工具 · 512K 长上下文",
+            keyPortalUrl = "https://platform.agnes-ai.cn"),
+        CloudPreset("dashscope", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus",
+            supportsVision = false,
+            contextWindowTokens = 131072,
+            summary = "Qwen 全系列 · 工具调用 · 思考开关",
+            keyPortalUrl = "https://bailian.console.aliyun.com/?apiKey=1#/api-key"),
+        CloudPreset("zhipu", "智谱 GLM（Z.ai）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash",
+            contextWindowTokens = 131072,
+            summary = "GLM 系列 · 工具调用 · OpenAI 兼容",
+            keyPortalUrl = "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"),
         CloudPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini",
-            balancePath = "/auth/key"),
-        CloudPreset("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"),
-        CloudPreset("ollama", "Ollama（本机）", "http://127.0.0.1:11434/v1", "qwen2.5:7b", needsKey = false)
+            balancePath = "/auth/key",
+            supportsVision = true,
+            summary = "全球模型聚合 · 额度查询 · 原生工具",
+            keyPortalUrl = "https://openrouter.ai/keys"),
+        CloudPreset("ollama", "Ollama（本机）", "http://127.0.0.1:11434/v1", "qwen2.5:7b",
+            needsKey = false,
+            contextWindowTokens = 32768,
+            summary = "本机/局域网免 Key · 隐私本地推理",
+            keyPortalUrl = ""),
+        CloudPreset("stepfun", "阶跃 StepFun", "https://api.stepfun.com/v1", "step-3.7-flash",
+            supportsVision = true,
+            contextWindowTokens = 262144,
+            summary = "原生多模态推理 · 工具调用 · 256K 上下文",
+            keyPortalUrl = "https://platform.stepfun.com/")
     )
 
     fun byId(id: String): CloudPreset? = all.firstOrNull { it.id == id }

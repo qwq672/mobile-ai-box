@@ -269,14 +269,15 @@ class InferenceEngine(
         thinkingMode: Boolean,
         onToken: (String) -> Unit,
         onStop: (String) -> Unit,
-        onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { f -> onStop("exception: ${f.providerMessage.ifBlank { f.title }}") }
+        onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { f -> onStop("exception: ${f.providerMessage.ifBlank { f.title }}") },
+        onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> }
     ) {
         // 云端模式优先：工具循环在 CloudChatService 内完成，本地后端完全不动
         val cloud = cloudService
         if (cloud != null && cloud.enabled) {
             withInferenceBoost {
                 try {
-                    cloud.chat(messages, onToken, onStop, onFailure)
+                    cloud.chat(messages, onToken, onStop, onFailure, onUsage)
                 } catch (t: kotlinx.coroutines.CancellationException) {
                     onStop("user_cancelled")
                 } catch (t: Throwable) {

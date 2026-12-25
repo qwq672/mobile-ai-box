@@ -474,4 +474,72 @@ class ModelsViewModel : ViewModel() {
                 .onFailure { LogSystem.warn("aibox.ui.models", "setCloudVisible failed: ${it.message}") }
         }
     }
+
+    // ---------------- 余额查询与低额提醒（自动 30 分钟冷却 + 手动立即刷新） ----------------
+
+    data class GroupBalanceState(
+        val loading: Boolean = false,
+        val text: String = "",
+        val lowBadge: String? = null,
+        val updatedAt: Long = 0L
+    )
+
+    private val _balances = MutableStateFlow<Map<String, GroupBalanceState>>(emptyMap())
+    val balances: StateFlow<Map<String, GroupBalanceState>> = _balances.asStateFlow()
+
+    private fun groupKeyOf(p: com.aibox.data.repo.CloudModelProfile): String =
+        "${p.providerId}|${p.baseUrl.trim()}"
+
+    fun checkBalancesAuto() {
+        val groups = _ui.value.cloudModels.filter { !it.isImage }.groupBy { groupKeyOf(it) }
+        val prefs = AIBoxApp.instance.getSharedPreferences("cloud_balance_auto", android.content.Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        groups.forEach { (key, list) ->
+            val rep = list.firstOrNull { it.balanceAlertEnabled } ?: return@forEach
+            val last = prefs.getLong("last_$key", 0L)
+            if (now - last < 30 * 60_000L) return@forEach
+            queryGroupBalance(key, rep, auto = true, prefs)
+        }
+    }
+
+    fun refreshGroupBalance(rep: com.aibox.data.repo.CloudModelProfile) {
+        val prefs = AIBoxApp.instance.getSharedPreferences("cloud_balance_auto", android.content.Context.MODE_PRIVATE)
+        queryGroupBalance(groupKeyOf(rep), rep, auto = false, prefs)
+    }
+
+    private fun queryGroupBalance(
+        key: String,
+        rep: com.aibox.data.repo.CloudModelProfile,
+        auto: Boolean,
+        prefs: android.content.SharedPreferences
+    ) {
+        if (_balances.value[key]?.loading == true) return
+        viewModelScope.launch {
+            val prev = _balances.value[key]
+            _balances.value = _balances.value + (key to (prev?.copy(loading = true) ?: GroupBalanceState(loading = true)))
+            val b = com.aibox.domain.cloud.CloudBalance.query(
+                profileId = rep.providerId,
+                baseUrl = rep.baseUrl,
+                apiKey = rep.apiKey,
+                providerName = rep.displayProviderName,
+                balancePath = rep.balancePath
+            )
+            prefs.edit().putLong("last_$key", System.currentTimeMillis()).apply()
+            val low = if (b != null && b.amount != null && rep.balanceAlertEnabled &&
+                (b.amount <= rep.balanceAlertThreshold || !b.available)
+            ) "余额偏低 ${b.shortAmountText() ?: ""}".trim() else null
+            val text = when {
+                b == null -> "查询失败：未返回结果"
+                b.reason == com.aibox.domain.cloud.CloudBalance.Reason.OK -> b.summary
+                auto && b.reason == com.aibox.domain.cloud.CloudBalance.Reason.UNSUPPORTED -> prev?.text.orEmpty()
+                else -> b.hint
+            }
+            _balances.value = _balances.value + (key to GroupBalanceState(
+                loading = false,
+                text = text,
+                lowBadge = low,
+                updatedAt = System.currentTimeMillis()
+            ))
+        }
+    }
 }

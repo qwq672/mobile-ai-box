@@ -291,13 +291,20 @@ class ChatViewModel : ViewModel() {
         /** 角色开场白（空会话时展示）。 */
         val characterGreeting: String = "",
         val personaName: String = "",
-        val personaDescription: String = ""
+        val personaDescription: String = "",
+        /** 云端上下文已用比例（0..1）；>0 且 cloudContextAlert 为 true 时聊天页显示轻提示。 */
+        val cloudContextRatio: Float = 0f,
+        val cloudContextWindow: Int = 0
     )
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     @Volatile private var systemPrompt: String = ""
+
+    /** 最近一次云端响应的真实 usage.prompt_tokens 及对应发送字符量（用于下一轮上下文占比估算）。 */
+    @Volatile private var lastCloudPromptTokens: Int = 0
+    @Volatile private var lastCloudSentChars: Int = 0
 
     /** 思考开关统一由档位决定，避免「关了还发 /think」的状态不一致。 */
     private val thinkingEnabled: Boolean
@@ -405,11 +412,62 @@ class ChatViewModel : ViewModel() {
                 _ui.value = _ui.value.copy(pendingUserChoice = pending)
             }
         }
+        // 云端激活模型配置变化（含上下文窗口与提醒开关）时立即刷新占比横幅
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                container.cloudModelRepository.profiles,
+                container.cloudModelRepository.activeId
+            ) { list, activeId -> list.firstOrNull { it.id == activeId } }.collectLatest { p ->
+                activeCloudProfileCache = p
+                _ui.value = _ui.value.copy(
+                    cloudContextWindow = if (p?.contextAlertEnabled == true) p.contextWindowTokens else 0,
+                    cloudContextRatio = computeCloudContextRatio(visibleMessages(_ui.value.messages))
+                )
+            }
+        }
+    }
+
+    /** 计算当前可见会话的云端上下文占用比例（未开启提醒或本地模型返回 0）。 */
+    private fun computeCloudContextRatio(msgs: List<ChatMessage>): Float {
+        val p = currentActiveCloudProfile() ?: return 0f
+        if (!p.contextAlertEnabled || p.contextWindowTokens <= 0) return 0f
+        val clean = msgs.filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }
+        val curChars = clean.sumOf { it.content.length }
+        val usedTokens = if (lastCloudPromptTokens > 0) {
+            lastCloudPromptTokens + (((curChars - lastCloudSentChars).coerceAtLeast(0)) * 0.45f).toInt()
+        } else {
+            estimateTokens(clean.joinToString("\n") { it.content })
+        }
+        return (usedTokens.toFloat() / p.contextWindowTokens.toFloat()).coerceIn(0f, 1.5f)
+    }
+
+    private fun currentActiveCloudProfile(): com.aibox.data.repo.CloudModelProfile? {
+        // activeCloudProfileCache 由 profiles/activeId 收集器同步刷新，避免在主线程阻塞 first()
+        return activeCloudProfileCache
+    }
+
+    @Volatile private var activeCloudProfileCache: com.aibox.data.repo.CloudModelProfile? = null
+
+    private fun estimateTokens(text: String): Int {
+        if (text.isBlank()) return 0
+        var cjk = 0
+        var other = 0
+        for (ch in text) {
+            if (ch.code in 0x3000..0x9FFF || ch.code in 0xF900..0xFAFF) cjk++ else other++
+        }
+        return (cjk * 0.68f + other / 3.5f).toInt()
+    }
+
+    private fun refreshCloudContextRatio() {
+        _ui.value = _ui.value.copy(cloudContextRatio = computeCloudContextRatio(visibleMessages(_ui.value.messages)))
     }
 
     fun loadSession(sessionId: Long) {
-        // 切换会话时清掉上一个会话遗留的工具卡片
+        // 切换会话时清掉上一个会话遗留的工具卡片与云端 token 缓存
         toolInvocationViewModel.clearHistory()
+        lastCloudPromptTokens = 0
+        lastCloudSentChars = 0
+        _ui.value = _ui.value.copy(cloudContextRatio = 0f)
         viewModelScope.launch {
             if (sessionId == 0L) {
                 _ui.value = _ui.value.copy(messages = emptyList(), sessionId = 0, sessionTitle = "")
@@ -517,6 +575,8 @@ class ChatViewModel : ViewModel() {
 
     fun newSession(onCreated: (Long) -> Unit = {}) {
         toolInvocationViewModel.clearHistory()
+        lastCloudPromptTokens = 0
+        lastCloudSentChars = 0
         viewModelScope.launch {
             val modelPath = engine.state.value.modelPath
             val title = "新话题 - ${System.currentTimeMillis() % 100000}"
@@ -531,7 +591,8 @@ class ChatViewModel : ViewModel() {
                 characterSetting = "",
                 characterGreeting = "",
                 personaName = "",
-                personaDescription = ""
+                personaDescription = "",
+                cloudContextRatio = 0f
             )
             LogSystem.info("aibox.ui.chat", "ChatVM: newSession id=$id")
             onCreated(id)
@@ -753,6 +814,13 @@ class ChatViewModel : ViewModel() {
                     },
                     onFailure = { f ->
                         failure = f
+                    },
+                    onUsage = { promptTokens, sentChars ->
+                        if (promptTokens > 0) {
+                            lastCloudPromptTokens = promptTokens
+                            lastCloudSentChars = sentChars
+                            refreshCloudContextRatio()
+                        }
                     },
                     onStop = { reason ->
                         // native 回调真实停止串："stop" / "length"（正常结束）、"interrupted"（用户中断）
@@ -1020,8 +1088,7 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun clearMessages() {
-        if (_ui.value.streaming) return
+    fun clearMessages() {        if (_ui.value.streaming) return
         _ui.value = _ui.value.copy(messages = emptyList(), errorMessage = null)
     }
 

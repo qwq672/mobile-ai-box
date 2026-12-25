@@ -49,8 +49,22 @@ object CloudBalance {
         val summary: String,
         val reason: Reason = Reason.OK,
         /** 具体诊断原因（HTTP 码 / 供应商 message / 网络异常说明），非空时优先展示。 */
-        val detail: String = ""
+        val detail: String = "",
+        /** 数值化余额（可用于低额阈值比较）；解析不到为 null。 */
+        val amount: Double? = null,
+        /** 币种代码（CNY / USD / …）或符号。 */
+        val currency: String = ""
     ) {
+        /** 低额提醒展示用的短文本（带币种符号）。 */
+        fun shortAmountText(): String? {
+            val a = amount ?: return null
+            val sym = when (currency.uppercase()) {
+                "CNY", "RMB", "¥", "" -> "¥"
+                "USD", "$" -> "$"
+                else -> "$currency "
+            }
+            return sym + String.format(java.util.Locale.US, "%.2f", a)
+        }
         /** 给用户的一句话提示（区分原因并附具体报错）。 */
         val hint: String
             get() {
@@ -90,8 +104,9 @@ object CloudBalance {
                 ?: (root["balance"] as? JsonPrimitive)?.contentOrNull ?: return null
             val currency = (first?.get("currency") as? JsonPrimitive)?.contentOrNull.orEmpty()
             val unit = if (currency.isBlank()) "" else " $currency"
-            val ok = available && (total.toDoubleOrNull() ?: 0.0) > 0.0
-            return Balance(ok, if (ok) "余额 $total$unit" else "余额不足（$total$unit）")
+            val num = total.toDoubleOrNull()
+            val ok = available && (num ?: 0.0) > 0.0
+            return Balance(ok, if (ok) "余额 $total$unit" else "余额不足（$total$unit）", amount = num, currency = currency.ifBlank { "CNY" })
         }
     }
 
@@ -115,7 +130,9 @@ object CloudBalance {
             return Balance(
                 ok,
                 if (ok) "余额 $${"%.2f".format(remaining)}（额度 $${"%.2f".format(total)}）"
-                else "额度已用完（$${"%.2f".format(total)}）"
+                else "额度已用完（$${"%.2f".format(total)}）",
+                amount = remaining,
+                currency = "USD"
             )
         }
     }
@@ -132,8 +149,9 @@ object CloudBalance {
             if (code != 0 || !status) return null
             val data = root["data"] as? JsonObject ?: return null
             val v = (data["available_balance"] as? JsonPrimitive)?.contentOrNull ?: return null
-            val ok = (v.toDoubleOrNull() ?: 0.0) > 0.0
-            return Balance(ok, if (ok) "余额 ¥$v" else "余额不足（¥$v）")
+            val num = v.toDoubleOrNull()
+            val ok = (num ?: 0.0) > 0.0
+            return Balance(ok, if (ok) "余额 ¥$v" else "余额不足（¥$v）", amount = num, currency = "CNY")
         }
     }
 
@@ -150,8 +168,9 @@ object CloudBalance {
             val v = (data["balance"] as? JsonPrimitive)?.contentOrNull
                 ?: (data["totalBalance"] as? JsonPrimitive)?.contentOrNull
                 ?: (data["chargeBalance"] as? JsonPrimitive)?.contentOrNull ?: return null
-            val ok = (v.toDoubleOrNull() ?: 0.0) > 0.0
-            return Balance(ok, if (ok) "余额 ¥$v" else "余额不足（¥$v）")
+            val num = v.toDoubleOrNull()
+            val ok = (num ?: 0.0) > 0.0
+            return Balance(ok, if (ok) "余额 ¥$v" else "余额不足（¥$v）", amount = num, currency = "CNY")
         }
     }
 
@@ -168,8 +187,9 @@ object CloudBalance {
                 ?: (data["total_balance"] as? JsonPrimitive)?.contentOrNull
                 ?: (data["available_balance"] as? JsonPrimitive)?.contentOrNull
                 ?: (data["remaining"] as? JsonPrimitive)?.contentOrNull ?: return null
-            val ok = (v.toDoubleOrNull() ?: 0.0) > 0.0
-            return Balance(ok, if (ok) "余额 $v" else "余额不足（$v）")
+            val num = v.toDoubleOrNull()
+            val ok = (num ?: 0.0) > 0.0
+            return Balance(ok, if (ok) "余额 $v" else "余额不足（$v）", amount = num, currency = "CNY")
         }
     }
 
@@ -186,7 +206,7 @@ object CloudBalance {
      *
      * @param profileId  providerId
      * @param providerName 显示名（用于 custom 时兜底识别）
-     * @param balancePath 显式余额路径（预留；CloudPreset.balancePath 未来持久化后传入）
+     * @param balancePath 显式余额路径（CloudModelProfile.balancePath 持久化后传入）
      */
     suspend fun query(
         profileId: String,
@@ -199,13 +219,14 @@ object CloudBalance {
         val nm = providerName.lowercase()
         val host = runCatching { java.net.URI(baseUrl).host?.lowercase() ?: "" }.getOrDefault("")
 
-        // 识别顺序：显式 path → id → name → host → 不支持
+        // 识别顺序：内置 id/name/host 适配器优先（避免预设持久化的 balancePath 把内置适配器挤成通用 Custom），
+        // 内置都不命中但填了 balancePath 时走 Custom 通用解析。
         val adapter: Adapter? = when {
-            balancePath.isNotBlank() -> Custom
             id == "deepseek" || nm.contains("deepseek") || host.contains("deepseek") -> DeepSeek
             id == "openrouter" || nm.contains("openrouter") || host.contains("openrouter") -> OpenRouter
             id == "moonshot" || id == "kimi" || nm.contains("kimi") || nm.contains("moonshot") || host.contains("moonshot") -> Moonshot
             id == "siliconflow" || nm.contains("硅基") || nm.contains("siliconflow") || host.contains("siliconflow") -> SiliconFlow
+            balancePath.isNotBlank() -> Custom
             else -> null
         }
         if (adapter == null) {

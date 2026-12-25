@@ -44,6 +44,18 @@ data class CloudModelProfile(
     val visible: Boolean = true,
     /** 模型类别：llm（文本） / image（生图，本期仅目录占位，不接管线）。 */
     val kind: String = "llm",
+    /** 品牌图标手动覆盖 key（空 = 按协议/providerId/host/名称自动识别）。 */
+    val iconKey: String = "",
+    /** 自定义余额查询路径（相对 baseUrl 或完整 URL；空 = 按适配器自动推导）。 */
+    val balancePath: String = "",
+    /** 是否启用余额监控与低额提醒（仅对有余额适配器的供应商生效）。 */
+    val balanceAlertEnabled: Boolean = false,
+    /** 低额提醒阈值（按供应商币种数值比较，默认 10）。 */
+    val balanceAlertThreshold: Double = 10.0,
+    /** 模型上下文窗口 token 数（0 = 未指定，不开启估算提醒）。 */
+    val contextWindowTokens: Int = 0,
+    /** 上下文占用 ≥85% 时是否在聊天页轻提示。 */
+    val contextAlertEnabled: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     /** 展示名：优先自定义供应商名，其次配置名。 */

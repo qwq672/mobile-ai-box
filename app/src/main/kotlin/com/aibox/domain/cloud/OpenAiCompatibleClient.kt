@@ -62,12 +62,52 @@ class OpenAiCompatibleClient {
         onToken: (String) -> Unit,
         reasoningEffort: String? = null
     ): Result<CloudTurn> = withContext(Dispatchers.IO) {
+        var includeUsage = true
+        var rateLimitRetried = false
+        var finalResult: Result<CloudTurn>
+        while (true) {
+            val res = doChat(config, messages, tools, onToken, reasoningEffort, includeUsage)
+            finalResult = res
+            val err = res.exceptionOrNull()
+            if (err != null && includeUsage && err is CloudRequestException && err.failure.httpCode == 400) {
+                val raw = "${err.failure.providerMessage} ${err.failure.rawDetail}".lowercase()
+                if ("stream_options" in raw || "include_usage" in raw || "include usage" in raw) {
+                    LogSystem.warn(TAG, "provider rejected stream_options.include_usage, retry without it")
+                    includeUsage = false
+                    continue
+                }
+            }
+            if (err != null && !rateLimitRetried && err is CloudRequestException && err.failure.httpCode == 429) {
+                // 429 最多退避重试一次：挂起非阻塞、受协程取消约束，防止无限重试卡死界面。
+                rateLimitRetried = true
+                val rawRetry = err.failure.retryAfterSec
+                val waitSec = (if (rawRetry > 0) rawRetry else 2L).coerceIn(1L, 5L)
+                LogSystem.warn(TAG, "HTTP 429 rate limited, backoff ${waitSec}s once")
+                kotlinx.coroutines.delay(waitSec * 1000L)
+                continue
+            }
+            break
+        }
+        finalResult
+    }
+
+    private suspend fun doChat(
+        config: CloudConfig,
+        messages: List<CloudMsg>,
+        tools: List<ToolFunctionSchema>,
+        onToken: (String) -> Unit,
+        reasoningEffort: String?,
+        includeUsage: Boolean
+    ): Result<CloudTurn> = withContext(Dispatchers.IO) {
         var currentCall: Call? = null
         runCatching {
             val url = config.baseUrl.trimEnd('/') + "/chat/completions"
             val body = buildJsonObject {
                 put("model", config.model)
                 put("stream", true)
+                if (includeUsage) {
+                    putJsonObject("stream_options") { put("include_usage", true) }
+                }
                 put("temperature", config.temperature.toDouble())
                 // 推理模型 / 开启思考的模型：思考链本身消耗大量输出 token，若沿用默认 2048
                 // 常在“只思考、还没回答”阶段就撞上 max_tokens（finish_reason=length），正文没机会产出。
@@ -87,7 +127,10 @@ class OpenAiCompatibleClient {
                     else -> 0
                 }
                 val effectiveMaxTokens = if (floor > 0) maxOf(config.maxTokens, floor) else config.maxTokens
-                if (effectiveMaxTokens > 0) put("max_tokens", effectiveMaxTokens.coerceAtMost(API_MAX_TOKENS))
+                // 单供应商输出上限保护：Agnes 与 Step 系列官方 max_tokens 上限为 64K，防思考档位抬到 128K 导致 400
+                val mLower = config.model.lowercase()
+                val modelCap = if (mLower.contains("agnes") || mLower.startsWith("step-")) 65536 else API_MAX_TOKENS
+                if (effectiveMaxTokens > 0) put("max_tokens", effectiveMaxTokens.coerceAtMost(modelCap))
                 reasoningEffort?.lowercase()?.let { applyThinkingParams(config.model, it) }
                 putJsonArray("messages") {
                     messages.forEach { m -> add(msgToJson(m)) }
@@ -142,6 +185,7 @@ class OpenAiCompatibleClient {
                 val reasoning = StringBuilder()
                 val toolCalls = linkedMapOf<Int, ToolCallAccumulator>()
                 var finishReason = "stop"
+                var promptTokens = 0
 
                 while (true) {
                     val line = source.readUtf8Line() ?: break
@@ -158,6 +202,13 @@ class OpenAiCompatibleClient {
                         throw CloudRequestException(
                             CloudErrorParser.fromStreamError(errEl, url, config.model, config.apiKey)
                         )
+                    }
+                    // usage 常放在最后一个 choices=[] 的统计包中，必须先解析再判断 choices
+                    val usageObj = root["usage"]?.let { it as? kotlinx.serialization.json.JsonObject }
+                    if (usageObj != null) {
+                        usageObj["prompt_tokens"]?.let { p ->
+                            runCatching { p.jsonPrimitive.contentOrNull?.toIntOrNull() }.getOrNull()
+                        }?.let { if (it > 0) promptTokens = it }
                     }
                     val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
@@ -209,7 +260,7 @@ class OpenAiCompatibleClient {
                     TAG,
                     "cloud turn done: content=${content.length} chars, toolCalls=${calls.map { it.name }}, finish=$finishReason"
                 )
-                CloudTurn(content.toString(), calls, finishReason)
+                CloudTurn(content.toString(), calls, finishReason, promptTokens)
             } finally {
                 // 异常/取消路径也会走到这里：若思考块还开着，先补一个闭合标记。
                 // 否则 ChatViewModel 的 parseTimeline 会把 <!--think--> 之后的所有正文
@@ -359,6 +410,20 @@ class OpenAiCompatibleClient {
         val m = model.lowercase()
         val on = level != "off"
         when {
+            m.contains("agnes") -> {
+                putJsonObject("chat_template_kwargs") { put("enable_thinking", on) }
+                LogSystem.info(TAG, "thinking(agnes): level=$level enable_thinking=$on")
+            }
+            m.startsWith("step-") || m.startsWith("step_") -> {
+                if (on) {
+                    put("reasoning_effort", when (level) {
+                        "low" -> "low"
+                        "medium" -> "medium"
+                        else -> "high" // high / max 均映射到官方 high（阶跃只认 low/medium/high）
+                    })
+                }
+                LogSystem.info(TAG, "thinking(stepfun): level=$level enabled=$on")
+            }
             m.contains("deepseek") -> {
                 putJsonObject("thinking") { put("type", if (on) "enabled" else "disabled") }
                 if (on) {

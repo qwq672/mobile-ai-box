@@ -90,6 +90,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -135,6 +136,8 @@ fun ModelsScreen(
     var modelPickerProvider by remember { mutableStateOf<String?>(null) }
     // 待删除的云端供应商（显示名 + 组），确认后整组删除
     var cloudDeleteGroup by remember { mutableStateOf<Pair<String, List<com.aibox.data.repo.CloudModelProfile>>?>(null) }
+    val balanceStates by vm.balances.collectAsStateWithLifecycle()
+    LaunchedEffect(ui.cloudModels) { vm.checkBalancesAuto() }
 
     // P4-A：批量管理态。仅作用于已下载的本地模型（云端模型结构不同，保持单删）。
     var manageMode by remember { mutableStateOf(false) }
@@ -312,6 +315,9 @@ fun ModelsScreen(
                         providerName = providerName,
                         profiles = profiles,
                         activeCloudId = ui.activeCloudId,
+                        lowBalanceText = profiles.firstOrNull()?.let {
+                            balanceStates["${it.providerId}|${it.baseUrl.trim()}"]?.lowBadge
+                        },
                         onOpenPicker = { modelPickerProvider = providerName },
                         onEdit = { profiles.firstOrNull()?.let { onEditCloudModel(it.id) } },
                         onDelete = { cloudDeleteGroup = providerName to profiles }
@@ -642,8 +648,38 @@ fun ModelsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
                 )
+                val rep = group.firstOrNull()
+                if (rep != null) {
+                    val bKey = "${rep.providerId}|${rep.baseUrl.trim()}"
+                    val bState = balanceStates[bKey]
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            bState?.text?.takeIf { it.isNotBlank() } ?: "余额查询（支持 DeepSeek / OpenRouter / Kimi / 硅基流动）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (bState?.lowBadge != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { vm.refreshGroupBalance(rep) },
+                            enabled = bState?.loading != true
+                        ) {
+                            Text(if (bState?.loading == true) "查询中" else "查询/刷新", fontSize = 12.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif)
+                        }
+                    }
+                }
                 group.forEach { profile ->
                     val active = ui.activeCloudId == profile.id
+                    val rowBrand = com.aibox.ui.components.BrandIconResolver.resolve(
+                        providerId = profile.providerId,
+                        protocol = profile.protocol,
+                        baseUrl = profile.baseUrl,
+                        providerName = profile.displayProviderName,
+                        model = profile.model,
+                        iconKey = profile.iconKey
+                    )
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -654,6 +690,12 @@ fun ModelsScreen(
                             .padding(horizontal = 24.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        com.aibox.ui.components.BrandIcon(
+                            brandKey = rowBrand,
+                            size = 18.dp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.size(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 profile.model,
@@ -1116,6 +1158,7 @@ private fun CloudProviderCard(
     providerName: String,
     profiles: List<com.aibox.data.repo.CloudModelProfile>,
     activeCloudId: Long,
+    lowBalanceText: String? = null,
     onOpenPicker: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -1132,13 +1175,25 @@ private fun CloudProviderCard(
     }
     // 「使用中」不再重复画 chip（选中卡已有赤陶细描边 + 右侧对勾，避免挤掉「当前 xxx」副标题）；
     // 删除收进长按卡片确认，行尾只留一枚低干扰编辑图标，避免红垃圾桶误触与标题截断。
-    val status = if (allHidden) "已隐藏" else null
+    val rep = profiles.firstOrNull()
+    val brandKey = if (rep != null) com.aibox.ui.components.BrandIconResolver.resolve(
+        providerId = rep.providerId,
+        protocol = rep.protocol,
+        baseUrl = rep.baseUrl,
+        providerName = rep.displayProviderName,
+        model = rep.model,
+        iconKey = rep.iconKey
+    ) else null
+    val brandRes = com.aibox.ui.components.BrandIconResolver.resId(brandKey)
+    val status = lowBalanceText ?: (if (allHidden) "已隐藏" else null)
     UnifiedModelCard(
         title = providerName,
         subtitle = subtitle,
         icon = Icons.Outlined.Cloud,
+        iconPainter = brandRes?.let { androidx.compose.ui.res.painterResource(id = it) },
         isActive = activeInGroup != null,
         statusChip = status,
+        statusIsWarning = lowBalanceText != null,
         onClick = onOpenPicker,
         onLongClick = onDelete,
         actions = {

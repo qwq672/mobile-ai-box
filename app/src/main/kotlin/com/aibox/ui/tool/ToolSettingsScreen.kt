@@ -96,6 +96,7 @@ import com.aibox.ui.components.unified.AIBoxSheet
 @Composable
 fun ToolSettingsScreen(
     onBack: () -> Unit,
+    initialScope: ToolScope = ToolScope.SHARED,
     vm: ToolSettingsViewModel = viewModel(
         factory = ToolSettingsViewModelFactory(
             toolRegistry = AIBoxApp.instance.container.toolRegistry,
@@ -121,6 +122,9 @@ fun ToolSettingsScreen(
         ToolScope.LOCAL -> scopeState.localOverride != null
     }
 
+    androidx.compose.runtime.LaunchedEffect(initialScope) {
+        vm.setScope(initialScope)
+    }
     val groups = remember(tools, query) { groupTools(tools, query) }
     val detailTool = detailToolId?.let { id -> tools.firstOrNull { it.id == id } }
 
@@ -227,7 +231,7 @@ fun ToolSettingsScreen(
             }
 
             // 3. 搜索框
-            item(key = "search") {
+            item(key = "search_field") {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -281,7 +285,7 @@ fun ToolSettingsScreen(
                     )
                 }
             }
-            items(groups, key = { it.key }) { group ->
+            items(groups, key = { "group_${it.key}" }) { group ->
                 Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -794,9 +798,26 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             spec.choices.forEach { choice ->
+                                val engineBrand = if (tool.id == "web_search" && spec.key == "default_engine") {
+                                    when (choice.value) {
+                                        "duckduckgo" -> "duckduckgo"
+                                        "tavily" -> "tavily"
+                                        "exa" -> "exa"
+                                        else -> null
+                                    }
+                                } else null
                                 FilterChip(
                                     selected = value == choice.value,
                                     onClick = { vm.setOption(tool.id, spec.key, choice.value) },
+                                    leadingIcon = if (engineBrand != null) {
+                                        {
+                                            com.aibox.ui.components.BrandIcon(
+                                                brandKey = engineBrand,
+                                                size = 16.dp,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    } else null,
                                     label = {
                                         Text(
                                             choice.label,

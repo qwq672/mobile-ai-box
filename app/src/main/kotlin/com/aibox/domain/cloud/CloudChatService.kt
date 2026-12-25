@@ -144,7 +144,8 @@ class CloudChatService(
         messages: List<NativeBridge.ChatMsg>,
         onToken: (String) -> Unit,
         onStop: (String) -> Unit,
-        onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { err -> onStop("cloud_error: ${err.headline()}") }
+        onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { err -> onStop("cloud_error: ${err.headline()}") },
+        onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> }
     ) {
         val baseConfig = settings.cloudConfig.first()
         if (!baseConfig.usable) {
@@ -205,16 +206,25 @@ class CloudChatService(
         // 用户选继续则在本轮基础上再放宽 ROUNDS_PER_EXTEND 轮，最多累计 MAX_ROUNDS_HARD 轮防止无限循环。
         var roundLimit = MAX_TOOL_ROUNDS
 
-        while (rounds < roundLimit) {
-            val turn = client.chat(config, history, tools, onToken, reasoningEffort = thinkingLevel)
-                .getOrElse { e ->
-                    if (e is kotlinx.coroutines.CancellationException) {
-                        onStop("user_cancelled")
-                    } else {
-                        onFailure(cloudFailureOf(e, config))
-                    }
-                    return
+        suspend fun callTurn(toolList: List<com.aibox.domain.tool.ToolFunctionSchema>): CloudTurn? {
+            val sentChars = history.sumOf { it.content.length + it.images.size * 1000 }
+            val res = client.chat(config, history, toolList, onToken, reasoningEffort = thinkingLevel)
+            val err = res.exceptionOrNull()
+            if (err != null) {
+                if (err is kotlinx.coroutines.CancellationException) {
+                    onStop("user_cancelled")
+                } else {
+                    onFailure(cloudFailureOf(err, config))
                 }
+                return null
+            }
+            val t = res.getOrThrow()
+            if (t.promptTokens > 0) onUsage(t.promptTokens, sentChars)
+            return t
+        }
+
+        while (rounds < roundLimit) {
+            val turn = callTurn(tools) ?: return
 
             if (turn.toolCalls.isEmpty()) {
                 // finish_reason=length 表示输出（思考+正文）撞上上限被强制截断，
@@ -337,15 +347,7 @@ class CloudChatService(
                     // 注入提示让模型用现有结果收尾，绝不挂起等待。
                     LogSystem.info(TAG, "工具循环就此总结 (rounds=$rounds, answer=${answer?.selected})")
                     history.add(CloudMsg("user", "不要再调用工具，请基于已获取的信息直接给出最终答案。"))
-                    val finalTurn = client.chat(config, history, emptyList(), onToken, reasoningEffort = thinkingLevel)
-                        .getOrElse { e ->
-                            if (e is kotlinx.coroutines.CancellationException) {
-                                onStop("user_cancelled")
-                            } else {
-                                onFailure(cloudFailureOf(e, config))
-                            }
-                            return
-                        }
+                    val finalTurn = callTurn(emptyList()) ?: return
                     if (finalTurn.finishReason.equals("length", ignoreCase = true)) {
                         onToken("\n\n> ⚠️ 输出达到上限被截断。可在「设置 → 生成 → 输出上限」调大，或调低思考档位后重试。")
                         onStop("length_truncated")
@@ -360,15 +362,7 @@ class CloudChatService(
         LogSystem.warn(TAG, "达到工具调用轮次硬上限 $MAX_ROUNDS_HARD，强制总结")
         // 到硬上限时同样尝试用现有信息收尾，避免把中途自言自语当最终答案（吞回答）。
         history.add(CloudMsg("user", "不要再调用工具，请基于已获取的信息直接给出最终答案。"))
-        val finalTurn = client.chat(config, history, emptyList(), onToken, reasoningEffort = thinkingLevel)
-            .getOrElse { e ->
-                if (e is kotlinx.coroutines.CancellationException) {
-                    onStop("user_cancelled")
-                } else {
-                    onFailure(cloudFailureOf(e, config))
-                }
-                return
-            }
+        val finalTurn = callTurn(emptyList()) ?: return
         onStop(if (finalTurn.finishReason.equals("length", ignoreCase = true)) "length_truncated" else "eos")
     }
 

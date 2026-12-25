@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +59,7 @@ fun UnifiedModelCard(
     subtitle: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    iconPainter: Painter? = null,
     isActive: Boolean = false,
     familyChip: String? = null,
     statusChip: String? = null,
@@ -96,12 +98,21 @@ fun UnifiedModelCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = if (isActive) Colors.primary else Colors.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp)
-                )
+                if (iconPainter != null) {
+                    Icon(
+                        painter = iconPainter,
+                        contentDescription = null,
+                        tint = if (isActive) Colors.primary else Colors.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                } else {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = if (isActive) Colors.primary else Colors.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
             Spacer(Modifier.size(12.dp))
 

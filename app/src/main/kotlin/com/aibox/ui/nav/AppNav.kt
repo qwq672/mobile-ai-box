@@ -428,7 +428,7 @@ private fun MainNav() {
                 }
                 composable(Dest.Models.route) {
                     ModelsScreen(
-                        onAddCloudModel = { nav.navigate("cloud_model_edit/0") },
+                        onAddCloudModel = { nav.navigate("provider_add") },
                         onEditCloudModel = { id -> nav.navigate("cloud_model_edit/$id") },
                         onOpenNetworkDownload = { nav.navigate(Dest.NetworkDownload.route) },
                         onOpenLogs = { nav.navigate(Dest.Logs.route) }
@@ -508,9 +508,43 @@ private fun MainNav() {
                         onBack = { nav.popBackStack() }
                     )
                 }
-                composable(Dest.ToolSettings.route) {
+                composable(
+                    route = "tool_settings?scope={scope}",
+                    arguments = listOf(navArgument("scope") {
+                        type = NavType.StringType
+                        defaultValue = "shared"
+                    })
+                ) { entry ->
+                    val sc = when (entry.arguments?.getString("scope")) {
+                        "cloud" -> com.aibox.domain.tool.ToolScope.CLOUD
+                        "local" -> com.aibox.domain.tool.ToolScope.LOCAL
+                        else -> com.aibox.domain.tool.ToolScope.SHARED
+                    }
                     ToolSettingsScreen(
-                        onBack = { nav.popBackStack() }
+                        onBack = { nav.popBackStack() },
+                        initialScope = sc
+                    )
+                }
+                composable("provider_add") {
+                    com.aibox.ui.models.ProviderAddScreen(
+                        onBack = { nav.popBackStack() },
+                        onSelectPreset = { pid -> nav.navigate("provider_preset_add/$pid") },
+                        onCustomAdd = { nav.navigate("cloud_model_edit/0") }
+                    )
+                }
+                composable(
+                    route = "provider_preset_add/{presetId}",
+                    arguments = listOf(navArgument("presetId") {
+                        type = NavType.StringType
+                        defaultValue = "custom"
+                    })
+                ) { entry ->
+                    com.aibox.ui.models.PresetProviderEditScreen(
+                        presetId = entry.arguments?.getString("presetId").orEmpty(),
+                        onBack = { nav.popBackStack() },
+                        onSaved = { nav.popBackStack("provider_add", inclusive = true) },
+                        onEditExisting = { id -> nav.navigate("cloud_model_edit/$id") },
+                        onOpenCloudTools = { nav.navigate("tool_settings?scope=cloud") }
                     )
                 }
                 // G-settings-fix：推理优化设置页（开关式优化统一归口）

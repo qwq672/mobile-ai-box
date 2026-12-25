@@ -80,6 +80,9 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -147,6 +150,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aibox.AIBoxApp
 import com.aibox.data.model.ChatMessage
 import com.aibox.data.model.ChatAttachment
 import com.aibox.data.model.MsgPart
@@ -396,7 +400,17 @@ fun ChatScreen(
             if (!text.isNullOrBlank()) voiceText = text
         }
     }
-    val requestMic: () -> Unit = {
+    val voiceFeatureSettings = AIBoxApp.instance.container.voiceFeatureSettings
+    val voiceInputEnabled by voiceFeatureSettings.voiceInputEnabled
+        .collectAsStateWithLifecycle(initialValue = true)
+    val ttsReadEnabled by voiceFeatureSettings.ttsReadEnabled
+        .collectAsStateWithLifecycle(initialValue = true)
+
+    val requestMic: () -> Unit = mic@{
+        if (!voiceInputEnabled) {
+            Toast.makeText(context, "语音输入已关闭，可在供应商配置页开启「语音输入与朗读」", Toast.LENGTH_SHORT).show()
+            return@mic
+        }
         val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -713,7 +727,8 @@ fun ChatScreen(
                                         { editTarget = m; editText = m.content }
                                     } else null,
                                     onRetryFailure = { vm.retryFailure(m) },
-                                    onOpenCloudModelEdit = onOpenCloudModelEdit
+                                    onOpenCloudModelEdit = onOpenCloudModelEdit,
+                                    ttsReadEnabled = ttsReadEnabled
                                 )
                             }
                             // 工具调用不再单独渲染第二份：时间线里的 MsgPart.tool
@@ -828,7 +843,43 @@ fun ChatScreen(
 
                     PowerNoticeBanner()
 
+                    if (ui.cloudContextWindow > 0 && ui.cloudContextRatio >= 0.85f) {
+                        val pct = (ui.cloudContextRatio * 100).toInt()
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "当前会话上下文已用约 $pct%，建议新开会话或精简历史",
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { vm.newSession() }) {
+                                    Text("新会话", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
                     Composer(
+                        micEnabled = voiceInputEnabled,
                         streaming = ui.streaming,
                         enabled = ui.hasModel,
                         attachments = ui.pendingAttachments,
@@ -1957,10 +2008,76 @@ private fun MessageItem(
     onSwitchVersion: (Int) -> Unit = {},
     onEdit: (() -> Unit)? = null,
     onRetryFailure: (() -> Unit)? = null,
-    onOpenCloudModelEdit: (Long) -> Unit = {}
+    onOpenCloudModelEdit: (Long) -> Unit = {},
+    ttsReadEnabled: Boolean = true
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
+
+    val ttsScope = androidx.compose.runtime.rememberCoroutineScope()
+    val ttsContext = LocalContext.current
+    var activeTtsSession by remember { mutableStateOf<com.aibox.domain.audio.TtsSession?>(null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeTtsSession?.stop() }
+            activeTtsSession = null
+        }
+    }
+    val onSpeak: () -> Unit = {
+        val running = activeTtsSession
+        if (running != null) {
+            running.stop()
+            activeTtsSession = null
+            Toast.makeText(ttsContext, "已停止朗读", Toast.LENGTH_SHORT).show()
+        } else {
+            val clean = m.content
+                .replace(Regex("(?s)<!--think-->.*?<!--/think-->"), " ")
+                .replace(Regex("<!--.*?-->"), " ")
+                .replace(Regex("[#*`_>]"), "")
+                .trim()
+                .take(2500)
+            if (clean.isBlank()) {
+                Toast.makeText(ttsContext, "这条消息没有可朗读的正文", Toast.LENGTH_SHORT).show()
+            } else {
+                val provider = AIBoxApp.instance.container.audioProviderRegistry.getDefaultTtsProvider()
+                if (provider == null) {
+                    Toast.makeText(ttsContext, "系统语音不可用，请选其他引擎", Toast.LENGTH_SHORT).show()
+                } else {
+                    ttsScope.launch {
+                        val outcome = provider.startSynthesis(
+                            com.aibox.domain.audio.TtsConfig(
+                                text = clean,
+                                language = if (clean.any { it.code in 0x4E00..0x9FFF }) "zh-CN" else "en-US"
+                            )
+                        )
+                        val session = outcome.getOrNull()
+                        if (session == null) {
+                            Toast.makeText(
+                                ttsContext,
+                                outcome.reasonOrNull() ?: "系统语音不可用，请选其他引擎",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            activeTtsSession = session
+                            var failedMsg: String? = null
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(180_000L) {
+                                    session.progress.collect { ev ->
+                                        if (ev is com.aibox.domain.audio.TtsProgress.Failed) failedMsg = ev.reason
+                                    }
+                                }
+                            } finally {
+                                activeTtsSession = null
+                            }
+                            if (failedMsg != null) {
+                                Toast.makeText(ttsContext, "朗读失败：$failedMsg", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     // 释义面板：点击虚线词后从底部弹出（统一 AIBoxSheet）
     var expandedTerm by remember { mutableStateOf<Pair<String, String>?>(null) }
     val handleAskTerm: (String, String) -> Unit = { term, gloss ->
@@ -2094,11 +2211,20 @@ private fun MessageItem(
                 )
             }
             if (onRegenerate != null) {
+            if (!isUser && ttsReadEnabled && m.parts.none { it.kind == MsgPart.KIND_ERROR }) {
                 DropdownMenuItem(
-                    text = { Text("重新生成") },
+                    text = { Text("朗读") },
+                    leadingIcon = { Icon(Icons.Outlined.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuOpen = false; onSpeak() }
+                )
+            }
+            if (onRegenerate != null) {
+            DropdownMenuItem(
+                text = { Text("重新生成") },
                     leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     onClick = { menuOpen = false; onRegenerate() }
                 )
+            }
             }
             if (onRegenerateAt != null) {
                 DropdownMenuItem(
@@ -2137,6 +2263,9 @@ private fun MessageItem(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             MiniAction(Icons.Outlined.ContentCopy, "复制", onCopy)
+            if (ttsReadEnabled && m.parts.none { it.kind == MsgPart.KIND_ERROR }) {
+                MiniAction(Icons.Outlined.VolumeUp, "朗读") { onSpeak() }
+            }
             if (onRegenerate != null) {
                 MiniAction(Icons.Outlined.Refresh, "重新生成", onRegenerate)
             }
@@ -2383,6 +2512,7 @@ private fun MiniAction(icon: ImageVector, label: String, onClick: () -> Unit) {
  */
 @Composable
 private fun Composer(
+    micEnabled: Boolean = true,
     streaming: Boolean,
     enabled: Boolean,
     attachments: List<ChatAttachment>,
@@ -2475,6 +2605,7 @@ private fun Composer(
                     )
                     Spacer(Modifier.width(6.dp))
                     ComposerActionButton(
+                        micEnabled = micEnabled,
                         streaming = streaming,
                         canSend = canSend,
                         enabled = enabled,
@@ -2533,6 +2664,7 @@ private fun Composer(
                     }
                     Spacer(Modifier.weight(1f))
                     ComposerActionButton(
+                        micEnabled = micEnabled,
                         streaming = streaming,
                         canSend = canSend,
                         enabled = enabled,
@@ -2714,6 +2846,7 @@ private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun ComposerActionButton(
+    micEnabled: Boolean = true,
     streaming: Boolean,
     canSend: Boolean,
     enabled: Boolean,
@@ -2769,9 +2902,9 @@ private fun ComposerActionButton(
                     modifier = Modifier.size(20.dp)
                 )
                 else -> Icon(
-                    Icons.Outlined.Mic,
+                    if (micEnabled) Icons.Outlined.Mic else Icons.Outlined.MicOff,
                     contentDescription = "语音输入",
-                    tint = tint,
+                    tint = if (micEnabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                     modifier = Modifier.size(19.dp)
                 )
             }

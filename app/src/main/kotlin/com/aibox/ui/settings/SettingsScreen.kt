@@ -660,6 +660,8 @@ fun SettingsScreen(
                     )
                 }
             }
+            } // end if (subPage == 0) 主页其余组
+
             if (subPage == 3) {
             /* ============== 设备状态（A2 ThermalMonitorCard + 综合状态） ============== */
             item(key = "sec_device") {
@@ -1034,6 +1036,7 @@ fun SettingsScreen(
                 }
 
             }
+            if (subPage == 0) {
             /* ============== 关于（只放干净版本/平台信息；超长编译参数归开发者·诊断页） ============== */
             item(key = "sec_about") {
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")
@@ -1120,7 +1123,7 @@ fun SettingsScreen(
 
             // 底部留白
             item { Spacer(Modifier.size(16.dp)) }
-            } // end if (subPage == 0) 主页其余组
+            } // end if (subPage == 0) 关于与版本信息
         }
     }
 }

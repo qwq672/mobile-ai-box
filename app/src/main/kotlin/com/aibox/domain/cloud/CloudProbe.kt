@@ -218,7 +218,12 @@ object CloudProbe {
             throw CloudProbeFailure(CloudProbeError(CloudProbeErrorKind.OTHER, null, "Base URL 不能为空"))
         }
         try {
-            fetchModels(base, config.apiKey)
+            val raw = fetchModels(base, config.apiKey)
+            val host = runCatching { java.net.URI(base).host.orEmpty().lowercase() }.getOrDefault("")
+            // Agnes 媒体模型走专属生图/视频接口，混入聊天模型列表会导致调用报错；按域名统一过滤
+            if (host.contains("agnes-ai")) {
+                raw.filterNot { it.contains("image", ignoreCase = true) || it.contains("video", ignoreCase = true) }
+            } else raw
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

@@ -250,6 +250,8 @@ class AppContainer(context: Context) {
      * - 高级工具的自动确认白名单（默认空，需用户在设置面板手动加）
      */
     val toolSettingsRepository: ToolSettingsRepository = ToolSettingsRepository(appContext)
+    val voiceFeatureSettings: com.aibox.domain.audio.VoiceFeatureSettings =
+        com.aibox.domain.audio.VoiceFeatureSettings(appContext)
 
     /**
      * 工具注册中心（B1）：所有工具通过 register() 注册。
