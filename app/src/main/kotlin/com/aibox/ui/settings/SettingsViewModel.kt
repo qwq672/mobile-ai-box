@@ -31,6 +31,10 @@ class SettingsViewModel : ViewModel() {
         val darkTheme: String = "system",
         /** 中性/黑白主题：纯灰阶底色 + 彩色点缀，强制忽略动态取色。 */
         val neutralTheme: Boolean = false,
+        /** 四档配色单选：paper / monet / mono / custom */
+        val colorMode: String = "paper",
+        /** 字体样式：system / serif */
+        val fontStyle: String = "system",
         val loggingEnabled: Boolean = true,
         val logFilePath: String? = null,
         val thinkingMode: Boolean = true,
@@ -118,6 +122,16 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch {
             container.settingsRepository.neutralTheme.collectLatest {
                 _ui.value = _ui.value.copy(neutralTheme = it)
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.colorMode.collectLatest {
+                _ui.value = _ui.value.copy(colorMode = it)
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.fontStyle.collectLatest {
+                _ui.value = _ui.value.copy(fontStyle = it)
             }
         }
         viewModelScope.launch {
@@ -314,6 +328,14 @@ class SettingsViewModel : ViewModel() {
 
     fun onKvQuantChange(q: String) {
         update(_ui.value.config.copy(kvQuant = q))
+    }
+
+    fun onColorModeChange(mode: String) {
+        viewModelScope.launch { container.settingsRepository.setColorMode(mode) }
+    }
+
+    fun onFontStyleChange(style: String) {
+        viewModelScope.launch { container.settingsRepository.setFontStyle(style) }
     }
 
     fun onDynamicColorChange(on: Boolean) {

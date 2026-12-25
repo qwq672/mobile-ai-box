@@ -68,6 +68,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.Color
+import com.aibox.ui.ds.DsBottomBar
+import com.aibox.ui.ds.dsProgressiveGlass
+import com.aibox.ui.theme.GLASS_OFF
+import com.aibox.ui.theme.LocalGlassMode
+import com.aibox.ui.theme.glassSource
+import com.aibox.ui.theme.rememberAIBoxHazeState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -150,9 +158,14 @@ fun ModelsScreen(
 
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
 
+    val hazeState = rememberAIBoxHazeState()
+    val glassMode = LocalGlassMode.current
+
     Scaffold(
         topBar = {
             TopAppBar(
+                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.surfaceContainerLow, glassMode, isTop = true),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
                         Icon(Icons.Outlined.Menu, contentDescription = "菜单")
@@ -186,6 +199,7 @@ fun ModelsScreen(
             }
         },
         bottomBar = {
+          Column {
             // P4-A：管理态底部批量操作栏
             if (manageMode) {
                 Surface(
@@ -223,14 +237,21 @@ fun ModelsScreen(
                     }
                 }
             }
+            DsBottomBar(hazeState = hazeState)
+          }
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner),
-            contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
+                .glassSource(hazeState, glassMode != GLASS_OFF),
+            contentPadding = PaddingValues(
+                start = com.aibox.ui.theme.DesignTokens.spacing20,
+                end = com.aibox.ui.theme.DesignTokens.spacing20,
+                top = inner.calculateTopPadding() + 8.dp,
+                bottom = inner.calculateBottomPadding() + 12.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ===== 顶部进度条（导入 / 加载时） =====

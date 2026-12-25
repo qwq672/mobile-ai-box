@@ -8,4 +8,24 @@
     <string name="nav_download">下载</string>
     <string name="nav_settings">设置</string>
     <string name="nav_help">帮助</string>
+    <string name="nav_shortcut_editor">编辑快捷方式</string>
+    <string name="nav_history">历史话题</string>
+    <string name="nav_search">搜索</string>
+    <string name="nav_thermal">温度监控</string>
+    <string name="nav_tool_settings">工具设置</string>
+    <string name="nav_optimization">推理优化</string>
+    <string name="nav_asr">语音识别</string>
+    <string name="nav_tts">语音合成</string>
+    <string name="nav_modules">模块管理</string>
+    <string name="nav_benchmark">实验室</string>
+    <string name="nav_autotune">自动调优</string>
+    <string name="nav_translate">翻译</string>
+    <string name="nav_image_gen">图像生成</string>
+    <string name="nav_roleplay">角色扮演</string>
+    <string name="nav_debug_chat">纯净调试对话</string>
+    <string name="nav_logs">运行日志</string>
+    <string name="nav_inference_params">推理参数</string>
+    <string name="nav_reset_settings">重置设置</string>
+    <string name="nav_network_download">网络下载模型</string>
+    <string name="nav_data_management">数据导入与导出</string>
 </resources>

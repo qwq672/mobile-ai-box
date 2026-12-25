@@ -21,6 +21,13 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.History
@@ -99,51 +106,32 @@ import com.aibox.ui.imagegen.ImageGenScreen
 import com.aibox.ui.backup.DataManagementScreen
 
 sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
-    // E 主页 Hybrid：Home 作为新启动路由；Chat 保留为子页面（从 Home 进入）
     data object Home             : Dest("home",      R.string.nav_home,    Icons.Outlined.Home)
     data object Chat             : Dest("chat",     R.string.nav_chat,    Icons.Outlined.ChatBubbleOutline)
-    data object ShortcutEditor   : Dest("shortcut_editor", R.string.nav_settings, Icons.Outlined.Settings)
+    data object ShortcutEditor   : Dest("shortcut_editor", R.string.nav_shortcut_editor, Icons.Outlined.Edit)
     data object Models   : Dest("models",   R.string.nav_models,   Icons.Outlined.Memory)
-    data object History  : Dest("history",  R.string.nav_chat,     Icons.Outlined.History) // 复用 nav_chat label
+    data object History  : Dest("history",  R.string.nav_history,     Icons.Outlined.History)
     data object Settings : Dest("settings", R.string.nav_settings, Icons.Outlined.Settings)
-    data object Search   : Dest("search",   R.string.nav_settings, Icons.Outlined.Settings)
-    data object Thermal  : Dest("thermal",  R.string.nav_settings, Icons.Outlined.Thermostat)
-    // B7 工具设置面板独立路由（从 Settings 进入）
-    data object ToolSettings : Dest("tool_settings", R.string.nav_settings, Icons.Outlined.Settings)
-    // G-settings-fix：推理优化设置页独立路由（从 Settings 进入）
-    // 把开关式优化（Flash Attention / 模型预加载 / KV 连续布局 / 空闲超时卸载 等）统一归口
-    data object Optimization : Dest("optimization", R.string.nav_settings, Icons.Outlined.Settings)
-    // D1 / D2 语音识别 / 语音合成独立路由（从 Home 进入）
-    data object Asr : Dest("asr", R.string.nav_settings, Icons.Outlined.Mic)
-    data object Tts : Dest("tts",  R.string.nav_settings, Icons.Outlined.VolumeUp)
-    // 模块管理：扫描所有 AIBox 模块 APK（宿主 + Easy Chat + Translate + LiteRT + …）
-    data object Modules : Dest("modules", R.string.nav_settings, Icons.Filled.Apps)
-    // 基准测试：独立路由（从 Home "基准测试" tile 进入）
-    data object Benchmark : Dest("benchmark", R.string.nav_settings, Icons.Filled.Analytics)
-    // 自动调优：批量对比候选配置并写回设置（从基准测试右上角进入）
-    data object AutoTune : Dest("autotune", R.string.nav_settings, Icons.Filled.Tune)
-    // 翻译：独立路由（从 Home "翻译" tile 进入；目前占位跳 Chat,后续接 Translate 模块）
-    data object Translate : Dest("translate", R.string.nav_settings, Icons.Filled.Public)
-    // 图像生成：占位路由（等 ImageGen 模块开发）
-    data object ImageGen : Dest("image_gen", R.string.nav_settings, Icons.Filled.Add)
-    // 角色扮演：角色 / 身份管理 + 进入角色会话（MVP）
-    data object Roleplay : Dest("roleplay", R.string.nav_settings, Icons.Filled.Apps)
-    // 调试：纯净聊天（无提示词注入，用于定位幻觉 / 复读来源）
-    data object DebugChat : Dest("debug_chat", R.string.nav_settings, Icons.Filled.Tune)
-    // 运行日志查看器
-    data object Logs : Dest("logs", R.string.nav_settings, Icons.Outlined.History)
-    // 帮助与教程（assets/help）
+    data object Search   : Dest("search",   R.string.nav_search, Icons.Outlined.Search)
+    data object Thermal  : Dest("thermal",  R.string.nav_thermal, Icons.Outlined.Thermostat)
+    data object ToolSettings : Dest("tool_settings", R.string.nav_tool_settings, Icons.Outlined.Build)
+    data object Optimization : Dest("optimization", R.string.nav_optimization, Icons.Filled.Tune)
+    data object Asr : Dest("asr", R.string.nav_asr, Icons.Outlined.Mic)
+    data object Tts : Dest("tts",  R.string.nav_tts, Icons.Outlined.VolumeUp)
+    data object Modules : Dest("modules", R.string.nav_modules, Icons.Outlined.Extension)
+    data object Benchmark : Dest("benchmark", R.string.nav_benchmark, Icons.Filled.Analytics)
+    data object AutoTune : Dest("autotune", R.string.nav_autotune, Icons.Filled.Tune)
+    data object Translate : Dest("translate", R.string.nav_translate, Icons.Filled.Public)
+    data object ImageGen : Dest("image_gen", R.string.nav_image_gen, Icons.Outlined.Image)
+    data object Roleplay : Dest("roleplay", R.string.nav_roleplay, Icons.Outlined.SmartToy)
+    data object DebugChat : Dest("debug_chat", R.string.nav_debug_chat, Icons.Filled.Tune)
+    data object Logs : Dest("logs", R.string.nav_logs, Icons.Outlined.ReceiptLong)
     data object Help : Dest("help", R.string.nav_help, Icons.Outlined.Info)
-    // 添加 / 编辑云端模型（profileId=0 表示新建）
     data object CloudModelEdit : Dest("cloud_model_edit/{profileId}", R.string.nav_models, Icons.Outlined.Cloud)
-    // 推理参数与采样
-    data object InferenceParams : Dest("inference_params", R.string.nav_settings, Icons.Filled.Tune)
-    // 重置设置
-    data object ResetSettings : Dest("reset_settings", R.string.nav_settings, Icons.Outlined.RestartAlt)
-    // 网络下载模型（搜索 / 选量化 / 下载）
-    data object NetworkDownload : Dest("network_download", R.string.nav_models, Icons.Outlined.CloudDownload)
-    // 数据导入与导出（备份对话/云端模型/设置/图片；导入 DeepSeek / ChatGPT / 本软件备份）
-    data object DataManagement : Dest("data_management", R.string.nav_settings, Icons.Outlined.Settings)
+    data object InferenceParams : Dest("inference_params", R.string.nav_inference_params, Icons.Filled.Tune)
+    data object ResetSettings : Dest("reset_settings", R.string.nav_reset_settings, Icons.Outlined.RestartAlt)
+    data object NetworkDownload : Dest("network_download", R.string.nav_network_download, Icons.Outlined.CloudDownload)
+    data object DataManagement : Dest("data_management", R.string.nav_data_management, Icons.Outlined.Settings)
 }
 
 /** 抽屉菜单项（不含 History，History 是独立入口） */
@@ -195,6 +183,16 @@ private fun MainNav() {
     val currentRoute = backStack?.destination?.route
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    val navigateMainTab: (String) -> Unit = { target ->
+        if (target != currentRoute) {
+            nav.navigate(target) {
+                popUpTo(Dest.Home.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -264,7 +262,11 @@ private fun MainNav() {
             }
         }
     ) {
-        CompositionLocalProvider(LocalDrawerState provides drawerState) {
+        CompositionLocalProvider(
+            LocalDrawerState provides drawerState,
+            com.aibox.ui.ds.LocalMainTabNavigator provides navigateMainTab,
+            com.aibox.ui.ds.LocalCurrentMainRoute provides (currentRoute ?: "")
+        ) {
             NavHost(
                 navController = nav,
                 startDestination = Dest.Home.route,

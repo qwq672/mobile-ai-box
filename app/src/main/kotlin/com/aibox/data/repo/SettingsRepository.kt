@@ -65,6 +65,10 @@ class SettingsRepository(private val context: Context) {
         val CORNER_SCALE    = stringPreferencesKey("corner_scale")
         // 磨砂玻璃档位：0=关闭 / 1=标准（默认）/ 2=通透，仅作用于顶栏与浮层
         val GLASS_MODE      = intPreferencesKey("glass_mode")
+        // 四档配色单选：paper 纸感微彩（默认）/ monet 莫奈微染 / mono 黑白极简 / custom 自选主色
+        val COLOR_MODE      = stringPreferencesKey("color_mode")
+        // 字体样式：system 系统默认（默认）/ serif 衬线字体
+        val FONT_STYLE      = stringPreferencesKey("font_style")
         // 思考强度："off" / "low" / "medium" / "high"
         val THINKING_LEVEL  = stringPreferencesKey("thinking_level")
         // 思考模式开关（旧字段，保留兼容：thinking_level 非 off 时视为 true）
@@ -180,6 +184,20 @@ class SettingsRepository(private val context: Context) {
     val darkTheme: Flow<String> = context.dataStore.data.map { it[Keys.DARK_THEME] ?: "system" }
     /** 中性/黑白主题：纯灰阶底色 + 彩色点缀（默认关闭）。 */
     val neutralTheme: Flow<Boolean> = context.dataStore.data.map { it[Keys.NEUTRAL_THEME] ?: false }
+
+    /** 四档配色单选。未显式设置过新键时，旧黑白开关映射 mono、旧自选 hex 主色映射 custom，其余默认纸感微彩 paper。 */
+    val colorMode: Flow<String> = context.dataStore.data.map { p ->
+        p[Keys.COLOR_MODE] ?: when {
+            p[Keys.NEUTRAL_THEME] == true -> "mono"
+            p[Keys.ACCENT_COLOR]?.let { it != "dynamic" && it.isNotBlank() } == true -> "custom"
+            else -> "paper"
+        }
+    }
+
+    /** 字体样式："system" 系统默认 / "serif" 衬线字体。 */
+    val fontStyle: Flow<String> = context.dataStore.data.map {
+        if (it[Keys.FONT_STYLE] == "serif") "serif" else "system"
+    }
     /** 日志开关 */
     val loggingEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.LOGGING_ENABLED] ?: true }
 
@@ -287,6 +305,34 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setNeutralTheme(on: Boolean) =
         context.dataStore.edit { it[Keys.NEUTRAL_THEME] = on }
+
+    /** 设置四档配色，并同步旧字段（neutralTheme / dynamicColor / accentColor）防止外部读取自相矛盾。 */
+    suspend fun setColorMode(mode: String) = context.dataStore.edit { p ->
+        val valid = when (mode) {
+            "monet", "mono", "custom" -> mode
+            else -> "paper"
+        }
+        p[Keys.COLOR_MODE] = valid
+        p[Keys.NEUTRAL_THEME] = valid == "mono"
+        when (valid) {
+            "monet" -> {
+                p[Keys.DYNAMIC_COLOR] = true
+                p[Keys.ACCENT_COLOR] = "dynamic"
+            }
+            "mono", "paper" -> {
+                p[Keys.DYNAMIC_COLOR] = false
+            }
+            "custom" -> {
+                p[Keys.DYNAMIC_COLOR] = false
+                val cur = p[Keys.ACCENT_COLOR]
+                if (cur.isNullOrBlank() || cur == "dynamic") p[Keys.ACCENT_COLOR] = "#B84A32"
+            }
+        }
+    }
+
+    suspend fun setFontStyle(style: String) = context.dataStore.edit {
+        it[Keys.FONT_STYLE] = if (style == "serif") "serif" else "system"
+    }
 
     suspend fun setLoggingEnabled(on: Boolean) =
         context.dataStore.edit { it[Keys.LOGGING_ENABLED] = on }
@@ -479,7 +525,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun resetAppearance() = context.dataStore.edit { p ->
         listOf(
             Keys.DYNAMIC_COLOR, Keys.DARK_THEME, Keys.NEUTRAL_THEME, Keys.ACCENT_COLOR,
-            Keys.CORNER_SCALE, Keys.CHAT_DOC_STYLE
+            Keys.CORNER_SCALE, Keys.CHAT_DOC_STYLE, Keys.COLOR_MODE, Keys.FONT_STYLE
         ).forEach { p.remove(it) }
         LogSystem.info("aibox.settings", "resetAppearance done")
     }

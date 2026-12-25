@@ -98,10 +98,12 @@ fun ToolPartRow(part: MsgPart) {
                     // 失败是活动流里唯一的彩色：低饱和红 + "失败"文字，
                     // 一眼定位且与正文/过程严格分层。
                     if (!part.success) {
+                        val isDenied = part.output.contains("User declined", ignoreCase = true) ||
+                            part.output.contains("用户拒绝") || part.output.contains("用户主动拒绝")
                         Text(
-                            "失败",
+                            if (isDenied) "已跳过" else "失败",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Colors.error
+                            color = if (isDenied) dim.copy(alpha = 0.75f) else Colors.error
                         )
                     }
                     Icon(

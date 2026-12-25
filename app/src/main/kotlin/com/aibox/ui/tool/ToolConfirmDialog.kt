@@ -60,12 +60,12 @@ fun ToolConfirmDialog(
             Icon(
                 imageVector = Icons.Outlined.Warning,
                 contentDescription = null,
-                tint = Colors.error
+                tint = MaterialTheme.colorScheme.primary
             )
         },
         title = {
             Text(
-                text = "确认执行高级工具",
+                text = "确认执行此工具",
                 style = Type.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )

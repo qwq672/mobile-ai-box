@@ -26,7 +26,10 @@ enum class ToolState {
     SUCCESS,
 
     /** 工具执行失败（[ToolInvocation.error] 含失败原因；用户可重试）。 */
-    FAILED
+    FAILED,
+
+    /** 用户主动拒绝或手动取消（非执行失败）：UI 显示中性「已跳过」，绝不渲染红字错误。 */
+    DENIED
 }
 
 /**

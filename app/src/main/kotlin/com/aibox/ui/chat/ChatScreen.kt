@@ -989,9 +989,9 @@ fun ChatScreen(
             }
         ) {
             listOf(
-                com.aibox.domain.tool.NetworkMode.OFF to "关闭",
-                com.aibox.domain.tool.NetworkMode.READ to "仅 URL 阅读",
-                com.aibox.domain.tool.NetworkMode.SEARCH to "打开"
+                com.aibox.domain.tool.NetworkMode.OFF to "离线（关闭搜索与网页读取）",
+                com.aibox.domain.tool.NetworkMode.READ to "仅链接（只读取你给的网页）",
+                com.aibox.domain.tool.NetworkMode.SEARCH to "可搜索（主动搜索并读链接）"
             ).forEach { (mode, label) ->
                 SheetRadioRow(
                     label = label,

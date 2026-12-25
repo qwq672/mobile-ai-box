@@ -59,6 +59,11 @@ import com.aibox.ui.components.unified.UnifiedCardTone
 import com.aibox.ui.shortcut.ShortcutRow
 import com.aibox.ui.thermal.ThermalMonitorCard
 import com.aibox.ui.theme.Colors
+import com.aibox.ui.ds.DsBottomBar
+import com.aibox.ui.ds.DsGroupCard
+import com.aibox.ui.ds.DsSignalDot
+import com.aibox.ui.ds.SignalKind
+import com.aibox.ui.ds.dsProgressiveGlass
 import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
 import com.aibox.ui.theme.GLASS_OFF
@@ -151,11 +156,11 @@ fun HomeScreen(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
-                modifier = Modifier.glassSurface(
+                modifier = Modifier.dsProgressiveGlass(
                     state = hazeState,
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
                     fallbackColor = Colors.surfaceContainerLow,
-                    mode = glassMode
+                    mode = glassMode,
+                    isTop = true
                 ),
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -191,12 +196,10 @@ fun HomeScreen(
                     IconButton(onClick = onOpenSearch) {
                         Icon(Icons.Outlined.Search, contentDescription = "搜索")
                     }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "设置")
-                    }
                 }
             )
-        }
+        },
+        bottomBar = { DsBottomBar(hazeState = hazeState) }
     ) { inner ->
         // 单一模糊源修复（Haze 1.1.1 的 HazeState 只有一个共享 contentLayer）：
         // 壁纸 + LazyColumn 放在同一个 glassSource 容器里只录制一次；顶栏在 Scaffold topBar 槽位，
@@ -227,6 +230,14 @@ fun HomeScreen(
             ) {
                 item(key = "greeting") {
                     GreetingHeader(Modifier.padding(top = DesignTokens.spacing12, bottom = DesignTokens.spacing4))
+                }
+
+                item(key = "engine_plate") {
+                    EnginePlateCard(
+                        modelLabel = currentModelLabel,
+                        fallbackModel = recentModels.firstOrNull(),
+                        onClick = onOpenModels
+                    )
                 }
 
                 item(key = "section_shortcuts") {
@@ -266,7 +277,6 @@ fun HomeScreen(
                     add(FunctionTileData("翻译", Icons.Outlined.Language, onOpenTranslate))
                     add(FunctionTileData("基准", Icons.Outlined.Speed, onOpenBenchmark))
                     add(FunctionTileData("模块", Icons.Outlined.Extension, onOpenModuleManager))
-                    add(FunctionTileData("设置", Icons.Outlined.Settings, onOpenSettings))
                 }
                 item(key = "section_functions") {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
@@ -487,3 +497,60 @@ private fun FunctionChip(
 }
 
 
+
+
+/** 引擎铭牌：真实模型名 / 量化 / 后端 + 实时解码速度（无假数据）。 */
+@Composable
+private fun EnginePlateCard(
+    modelLabel: String,
+    fallbackModel: ModelInfo?,
+    onClick: () -> Unit
+) {
+    val container = AIBoxApp.instance.container
+    val stats by container.inferenceEngine.stats.collectAsStateWithLifecycle()
+    val matched = fallbackModel?.takeIf { it.name == modelLabel } ?: fallbackModel
+    val running = stats.tokensPerSecond > 0.05f
+    DsGroupCard(modifier = Modifier.clickable(onClick = onClick)) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DsSignalDot(kind = if (running) SignalKind.Busy else SignalKind.Ready)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "ENGINE · ${stats.backend.displayNameZh}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Colors.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    matched?.quant?.uppercase() ?: "MODEL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                modelLabel,
+                style = MaterialTheme.typography.titleLarge,
+                color = Colors.onSurface,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            Row(Modifier.fillMaxWidth()) {
+                val cols = listOf(
+                    "参数" to (matched?.params ?: "—"),
+                    "量化" to (matched?.quant?.uppercase() ?: "—"),
+                    "解码" to (if (running) "%.1f t/s".format(stats.tokensPerSecond) else "待机")
+                )
+                cols.forEach { (k, v) ->
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(k, style = MaterialTheme.typography.labelSmall, color = Colors.onSurfaceVariant)
+                        Text(v, style = MaterialTheme.typography.titleMedium, color = Colors.onSurface, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}

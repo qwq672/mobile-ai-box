@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import android.content.ContextWrapper
@@ -303,20 +304,31 @@ fun AIBoxTheme(
     cornerScale: Float = 1f,
     neutralTheme: Boolean = false,
     glassMode: Int = 1,
+    /** 四档单选：paper / monet / mono / custom；空串表示兼容旧三开关参数。 */
+    colorMode: String = "",
+    /** 字体样式：system 系统默认 / serif 衬线字体。 */
+    fontStyle: String = FONT_STYLE_SYSTEM,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     val seed = parseSeedColor(accentColor)
-    val colorScheme = when {
-        // 中性/黑白主题最高优先级：强制忽略动态取色与用户主色调，彻底脱离 MD3 tonal 配色。
-        // 强调色全灰阶，仅保留语义点缀色（停止红/警告黄/成功绿），配色不可选。
-        neutralTheme -> neutralColorScheme(darkTheme)
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val colorScheme = when (colorMode) {
+        COLOR_MODE_PAPER -> paperColorScheme(darkTheme)
+        COLOR_MODE_MONET -> monetColorScheme(context, darkTheme)
+        COLOR_MODE_MONO -> neutralColorScheme(darkTheme)
+        COLOR_MODE_CUSTOM -> customAccentColorScheme(
+            seed ?: Color(android.graphics.Color.parseColor(TERRACOTTA_HEX)),
+            darkTheme
+        )
+        else -> when {
+            neutralTheme -> neutralColorScheme(darkTheme)
+            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
+            seed != null -> schemeFromSeed(seed, darkTheme)
+            darkTheme -> DarkColors
+            else -> LightColors
         }
-        seed != null -> schemeFromSeed(seed, darkTheme)
-        darkTheme -> DarkColors
-        else -> LightColors
     }
 
     val view = LocalView.current
@@ -330,30 +342,48 @@ fun AIBoxTheme(
             }
             val activity = ctx as? android.app.Activity ?: return@SideEffect
             val window = activity.window
+            // 根治「顶栏毛玻璃到状态栏断成纯色条」：状态栏与导航栏必须透明，
+            // 由 TopAppBar 的渐进模糊延伸到状态栏下方。
             @Suppress("DEPRECATION")
-            window.statusBarColor = colorScheme.background.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+            window.statusBarColor = Color.Transparent.toArgb()
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.Transparent.toArgb()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
+            val insets = WindowCompat.getInsetsController(window, view)
+            insets.isAppearanceLightStatusBars = !darkTheme
+            insets.isAppearanceLightNavigationBars = !darkTheme
         }
     }
 
-    // 中性主题下把语义点缀色（成功绿/警告黄/危险红）注入，供 DesignTokens 状态色使用；
-    // 非中性主题传 null，DesignTokens 走原 MaterialRole 桥接，行为完全不变。
-    val neutralAccents = if (neutralTheme) {
+    // 统一注入语义信号色（苔绿/琥珀/朱砂）：黑白模式沿用其专属灰阶点缀，其余模式走纸感信号色。
+    val neutralAccents = if (colorMode == COLOR_MODE_MONO || (colorMode.isEmpty() && neutralTheme)) {
         if (darkTheme) {
             NeutralAccents(neutral_dark_success, neutral_dark_warning, neutral_dark_danger)
         } else {
             NeutralAccents(neutral_light_success, neutral_light_warning, neutral_light_danger)
         }
-    } else null
+    } else {
+        if (darkTheme) {
+            NeutralAccents(Color(0xFF8AA682), Color(0xFFE0A64B), Color(0xFFE57368))
+        } else {
+            NeutralAccents(Color(0xFF5F7355), Color(0xFFB87B24), Color(0xFFBA1A1A))
+        }
+    }
 
+    val isSerif = fontStyle == FONT_STYLE_SERIF
     CompositionLocalProvider(
         LocalCornerScale provides cornerScale,
         LocalGlassMode provides glassMode.coerceIn(0, 2),
         LocalNeutralAccents provides neutralAccents,
+        LocalFontStyle provides fontStyle,
+        LocalReadingFontFamily provides (if (isSerif) NotoSerifScFamily else FontFamily.Default),
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = PocketTypography,
+            typography = if (isSerif) PocketSerifTypography else PocketTypography,
             shapes = appShapes(cornerScale),
             content = content
         )
@@ -361,7 +391,7 @@ fun AIBoxTheme(
 }
 
 /**
- * 从全局 SettingsRepository 读 darkTheme / dynamicColor / accentColor / cornerScale / neutralTheme 自动配置。
+ * 从全局 SettingsRepository 读 darkTheme / colorMode / fontStyle / accentColor / cornerScale 自动配置。
  * 用在 MainActivity 的根 composable。
  */
 @Composable
@@ -369,11 +399,11 @@ fun AIBoxThemeFromSettings(content: @Composable () -> Unit) {
     val app = AIBoxApp.instance
     val settings: SettingsRepository = app.container.settingsRepository
     val darkThemeMode by settings.darkTheme.collectAsState(initial = "system")
-    val dynamicColor by settings.dynamicColor.collectAsState(initial = true)
     val accentColor by settings.accentColor.collectAsState(initial = "dynamic")
     val cornerScale by settings.cornerScale.collectAsState(initial = 1f)
-    val neutralTheme by settings.neutralTheme.collectAsState(initial = false)
     val glassMode by settings.glassMode.collectAsState(initial = 1)
+    val colorMode by settings.colorMode.collectAsState(initial = COLOR_MODE_PAPER)
+    val fontStyle by settings.fontStyle.collectAsState(initial = FONT_STYLE_SYSTEM)
 
     val isDark = when (darkThemeMode) {
         "light" -> false
@@ -382,11 +412,11 @@ fun AIBoxThemeFromSettings(content: @Composable () -> Unit) {
     }
     AIBoxTheme(
         darkTheme = isDark,
-        dynamicColor = dynamicColor,
         accentColor = accentColor,
         cornerScale = cornerScale,
-        neutralTheme = neutralTheme,
         glassMode = glassMode,
+        colorMode = colorMode,
+        fontStyle = fontStyle,
         content = content
     )
 }

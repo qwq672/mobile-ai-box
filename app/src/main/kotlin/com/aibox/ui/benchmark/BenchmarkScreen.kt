@@ -24,12 +24,21 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.Color
+import com.aibox.ui.ds.DsBottomBar
+import com.aibox.ui.ds.dsProgressiveGlass
+import com.aibox.ui.theme.GLASS_OFF
+import com.aibox.ui.theme.LocalGlassMode
+import com.aibox.ui.theme.glassSource
+import com.aibox.ui.theme.rememberAIBoxHazeState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,9 +106,14 @@ fun BenchmarkScreen(
         ui.infoMessage?.let { snackbarHost.showSnackbar(it); vm.dismissInfo() }
     }
 
+    val hazeState = rememberAIBoxHazeState()
+    val glassMode = LocalGlassMode.current
+
     Scaffold(
         topBar = {
             TopAppBar(
+                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.surfaceContainerLow, glassMode, isTop = true),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     if (onBack != null) {
                         // 从 Home 进入时显示返回按钮
@@ -123,15 +137,18 @@ fun BenchmarkScreen(
                 }
             )
         },
+        bottomBar = { DsBottomBar(hazeState = hazeState) },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner),
+                .glassSource(hazeState, glassMode != GLASS_OFF),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = DesignTokens.spacing16,
-                vertical = DesignTokens.spacing8
+                start = DesignTokens.spacing16,
+                end = DesignTokens.spacing16,
+                top = inner.calculateTopPadding() + DesignTokens.spacing8,
+                bottom = inner.calculateBottomPadding() + DesignTokens.spacing12
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
         ) {

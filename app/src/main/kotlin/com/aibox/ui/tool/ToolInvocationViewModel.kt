@@ -327,7 +327,7 @@ class ToolInvocationViewModel(
                 } else {
                     updateInvocation(invocation.id) {
                         it.copy(
-                            state = ToolState.FAILED,
+                            state = if (result.error.equals("User declined", ignoreCase = true)) ToolState.DENIED else ToolState.FAILED,
                             error = result.error ?: "Tool returned failure",
                             executionTimeMs = duration
                         )
@@ -338,7 +338,7 @@ class ToolInvocationViewModel(
             is Outcome.Failure -> {
                 updateInvocation(invocation.id) {
                     it.copy(
-                        state = ToolState.FAILED,
+                        state = if (outcome.reason.equals("User declined", ignoreCase = true)) ToolState.DENIED else ToolState.FAILED,
                         error = outcome.reason,
                         executionTimeMs = duration
                     )

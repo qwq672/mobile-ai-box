@@ -81,6 +81,19 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import com.aibox.ui.ds.DsBottomBar
+import com.aibox.ui.ds.DsDivider
+import com.aibox.ui.ds.DsGroupCard
+import com.aibox.ui.ds.DsRadio
+import com.aibox.ui.ds.DsRow
+import com.aibox.ui.ds.DsSectionLabel
+import com.aibox.ui.ds.DsSegmented
+import com.aibox.ui.ds.dsProgressiveGlass
+import com.aibox.ui.theme.GLASS_OFF
+import com.aibox.ui.theme.LocalGlassMode
+import com.aibox.ui.theme.glassSource
+import com.aibox.ui.theme.rememberAIBoxHazeState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -149,9 +162,14 @@ fun SettingsScreen(
     val listState = rememberLazyListState()
     BackHandler(enabled = subPage != 0) { subPage = 0 }
 
+    val hazeState = rememberAIBoxHazeState()
+    val glassMode = LocalGlassMode.current
+
     Scaffold(
         topBar = {
             TopAppBar(
+                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.surfaceContainerLow, glassMode, isTop = true),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     if (subPage == 0) {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
@@ -184,6 +202,7 @@ fun SettingsScreen(
                 }
             )
         },
+        bottomBar = { DsBottomBar(hazeState = hazeState) },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
         // UI 动效：首次进入与切换一级/二级设置页时轻淡入，并在切页时回到列表顶部
@@ -201,9 +220,14 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = pageAlpha.value }
-                .padding(inner),
+                .glassSource(hazeState, glassMode != GLASS_OFF),
             state = listState,
-            contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
+            contentPadding = PaddingValues(
+                start = com.aibox.ui.theme.DesignTokens.spacing20,
+                end = com.aibox.ui.theme.DesignTokens.spacing20,
+                top = inner.calculateTopPadding() + 8.dp,
+                bottom = inner.calculateBottomPadding() + 12.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             /* ============== 常用（主页唯一入口目录组，全部带图标 + 箭头，一组一卡） ============== */
@@ -269,198 +293,142 @@ fun SettingsScreen(
             /* ============== 外观（二级页=内联控件） ============== */
             if (subPage == 1) {
                 item(key = "sec_appearance") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = squircleCardShape(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
-                ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        SwitchRow(
-                            title = "Material You 动态取色",
-                            subtitle = if (ui.neutralTheme)
-                                "中性配色已开启，动态取色不可用"
-                            else "跟随系统壁纸自动配色（仅 Android 12+）",
-                            checked = ui.dynamicColor,
-                            enabled = !ui.neutralTheme,
-                            onCheckedChange = vm::onDynamicColorChange
-                        )
-                        CardDivider()
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(
-                                "主题模式",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.size(6.dp))
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                val opts = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色")
-                                opts.forEachIndexed { i, (id, label) ->
-                                    SegmentedButton(
-                                        selected = ui.darkTheme == id,
-                                        onClick = { vm.onDarkThemeChange(id) },
-                                        shape = SegmentedButtonDefaults.itemShape(i, opts.size)
-                                    ) { Text(label) }
+                    Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                        // 01 配色方案：四档互斥单选，替代旧「动态取色 + 中性配色 + 主色」三键互斥短路
+                        Column {
+                            DsSectionLabel("配色方案", "01")
+                            DsGroupCard {
+                                val colorOpts = listOf(
+                                    Triple("paper", "纸感微彩（默认）" to "暖纸底 + 赤陶信号色，低饱和杂志感", Color(0xFFB84A32)),
+                                    Triple("monet", "莫奈·微染" to "只取壁纸色相轻染主色，纸底不染", Color(0xFF6C8A7E)),
+                                    Triple("mono", "黑白极简" to "纯灰阶底色与强调色，只留状态点缀", Color(0xFF4A4A4A)),
+                                    Triple("custom", "自选主色" to "纸底保持干净，只换你喜欢的强调色", Color(android.graphics.Color.parseColor(ui.accentColor.takeIf { it.startsWith("#") } ?: "#B84A32")))
+                                )
+                                colorOpts.forEachIndexed { idx, (id, pair, dot) ->
+                                    val (title, sub) = pair
+                                    DsRow(
+                                        title = title,
+                                        subtitle = sub,
+                                        onClick = { vm.onColorModeChange(id) },
+                                        showArrow = false,
+                                        trailing = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    Modifier
+                                                        .size(16.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dot)
+                                                )
+                                                Spacer(Modifier.size(10.dp))
+                                                DsRadio(selected = ui.colorMode == id)
+                                            }
+                                        }
+                                    )
+                                    if (idx != colorOpts.lastIndex) DsDivider(indented = false)
                                 }
-                            }
-                        }
-                        CardDivider()
-                        SwitchRow(
-                            title = "中性配色（黑白主题）",
-                            subtitle = "固定黑白灰主题 + 少量彩色点缀，配色不可选；主题模式（明/暗）仍可自选",
-                            checked = ui.neutralTheme,
-                            onCheckedChange = vm::onNeutralThemeChange
-                        )
-                        CardDivider()
-                        // 中性主题下配色固定，隐藏主色调/自定义色相选择，用户不可改
-                        if (ui.neutralTheme) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                                Text(
-                                    "主色调（固定）",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    "中性主题使用固定的黑白灰底色与少量彩色点缀（停止/删除仍为红色），配色不可更改。" +
-                                        "如需自选主色调，请关闭「中性配色」。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(
-                                "主色调",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                when {
-                                    ui.dynamicColor -> "动态取色已开启，主色调将在关闭动态取色后生效"
-                                    else -> "选一个喜欢的强调色，界面会按它推导整套配色"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.size(10.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val presets = listOf(
-                                    "dynamic" to null,
-                                    "默认" to "#6750A4",
-                                    "蓝" to "#3D6DE0",
-                                    "青" to "#00897B",
-                                    "绿" to "#2E7D32",
-                                    "橙" to "#F57C00",
-                                    "玫红" to "#D81B60"
-                                )
-                                presets.forEach { (label, hex) ->
-                                    val selected = ui.accentColor == (hex ?: "dynamic")
-                                    val swatchColor = if (hex == null) MaterialTheme.colorScheme.surfaceContainerHighest
-                                    else Color(android.graphics.Color.parseColor(hex))
-                                    Box(
-                                        Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchColor)
-                                            .border(
-                                                width = if (selected) 2.dp else 1.dp,
-                                                color = if (selected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outlineVariant,
-                                                shape = CircleShape
-                                            )
-                                            .clickable { vm.onAccentColorChange(hex ?: "dynamic") },
-                                        contentAlignment = Alignment.Center
+                                if (ui.colorMode == "custom") {
+                                    DsDivider(indented = false)
+                                    Column(
+                                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        if (hex == null) {
-                                            Icon(
-                                                Icons.Outlined.Palette,
-                                                contentDescription = "跟随系统",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(15.dp)
+                                        Text("主色预设", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            listOf("#B84A32", "#B85535", "#4F7A5B", "#3D6DE0", "#B87B24", "#9E3B52").forEach { hex ->
+                                                val c = Color(android.graphics.Color.parseColor(hex))
+                                                val sel = ui.accentColor.equals(hex, ignoreCase = true)
+                                                Box(
+                                                    Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(c)
+                                                        .border(
+                                                            width = if (sel) 2.dp else 1.dp,
+                                                            color = if (sel) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                                            shape = CircleShape
+                                                        )
+                                                        .clickable { vm.onAccentColorChange(hex) }
+                                                )
+                                            }
+                                        }
+                                        var hue by remember(ui.accentColor) {
+                                            mutableStateOf(hueOfHex(ui.accentColor).takeIf { it >= 0f } ?: 15f)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("色相", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Spacer(Modifier.size(10.dp))
+                                            Slider(
+                                                value = hue,
+                                                onValueChange = { hue = it },
+                                                onValueChangeFinished = { vm.onAccentColorChange(hsvToHex(hue)) },
+                                                valueRange = 0f..360f,
+                                                modifier = Modifier.weight(1f)
                                             )
                                         }
                                     }
                                 }
                             }
-                            Spacer(Modifier.size(10.dp))
-                            // 自定义色相：拖动后按该色相重建整套主题（不只换主色）
-                            var hue by remember(ui.accentColor) {
-                                mutableStateOf(
-                                    hueOfHex(ui.accentColor).takeIf { it >= 0f } ?: 210f
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "自定义色相",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.size(12.dp))
-                                Slider(
-                                    value = hue,
-                                    onValueChange = { hue = it },
-                                    onValueChangeFinished = {
-                                        vm.onAccentColorChange(hsvToHex(hue))
-                                    },
-                                    valueRange = 0f..360f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.size(10.dp))
-                                Box(
-                                    Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(android.graphics.Color.parseColor(hsvToHex(hue))))
-                                )
-                            }
                         }
-                        CardDivider()
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            SliderWithLabel(
-                                title = "圆角大小",
-                                value = ui.cornerScale,
-                                valueRange = 0.5f..1.6f,
-                                valueText = "%.1fx".format(ui.cornerScale),
-                                onValueChange = vm::onCornerScaleChange
-                            )
-                            HelpText("统一调整气泡、卡片、输入框的圆角；0.5x 更方正，1.6x 更圆润。")
-                        }
-                        CardDivider()
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(
-                                "磨砂玻璃",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.size(6.dp))
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                val opts = listOf(0 to "关闭", 1 to "标准", 2 to "通透")
-                                opts.forEachIndexed { i, (id, label) ->
-                                    SegmentedButton(
-                                        selected = ui.glassMode == id,
-                                        onClick = { vm.onGlassModeChange(id) },
-                                        shape = SegmentedButtonDefaults.itemShape(i, opts.size)
-                                    ) { Text(label) }
+
+                        // 02 主题模式与字体样式
+                        Column {
+                            DsSectionLabel("主题与字体", "02")
+                            DsGroupCard {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("主题模式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    DsSegmented(
+                                        options = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"),
+                                        selected = ui.darkTheme,
+                                        onSelect = { vm.onDarkThemeChange(it) }
+                                    )
+                                }
+                                DsDivider(indented = false)
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("字体样式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    DsSegmented(
+                                        options = listOf("system" to "系统默认", "serif" to "衬线字体"),
+                                        selected = ui.fontStyle,
+                                        onSelect = { vm.onFontStyleChange(it) }
+                                    )
+                                    HelpText("衬线字体内嵌思源宋体简体中文（7500+ 字），作用于刊头标题与阅读正文；按钮标签和参数保持黑体清晰，不受 ROM 缺字体影响。")
                                 }
                             }
-                            Spacer(Modifier.size(6.dp))
-                            HelpText("仅对主页与聊天页顶栏做轻磨砂（滚动内容经过玻璃下方时模糊），静态卡片与输入框不做；Android 12 以下自动退回实色。")
                         }
-                        CardDivider()
-                        SwitchRow(
-                            title = "减弱动态效果",
-                            subtitle = "关闭打字机缓冲、呼吸光标与滚动/高度动画，回复逐 token 直出；对动画敏感或追求更低功耗时建议开启",
-                            checked = ui.reduceMotion,
-                            onCheckedChange = vm::onReduceMotionChange
-                        )
+
+                        // 03 形状、玻璃与动效
+                        Column {
+                            DsSectionLabel("材质与手感", "03")
+                            DsGroupCard {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    SliderWithLabel(
+                                        title = "圆角大小",
+                                        value = ui.cornerScale,
+                                        valueRange = 0.5f..1.6f,
+                                        valueText = "%.1fx".format(ui.cornerScale),
+                                        onValueChange = vm::onCornerScaleChange
+                                    )
+                                    HelpText("统一调整气泡、卡片、输入框的圆角；0.5x 更方正，1.6x 更圆润。")
+                                }
+                                DsDivider(indented = false)
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("磨砂玻璃", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    DsSegmented(
+                                        options = listOf("0" to "关闭", "1" to "标准", "2" to "通透"),
+                                        selected = ui.glassMode.toString(),
+                                        onSelect = { vm.onGlassModeChange(it.toInt()) }
+                                    )
+                                    HelpText("顶栏与底部导航坞使用渐进模糊并延伸至状态栏/导航栏；静态卡片不做模糊以省 GPU 与保持正文对比度。")
+                                }
+                                DsDivider(indented = false)
+                                SwitchRow(
+                                    title = "减弱动态效果",
+                                    subtitle = "关闭打字机缓冲、呼吸光标与过渡动画，回复逐 token 直出",
+                                    checked = ui.reduceMotion,
+                                    onCheckedChange = vm::onReduceMotionChange
+                                )
+                            }
+                        }
                     }
-                }
                 }
             } // end if (subPage == 1) 外观二级页
 

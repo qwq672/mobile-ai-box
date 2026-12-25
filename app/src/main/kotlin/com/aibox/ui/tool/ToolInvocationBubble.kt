@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aibox.domain.tool.builtin.SearchResultItem
 import com.aibox.ui.theme.Colors
+import com.aibox.ui.ds.DsSignalDot
+import com.aibox.ui.ds.SignalKind
 
 /**
  * 工具调用行（B6 工具调用 UI）。
@@ -55,7 +57,7 @@ fun ToolInvocationBubble(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember(invocation.id) { mutableStateOf(false) }
+    var expanded by remember(invocation.id) { mutableStateOf(invocation.state == ToolState.CONFIRMING) }
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val hits = remember(invocation.result) {
         (invocation.result?.structuredData as? List<*>)?.filterIsInstance<SearchResultItem>() ?: emptyList()
@@ -95,11 +97,30 @@ fun ToolInvocationBubble(
                 modifier = Modifier.weight(1f)
             )
             when (invocation.state) {
-                ToolState.RUNNING, ToolState.CONFIRMING -> CircularProgressIndicator(
+                ToolState.RUNNING -> CircularProgressIndicator(
                     modifier = Modifier.size(13.dp),
                     strokeWidth = 1.5.dp,
                     color = dim
                 )
+                ToolState.CONFIRMING -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DsSignalDot(kind = SignalKind.Busy)
+                    Text("待确认", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                ToolState.DENIED -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("已跳过", style = MaterialTheme.typography.labelSmall, color = dim.copy(alpha = 0.75f))
+                    Icon(
+                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = dim.copy(alpha = 0.5f)
+                    )
+                }
                 ToolState.FAILED -> Icon(
                     Icons.Outlined.ErrorOutline,
                     contentDescription = "失败",
@@ -152,6 +173,13 @@ fun ToolInvocationBubble(
                     if (onRetry != null) {
                         TextButton(onClick = onRetry) { Text("重试") }
                     }
+                }
+                if (invocation.state == ToolState.DENIED) {
+                    Text(
+                        "你已拒绝本次执行，工具未运行。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = dim.copy(alpha = 0.75f)
+                    )
                 }
                 if (invocation.executionTimeMs > 0) {
                     Text(
