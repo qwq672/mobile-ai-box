@@ -16,7 +16,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -41,17 +40,17 @@ import kotlin.math.sin
  *   它们本就不是圆角矩形，不参与 squircle。
  */
 class SquircleShape private constructor(
-    private val topLeft: Dp,
-    private val topRight: Dp,
-    private val bottomRight: Dp,
-    private val bottomLeft: Dp,
+    private val topStartSize: CornerSize,
+    private val topEndSize: CornerSize,
+    private val bottomEndSize: CornerSize,
+    private val bottomStartSize: CornerSize,
     /** 超椭圆指数。2 = 圆；4.5 ≈ iOS 连续曲率观感；≥12 视觉上接近直角。 */
     private val exponent: Float
 ) : CornerBasedShape(
-    topStart = CornerSize(topLeft),
-    topEnd = CornerSize(topRight),
-    bottomEnd = CornerSize(bottomRight),
-    bottomStart = CornerSize(bottomLeft)
+    topStart = topStartSize,
+    topEnd = topEndSize,
+    bottomEnd = bottomEndSize,
+    bottomStart = bottomStartSize
 ) {
     /** 统一四角半径。 */
     constructor(
@@ -61,10 +60,10 @@ class SquircleShape private constructor(
         tailRadius: Dp = cornerRadius,
         tailAtEnd: Boolean = true
     ) : this(
-        topLeft = cornerRadius,
-        topRight = cornerRadius,
-        bottomRight = if (topCornersOnly) 0.dp else if (tailAtEnd) tailRadius else cornerRadius,
-        bottomLeft = if (topCornersOnly) 0.dp else if (tailAtEnd) cornerRadius else tailRadius,
+        topStartSize = CornerSize(cornerRadius),
+        topEndSize = CornerSize(cornerRadius),
+        bottomEndSize = CornerSize(if (topCornersOnly) 0.dp else if (tailAtEnd) tailRadius else cornerRadius),
+        bottomStartSize = CornerSize(if (topCornersOnly) 0.dp else if (tailAtEnd) cornerRadius else tailRadius),
         exponent = exponent
     )
 
@@ -82,11 +81,22 @@ class SquircleShape private constructor(
         if (w <= 0f || h <= 0f || exponent >= 12f) {
             return Outline.Rectangle(Rect(0f, 0f, w, h))
         }
-        val maxR = min(w, h) / 2f
-        val rTL = topStart.coerceIn(0f, maxR)
-        val rTR = topEnd.coerceIn(0f, maxR)
-        val rBR = bottomEnd.coerceIn(0f, maxR)
-        val rBL = bottomStart.coerceIn(0f, maxR)
+        var rTL = topStart.coerceAtLeast(0f)
+        var rTR = topEnd.coerceAtLeast(0f)
+        var rBR = bottomEnd.coerceAtLeast(0f)
+        var rBL = bottomStart.coerceAtLeast(0f)
+        // 相邻两角半径之和不得超过所在边长，否则角弧会互相穿过导致路径自交
+        fun fitPair(a: Float, b: Float, limit: Float): FloatArray {
+            val sum = a + b
+            return if (sum > limit && sum > 0f) {
+                val k = limit / sum
+                floatArrayOf(a * k, b * k)
+            } else floatArrayOf(a, b)
+        }
+        fitPair(rTL, rTR, w).also { rTL = it[0]; rTR = it[1] }
+        fitPair(rBL, rBR, w).also { rBL = it[0]; rBR = it[1] }
+        fitPair(rTL, rBL, h).also { rTL = it[0]; rBL = it[1] }
+        fitPair(rTR, rBR, h).also { rTR = it[0]; rBR = it[1] }
         if (rTL <= 0f && rTR <= 0f && rBR <= 0f && rBL <= 0f) {
             return Outline.Rectangle(Rect(0f, 0f, w, h))
         }
@@ -127,24 +137,24 @@ class SquircleShape private constructor(
         topEnd: CornerSize,
         bottomEnd: CornerSize,
         bottomStart: CornerSize
-    ): CornerBasedShape = this
+    ): CornerBasedShape = SquircleShape(topStart, topEnd, bottomEnd, bottomStart, exponent)
 
     override fun equals(other: Any?): Boolean =
-        other is SquircleShape && other.topLeft == topLeft && other.topRight == topRight &&
-            other.bottomRight == bottomRight && other.bottomLeft == bottomLeft &&
-            other.exponent == exponent
+        other is SquircleShape && other.topStartSize == topStartSize &&
+            other.topEndSize == topEndSize && other.bottomEndSize == bottomEndSize &&
+            other.bottomStartSize == bottomStartSize && other.exponent == exponent
 
     override fun hashCode(): Int {
-        var result = topLeft.hashCode()
-        result = 31 * result + topRight.hashCode()
-        result = 31 * result + bottomRight.hashCode()
-        result = 31 * result + bottomLeft.hashCode()
+        var result = topStartSize.hashCode()
+        result = 31 * result + topEndSize.hashCode()
+        result = 31 * result + bottomEndSize.hashCode()
+        result = 31 * result + bottomStartSize.hashCode()
         result = 31 * result + exponent.hashCode()
         return result
     }
 
     override fun toString(): String =
-        "SquircleShape(TL=$topLeft, TR=$topRight, BR=$bottomRight, BL=$bottomLeft, n=$exponent)"
+        "SquircleShape(TS=$topStartSize, TE=$topEndSize, BE=$bottomEndSize, BS=$bottomStartSize, n=$exponent)"
 
     companion object {
         const val DEFAULT_EXPONENT = 4.5f
