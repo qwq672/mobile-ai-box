@@ -164,7 +164,7 @@ fun ModelsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.surfaceContainerLow, glassMode, isTop = true),
+                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
@@ -173,6 +173,11 @@ fun ModelsScreen(
                 },
                 title = { Text("模型", style = MaterialTheme.typography.titleLarge) },
                 actions = {
+                    if (!manageMode) {
+                        IconButton(onClick = { addSheetOpen = true }) {
+                            Icon(Icons.Outlined.Add, contentDescription = "添加模型/供应商")
+                        }
+                    }
                     // P4-A：管理态切换。退出管理时清空选中集。
                     IconButton(onClick = {
                         manageMode = !manageMode
@@ -189,15 +194,7 @@ fun ModelsScreen(
                 }
             )
         },
-        floatingActionButton = {
-            if (!manageMode) {
-                ExtendedFloatingActionButton(
-                    text = { Text("添加模型/供应商") },
-                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                    onClick = { addSheetOpen = true }
-                )
-            }
-        },
+        floatingActionButton = {},
         bottomBar = {
           Column {
             // P4-A：管理态底部批量操作栏
@@ -250,7 +247,7 @@ fun ModelsScreen(
                 start = com.aibox.ui.theme.DesignTokens.spacing20,
                 end = com.aibox.ui.theme.DesignTokens.spacing20,
                 top = inner.calculateTopPadding() + 8.dp,
-                bottom = inner.calculateBottomPadding() + 12.dp
+                bottom = inner.calculateBottomPadding() + 24.dp
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -269,7 +266,7 @@ fun ModelsScreen(
             }
 
             // ===== Section 0: 云端 LLM（按供应商分组，Provider 化）=====
-            stickyHeader(key = "header_cloud") {
+            item(key = "header_cloud") {
                 SectionHeader(
                     icon = Icons.Outlined.Cloud,
                     title = "云端 LLM",
@@ -326,7 +323,7 @@ fun ModelsScreen(
             // 保留 isImage 的数据（编辑页仍可存 kind=image），只是不在主列表渲染。
 
             // ===== Section 1: 本地 LLM（已下载模型）=====
-            stickyHeader(key = "header_local") {
+            item(key = "header_local") {
                 SectionHeader(
                     icon = Icons.Outlined.Memory,
                     title = "本地 LLM · 已下载",
@@ -402,6 +399,7 @@ fun ModelsScreen(
                             familyChip = com.aibox.ui.components.detectModelFamily(m.name, m.arch),
                             loading = ui.loading && ui.activeId == m.id,
                             onClick = { vm.activate(m.id) },
+                            onLongClick = { renameTarget = m; renameText = m.name },
                             actions = {
                                 IconButton(
                                     onClick = { renameTarget = m; renameText = m.name },
@@ -410,18 +408,8 @@ fun ModelsScreen(
                                     Icon(
                                         Icons.Outlined.Edit,
                                         contentDescription = "重命名",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { deleteTarget = m },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Delete,
-                                        contentDescription = "删除",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -431,7 +419,7 @@ fun ModelsScreen(
             }
 
             // ===== Section 2: 推荐一键下载 =====
-            stickyHeader(key = "header_prefab") {
+            item(key = "header_prefab") {
                 SectionHeader(
                     icon = Icons.Outlined.Verified,
                     title = "推荐一键下载",
@@ -513,9 +501,8 @@ fun ModelsScreen(
                 }
             }
 
-            // 给 FAB 留底（等比 FAB 高度 + 边距，保证最后一项不被遮挡）
             item(key = "bottom_spacer") {
-                Spacer(Modifier.height(120.dp))
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -581,7 +568,14 @@ fun ModelsScreen(
                 }) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                Row {
+                    TextButton(onClick = {
+                        renameTarget = null
+                        deleteTarget = m
+                    }) { Text("删除模型", color = MaterialTheme.colorScheme.error) }
+                    Spacer(Modifier.size(4.dp))
+                    TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                }
             }
         )
     }
@@ -1136,11 +1130,9 @@ private fun CloudProviderCard(
             append(" · ").append(profiles.first().model)
         }
     }
-    val status = when {
-        activeInGroup != null -> "使用中"
-        allHidden -> "已隐藏"
-        else -> null
-    }
+    // 「使用中」不再重复画 chip（选中卡已有赤陶细描边 + 右侧对勾，避免挤掉「当前 xxx」副标题）；
+    // 删除收进长按卡片确认，行尾只留一枚低干扰编辑图标，避免红垃圾桶误触与标题截断。
+    val status = if (allHidden) "已隐藏" else null
     UnifiedModelCard(
         title = providerName,
         subtitle = subtitle,
@@ -1148,16 +1140,14 @@ private fun CloudProviderCard(
         isActive = activeInGroup != null,
         statusChip = status,
         onClick = onOpenPicker,
+        onLongClick = onDelete,
         actions = {
             IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Outlined.Edit, contentDescription = "编辑供应商", modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                 Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = "删除供应商",
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp)
+                    Icons.Outlined.Edit,
+                    contentDescription = "编辑供应商",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

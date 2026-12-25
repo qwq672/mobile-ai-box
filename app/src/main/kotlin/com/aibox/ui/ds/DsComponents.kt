@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -195,7 +196,7 @@ fun DsRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -318,7 +319,7 @@ fun DsBottomBar(
     onSelect: (String) -> Unit = LocalMainTabNavigator.current
 ) {
     val glassMode = LocalGlassMode.current
-    val bg = MaterialTheme.colorScheme.surfaceContainerLow
+    val bg = MaterialTheme.colorScheme.background
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -349,22 +350,28 @@ fun DsBottomBar(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { onSelect(item.route) }
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Box(
                         Modifier
-                            .width(if (selected) 18.dp else 0.dp)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    )
-                    Icon(item.icon, contentDescription = item.label, modifier = Modifier.size(21.dp), tint = tint)
+                            .width(46.dp)
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                else Color.Transparent
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(item.icon, contentDescription = item.label, modifier = Modifier.size(20.dp), tint = tint)
+                    }
                     Text(
                         item.label,
+                        fontFamily = FontFamily.SansSerif,
                         fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = tint
                     )
                 }

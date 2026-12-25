@@ -158,7 +158,7 @@ fun HomeScreen(
             TopAppBar(
                 modifier = Modifier.dsProgressiveGlass(
                     state = hazeState,
-                    fallbackColor = Colors.surfaceContainerLow,
+                    fallbackColor = MaterialTheme.colorScheme.background,
                     mode = glassMode,
                     isTop = true
                 ),
@@ -353,7 +353,7 @@ private fun SectionHeader(title: String) {
         Text(
             text = title,
             style = Type.titleMedium,
-            color = Colors.primary,
+            color = Colors.onSurface,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -483,7 +483,7 @@ private fun FunctionChip(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Colors.primary,
+            tint = Colors.onSurface,
             modifier = Modifier.size(22.dp)
         )
         Text(

@@ -1,6 +1,10 @@
 package com.aibox.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +52,7 @@ import com.aibox.ui.theme.DesignTokens
  * 不从模型名猜测——否则就退回"假能力徽章"。
  */
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun UnifiedModelCard(
     title: String,
     subtitle: String,
@@ -59,10 +64,18 @@ fun UnifiedModelCard(
     statusIsWarning: Boolean = false,
     loading: Boolean = false,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     actions: (@Composable () -> Unit)? = null
 ) {
-    val container = if (isActive) Colors.primaryContainer else Colors.surfaceContainerLow
-    val onContainer = if (isActive) Colors.onPrimaryContainer else Colors.onSurface
+    // 选中态不铺大面积暗红 primaryContainer，改纸卡底 + 赤陶细描边 + 图标淡染
+    val container = Colors.surfaceContainerLow
+    val onContainer = Colors.onSurface
+    val cardShape = RoundedCornerShape(18.dp)
+    val borderStroke = BorderStroke(
+        1.dp,
+        if (isActive) Colors.primary.copy(alpha = 0.65f)
+        else Colors.outlineVariant.copy(alpha = 0.55f)
+    )
     val card = @Composable {
         Row(
             modifier = Modifier
@@ -78,7 +91,7 @@ fun UnifiedModelCard(
                     // 图标盒跟随全局圆角（原 DesignTokens.shapeSmall 固定 4dp 显方）
                     .clip(MaterialTheme.shapes.medium)
                     .background(
-                        if (isActive) Colors.primary.copy(alpha = 0.22f)
+                        if (isActive) Colors.primary.copy(alpha = 0.13f)
                         else Colors.surfaceContainerHigh
                     ),
                 contentAlignment = Alignment.Center
@@ -86,7 +99,7 @@ fun UnifiedModelCard(
                 Icon(
                     icon,
                     contentDescription = null,
-                    tint = if (isActive) Colors.onPrimaryContainer else Colors.onSurfaceVariant,
+                    tint = if (isActive) Colors.primary else Colors.onSurfaceVariant,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -141,27 +154,30 @@ fun UnifiedModelCard(
                     Icons.Outlined.Check,
                     contentDescription = "使用中",
                     tint = Colors.primary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 else -> Unit
             }
             if (actions != null) actions()
         }
     }
-    if (onClick != null) {
+    if (onClick != null || onLongClick != null) {
         Card(
-            modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
-            // 卡片圆角跟随全局 cornerScale（MaterialTheme.shapes.large=24dp×倍率），
-            // 解决截图里"卡片怎么那么方"——原来固定 DesignTokens.shapeMedium(8dp) 偏小且不随设置变化。
-            shape = MaterialTheme.shapes.large,
+            modifier = modifier.fillMaxWidth().combinedClickable(
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick
+            ),
+            shape = cardShape,
             colors = CardDefaults.cardColors(containerColor = container),
+            border = borderStroke,
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) { card() }
     } else {
         Card(
             modifier = modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
+            shape = cardShape,
             colors = CardDefaults.cardColors(containerColor = container),
+            border = borderStroke,
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) { card() }
     }
@@ -202,7 +218,7 @@ object ModelFunctionIcons {
         return when {
             s.contains("vl") || s.contains("vision") || s.contains("mmproj") -> vision
             s.contains("whisper") || s.contains("asr") || s.contains("tts") -> audio
-            else -> chat
+            else -> generic
         }
     }
 }

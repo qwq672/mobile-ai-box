@@ -160,6 +160,7 @@ import com.aibox.ui.theme.greetingFor
 import com.aibox.ui.theme.edgeHighlight
 import com.aibox.ui.theme.SquircleShape
 import com.aibox.ui.theme.glassSource
+import com.aibox.ui.ds.dsProgressiveGlass
 import com.aibox.ui.theme.glassSurface
 import com.aibox.ui.theme.hairlineBrush
 import com.aibox.ui.theme.rememberAIBoxHazeState
@@ -405,11 +406,11 @@ fun ChatScreen(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
-                modifier = Modifier.glassSurface(
+                modifier = Modifier.dsProgressiveGlass(
                     state = hazeState,
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp),
-                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    mode = glassMode
+                    fallbackColor = MaterialTheme.colorScheme.background,
+                    mode = glassMode,
+                    isTop = true
                 ),
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -611,6 +612,8 @@ fun ChatScreen(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    // 全页唯一 glassSource 挂在内容宿主外层：有消息与空态都采样同一模糊源，杜绝空态顶栏退化成色板
+                    .glassSource(hazeState, glassMode != GLASS_OFF)
                     .alpha(contentProgress)
                     .offset(y = (18 * (1f - contentProgress)).dp)
             ) {
@@ -634,17 +637,14 @@ fun ChatScreen(
                         )
                     }
                     else -> {
-                        // 全页唯一 glassSource（消息流）；顶栏 hazeChild 采样它，不再给输入条重复挂源
                         LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .glassSource(hazeState, glassMode != GLASS_OFF),
+                            modifier = Modifier.fillMaxSize(),
                             state = listState,
                             contentPadding = PaddingValues(
                                 start = 20.dp,
                                 end = 20.dp,
                                 top = inner.calculateTopPadding() + 8.dp,
-                                bottom = 32.dp
+                                bottom = 72.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(if (ui.docStyle) 18.dp else 8.dp)
                         ) {
@@ -725,10 +725,12 @@ fun ChatScreen(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(18.dp)
+                        .height(44.dp)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, MaterialTheme.colorScheme.background)
+                                0.0f to Color.Transparent,
+                                0.45f to MaterialTheme.colorScheme.background.copy(alpha = 0.42f),
+                                1.0f to MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
                             )
                         )
                 )
@@ -1533,7 +1535,7 @@ private fun EmptyChatState(
         // 暖色氛围光：空态是全屏唯一"无内容区域"，也是 AIBox 唯一的色彩签名
         modifier = modifier
             .ambientWarmGlow()
-            .padding(start = DesignTokens.spacing20, end = DesignTokens.spacing20, top = 96.dp),
+            .padding(start = DesignTokens.spacing20, end = DesignTokens.spacing20, top = 28.dp),
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.Top
     ) {

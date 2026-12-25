@@ -112,7 +112,7 @@ fun BenchmarkScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.surfaceContainerLow, glassMode, isTop = true),
+                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     if (onBack != null) {
@@ -148,7 +148,7 @@ fun BenchmarkScreen(
                 start = DesignTokens.spacing16,
                 end = DesignTokens.spacing16,
                 top = inner.calculateTopPadding() + DesignTokens.spacing8,
-                bottom = inner.calculateBottomPadding() + DesignTokens.spacing12
+                bottom = inner.calculateBottomPadding() + DesignTokens.spacing24
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
         ) {

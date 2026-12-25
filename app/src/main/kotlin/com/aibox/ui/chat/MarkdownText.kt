@@ -1181,7 +1181,7 @@ private fun parseInline(
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            background = Color(0x22808080)
+                            color = primary
                         )
                     ) { append(src.substring(i + 1, end)) }
                     i = end + 1

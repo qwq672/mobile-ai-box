@@ -10,6 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -168,7 +171,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.surfaceContainerLow, glassMode, isTop = true),
+                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     if (subPage == 0) {
@@ -226,7 +229,7 @@ fun SettingsScreen(
                 start = com.aibox.ui.theme.DesignTokens.spacing20,
                 end = com.aibox.ui.theme.DesignTokens.spacing20,
                 top = inner.calculateTopPadding() + 8.dp,
-                bottom = inner.calculateBottomPadding() + 12.dp
+                bottom = inner.calculateBottomPadding() + 24.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -253,7 +256,7 @@ fun SettingsScreen(
                         CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "对话",
-                            subtitle = "系统提示词 · 思考强度 · 消息样式 · 回车发送",
+                            subtitle = "提示词 · 思考强度 · 消息样式",
                             icon = Icons.Outlined.ChatBubbleOutline,
                             onClick = { subPage = 2 }
                         )
@@ -267,7 +270,7 @@ fun SettingsScreen(
                         CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "推理优化与电量",
-                            subtitle = "HTP 档位 · 模型预加载 · 空闲卸载 · 低电量保护",
+                            subtitle = "HTP 档位 · 预加载 · 低电量保护",
                             icon = Icons.Outlined.Bolt,
                             onClick = onOpenOptimization
                         )
@@ -281,7 +284,7 @@ fun SettingsScreen(
                         CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "模型与云端",
-                            subtitle = "本地模型 · 云端模型 · 下载源与搜索下载",
+                            subtitle = "本地与云端模型 · 下载源",
                             icon = Icons.Outlined.Layers,
                             onClick = onOpenModels
                         )
@@ -1143,7 +1146,7 @@ private fun QuickEntryRow(
             )
         },
         leadingContent = if (icon != null) {
-            { Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary) }
+            { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else null,
         trailingContent = {
             Icon(
@@ -1180,27 +1183,29 @@ private fun CardDivider(startIndent: androidx.compose.ui.unit.Dp = 16.dp) {
 @Composable
 private fun SectionHeader(icon: ImageVector, title: String, muted: Boolean = false) {
     // muted：开发者/实验类分组整体弱化一档（灰阶，不引入蓝色强调色）。
-    val tint = if (muted) MaterialTheme.colorScheme.onSurfaceVariant
-    else MaterialTheme.colorScheme.primary
+    val tint = MaterialTheme.colorScheme.onSurface
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(20.dp)
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(15.dp)
+                .background(
+                    if (muted) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.primary,
+                    RoundedCornerShape(2.dp)
+                )
         )
         Text(
             title,
-            style = if (muted) MaterialTheme.typography.titleSmall
-            else MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             color = tint,
-            fontWeight = if (muted) FontWeight.Normal else FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold
         )
     }
 }
