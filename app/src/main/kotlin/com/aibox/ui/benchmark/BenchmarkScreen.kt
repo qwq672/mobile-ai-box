@@ -127,7 +127,7 @@ fun BenchmarkScreen(
                         }
                     }
                 },
-                title = { Text("基准测试", style = Type.titleLarge) },
+                title = { Text("基准测试", style = Type.titleLarge, fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
                 actions = {
                     if (onOpenAutoTune != null) {
                         IconButton(onClick = onOpenAutoTune) {

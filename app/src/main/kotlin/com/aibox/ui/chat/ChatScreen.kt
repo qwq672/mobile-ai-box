@@ -132,6 +132,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -147,6 +149,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aibox.data.model.ChatMessage
 import com.aibox.data.model.ChatAttachment
 import com.aibox.data.model.MsgPart
+import com.aibox.domain.tool.NetworkMode
 import com.aibox.ui.shortcut.ShortcutEditorLauncher
 import com.aibox.ui.components.unified.AIBoxSheet
 import com.aibox.ui.theme.DesignTokens
@@ -188,6 +191,7 @@ import kotlinx.coroutines.launch
 fun ChatScreen(
     vm: ChatViewModel = viewModel(),
     sessionId: Long = 0L,
+    sessionTick: Long = 0L,
     onOpenSearch: () -> Unit = {},
     onOpenShortcutEditor: () -> Unit ={},
     onOpenToolSettings: () -> Unit = {},
@@ -202,16 +206,26 @@ fun ChatScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val snackbarHost = remember { SnackbarHostState() }
 
-    // 当 sessionId 变化时加载该 session；若有角色扮演请求则优先新建角色会话
-    LaunchedEffect(sessionId) {
+    // 当 sessionId 或导航 tick 变化时切换会话（支持抽屉内直接切到另一条历史会话或新对话）
+    LaunchedEffect(sessionId, sessionTick) {
         pendingJumpToBottom = true
         val req = com.aibox.ui.roleplay.RoleplayLauncher.consume()
         when {
-            req == null -> if (sessionId != 0L) vm.loadSession(sessionId)
+            req == null -> when {
+                sessionId != 0L -> if (vm.ui.value.sessionId != sessionId) vm.loadSession(sessionId)
+                sessionTick != 0L || vm.ui.value.sessionId != 0L || vm.ui.value.messages.isNotEmpty() ->
+                    vm.resetToChat()
+                else -> Unit
+            }
             req.first > 0L -> vm.startRoleplay(req.first, req.second)
             sessionId != 0L -> vm.loadSession(sessionId)
             else -> vm.resetToChat()
         }
+    }
+    // 同步当前打开的会话 id 给共享抽屉高亮
+    val activeSessionIdState = com.aibox.ui.nav.LocalActiveSessionId.current
+    LaunchedEffect(ui.sessionId) {
+        activeSessionIdState.value = ui.sessionId
     }
     val context = LocalContext.current
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
@@ -400,6 +414,10 @@ fun ChatScreen(
 
     val hazeState = rememberAIBoxHazeState()
     val glassMode = LocalGlassMode.current
+    val density = LocalDensity.current
+    // 底部悬浮控件栈实测高度（px），换算为列表底部 contentPadding，使内容能滚入玻璃羽化区下方而不被硬切
+    var bottomBarHeightPx by remember { mutableIntStateOf(380) }
+    val bottomOverlayDp = with(density) { bottomBarHeightPx.toDp() }
 
     Scaffold(
         modifier = Modifier.background(MaterialTheme.colorScheme.background),
@@ -417,8 +435,22 @@ fun ChatScreen(
                     scrolledContainerColor = androidx.compose.ui.graphics.Color.Transparent
                 ),
                 navigationIcon = {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                    Box(
+                        Modifier
+                            .padding(start = 6.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.82f))
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), CircleShape)
+                            .clickable { scope.launch { drawerState.open() } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.Menu,
+                            contentDescription = "菜单",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 },
                 title = {
@@ -460,50 +492,47 @@ fun ChatScreen(
                                 modifier = Modifier.size(32.dp)
                             ) { Text("↓", style = MaterialTheme.typography.titleMedium) }
                         }
-                    } else Row(verticalAlignment = Alignment.CenterVertically) {
-                        // note 01/07/12：单行标题 + 一个模型胶囊入口，去掉双行副标题
+                    } else {
+                        // 轻量顶栏：不摆粗框 FilterChip，模型与思考档位下沉到输入框左下胶囊
                         val isRoleplay = ui.mode == "ROLEPLAY" && ui.characterName.isNotBlank()
                         val title = if (isRoleplay) {
                             "${ui.characterEmoji} ${ui.characterName}".trim()
+                        } else if (ui.sessionTitle.isNotBlank()) {
+                            cleanSessionTitle(ui.sessionTitle, fallback = "AIBox")
                         } else {
-                            ui.sessionTitle.ifBlank { "AIBox" }
+                            "AIBox"
                         }
                         Text(
                             title,
-                            style = Type.titleMedium,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        // 模型胶囊：紧凑、线性图标、点击进模型页切换（高频入口）
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenModels,
-                            label = {
-                                Text(
-                                    text = ui.modelName.ifEmpty { "选模型" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.SmartToy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 },
                 actions = {
-                    // note 01：顶栏只留一个"更多"入口，页内查找收进菜单
+                    IconButton(onClick = {
+                        com.aibox.ui.roleplay.RoleplayLauncher.setPending(0L, 0L)
+                        vm.resetToChat()
+                    }) {
+                        Icon(
+                            Icons.Outlined.Edit,
+                            contentDescription = "新对话",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "更多")
+                            Icon(
+                                Icons.Outlined.MoreVert,
+                                contentDescription = "更多",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         DropdownMenu(
                             expanded = menuOpen,
@@ -601,18 +630,15 @@ fun ChatScreen(
         ),
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
-        // 不在外层 Column 上整体 padding(inner) 顶部：让消息流能滚入玻璃顶栏下方被模糊；
-        // 非列表态（空态/无模型）各自补顶部 inset 避免被顶栏遮挡。
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
+        // 外层 Box：消息流铺满全屏并滚入顶栏与底部玻璃羽化区下方；底部控件栈作为兄弟节点叠在其上，
+        // 与 glassSource 容器分离，避免 hazeChild 采到自身源导致重影。
+        Box(
+            modifier = Modifier.fillMaxSize()
         ) {
-            // 内容区：底部加一层渐隐遮罩，避免与输入栏之间出现生硬的截断线
             Box(
                 Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    // 全页唯一 glassSource 挂在内容宿主外层：有消息与空态都采样同一模糊源，杜绝空态顶栏退化成色板
+                    .fillMaxSize()
+                    // 全页唯一 glassSource 挂在内容宿主外层：有消息与空态都采样同一模糊源
                     .glassSource(hazeState, glassMode != GLASS_OFF)
                     .alpha(contentProgress)
                     .offset(y = (18 * (1f - contentProgress)).dp)
@@ -620,7 +646,7 @@ fun ChatScreen(
                 when {
                     !ui.hasModel -> {
                         Box(
-                            Modifier.fillMaxSize().padding(top = inner.calculateTopPadding()),
+                            Modifier.fillMaxSize().padding(top = inner.calculateTopPadding(), bottom = bottomOverlayDp),
                             contentAlignment = Alignment.Center
                         ) {
                             EmptyModelState()
@@ -628,7 +654,10 @@ fun ChatScreen(
                     }
                     ui.messages.isEmpty() && ui.currentStream.isEmpty() && !ui.streaming -> {
                         EmptyChatState(
-                            modifier = Modifier.fillMaxSize().padding(top = inner.calculateTopPadding()),
+                            modifier = Modifier.fillMaxSize().padding(
+                                top = inner.calculateTopPadding(),
+                                bottom = bottomOverlayDp
+                            ),
                             onSuggestion = { vm.send(it) },
                             greeting = if (ui.mode == "ROLEPLAY") ui.characterGreeting else "",
                             characterName = if (ui.mode == "ROLEPLAY") ui.characterName else "",
@@ -643,8 +672,8 @@ fun ChatScreen(
                             contentPadding = PaddingValues(
                                 start = 20.dp,
                                 end = 20.dp,
-                                top = inner.calculateTopPadding() + 8.dp,
-                                bottom = 72.dp
+                                top = inner.calculateTopPadding() + 12.dp,
+                                bottom = bottomOverlayDp + 20.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(if (ui.docStyle) 18.dp else 8.dp)
                         ) {
@@ -714,105 +743,113 @@ fun ChatScreen(
                                     ErrorBar(text = err, onDismiss = { vm.dismissError() })
                                 }
                             }
-                            // 让最后一条消息不被输入栏挡住
-                            item(key = "bottom_spacer") { Spacer(Modifier.height(8.dp)) }
+                            item(key = "bottom_spacer") { Spacer(Modifier.height(4.dp)) }
                         }
                     }
                 }
+            }
 
-                // 底部渐隐：内容滚到输入栏附近时柔和消失，而不是被硬切
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
+            // 底部悬浮层：IME padding 放在外层（避免撑大玻璃层高度导致渐变被键盘高度拉伸），
+            // 玻璃羽化只包裹底部按钮/状态/输入框本身与系统导航条区域。
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.ime)
+            ) {
+                Column(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.45f to MaterialTheme.colorScheme.background.copy(alpha = 0.42f),
-                                1.0f to MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
-                            )
+                        .dsProgressiveGlass(
+                            hazeState,
+                            MaterialTheme.colorScheme.background,
+                            glassMode,
+                            isTop = false
                         )
-                )
-
-                // 回到底部：上滑翻看更早消息时出现，点击平滑落到最新一条。
-                // 不再要求 !ui.streaming：流式生成期间上翻看历史时同样需要能一键回到底部，
-                // 自动跟随逻辑只在 nearBottom 时触发，用户上翻时不会抢滚动，两者不冲突。
-                // 用 if 直接控制而非 AnimatedVisibility：此处处于 BoxScope，
-                // 而外层 Column 的 ColumnScope 隐式接收者仍在作用域内，
-                // 会让 AnimatedVisibility 错误解析成 ColumnScope 重载并报接收者歧义。
-                if (showJumpDown && ui.hasModel) {
-                    androidx.compose.material3.FloatingActionButton(
-                        onClick = {
-                            scope.launch {
-                                if (ui.reduceMotion) listState.scrollToItem(listItemCount - 1)
-                                else listState.animateScrollToItem(listItemCount - 1)
+                        .navigationBarsPadding()
+                        .onSizeChanged { if (it.height > 0) bottomBarHeightPx = it.height }
+                ) {
+                    if (showJumpDown && ui.hasModel) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(end = 18.dp, top = 8.dp, bottom = 2.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .border(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                        CircleShape
+                                    )
+                                    .clickable {
+                                        scope.launch {
+                                            if (ui.reduceMotion) listState.scrollToItem(listItemCount - 1)
+                                            else listState.animateScrollToItem(listItemCount - 1)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "回到最新消息",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        },
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            // 居中悬浮会压住正文/活动流文字；移到右下、缩小到 40dp、
-                            // 容器色降不透明度，把遮挡降到最小。
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 8.dp, bottom = 24.dp)
-                            .size(40.dp),
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = ui.streaming,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(150))
                     ) {
-                        Icon(
-                            Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "回到最新消息"
+                        StatusPill(
+                            tokensPerSecond = ui.tokensPerSecond,
+                            contextUsed = ui.contextUsed,
+                            contextMax = ui.contextMax,
+                            backendName = ui.backendName,
+                            thermalCelsius = ui.thermalCelsius,
+                            skinCelsius = ui.skinCelsius,
+                            thermalPercent = ui.thermalPercent
                         )
                     }
+
+                    PowerNoticeBanner()
+
+                    Composer(
+                        streaming = ui.streaming,
+                        enabled = ui.hasModel,
+                        attachments = ui.pendingAttachments,
+                        onRemoveAttachment = vm::removePendingAttachment,
+                        onSend = { txt -> vm.send(txt); keyboard?.hide() },
+                        onStop = { vm.stop() },
+                        onOpenPlus = {
+                            keyboard?.hide()
+                            sheetOpen = true
+                        },
+                        onMic = requestMic,
+                        voiceText = voiceText,
+                        onVoiceConsumed = { voiceText = null },
+                        enterToSend = ui.enterToSend,
+                        modelName = ui.modelName,
+                        thinkingLevel = ui.thinkingLevel,
+                        networkMode = networkMode,
+                        onThinkingChange = { vm.setThinkingLevel(it) },
+                        onNetworkChange = { vm.setNetworkMode(it) },
+                        onOpenModels = onOpenModels,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = composerProgress
+                            translationY = (1f - composerProgress) * 26f
+                        }
+                    )
                 }
-
             }
-
-            // 运行状态：仅在生成时出现，不生成时完全隐形
-            AnimatedVisibility(
-                visible = ui.streaming,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(150))
-            ) {
-                StatusPill(
-                    tokensPerSecond = ui.tokensPerSecond,
-                    contextUsed = ui.contextUsed,
-                    contextMax = ui.contextMax,
-                    backendName = ui.backendName,
-                    thermalCelsius = ui.thermalCelsius,
-                    skinCelsius = ui.skinCelsius,
-                    thermalPercent = ui.thermalPercent
-                )
-            }
-
-            // 低电量提示：只提示，不自动改用户手动选的 HTP 档
-            PowerNoticeBanner()
-
-            // 输入栏始终在底部
-            Composer(
-                streaming = ui.streaming,
-                enabled = ui.hasModel,
-                attachments = ui.pendingAttachments,
-                onRemoveAttachment = vm::removePendingAttachment,
-                onSend = { txt -> vm.send(txt); keyboard?.hide() },
-                onStop = { vm.stop() },
-                // 先收键盘再开面板：否则 IME 收起和面板滑入两段动画同时跑，会“顿一下”
-                onOpenPlus = {
-                    keyboard?.hide()
-                    sheetOpen = true
-                },
-                onMic = requestMic,
-                voiceText = voiceText,
-                onVoiceConsumed = { voiceText = null },
-                enterToSend = ui.enterToSend,
-                // 输入条在 Column 流内固定在消息列表下方，不与滚动内容重叠——挂 hazeChild 只会采到源外空白，
-                // 白白增加离屏开销与采样伪影。改回实色分层 + 单一 hairline（玻璃留给真正在顶栏下滚动的内容）。
-                hazeState = null,
-                glassMode = glassMode,
-                modifier = Modifier.graphicsLayer {
-                    alpha = composerProgress
-                    translationY = (1f - composerProgress) * 26f
-                }
-            )
         }
     }
 
@@ -1563,6 +1600,7 @@ private fun EmptyChatState(
             Text(
                 pair.headline,
                 style = Type.headingMedium,
+                fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold
             )
@@ -1570,6 +1608,7 @@ private fun EmptyChatState(
             Text(
                 pair.followUp,
                 style = Type.titleMedium,
+                fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -2138,6 +2177,12 @@ private fun MiniAction(icon: ImageVector, label: String, onClick: () -> Unit) {
  * ```
  */
 
+/**
+ * Claude 式紧凑两态输入区（Composer）：
+ * - 空输入：54dp 单行胶囊（左 + 圆钮、placeholder、右麦克风圆钮）；
+ * - 有内容/多行：上层文字（14dp 内边距）+ 下层紧凑控制排（+ 圆钮、模型·思考档位合一胶囊、
+ *   开启时的联网小胶囊、右侧赤陶发送圆钮）。取消笨重 24dp 内边距与宽度测量锁存。
+ */
 @Composable
 private fun Composer(
     streaming: Boolean,
@@ -2151,14 +2196,16 @@ private fun Composer(
     voiceText: String? = null,
     onVoiceConsumed: () -> Unit = {},
     enterToSend: Boolean = false,
-    hazeState: dev.chrisbanes.haze.HazeState? = null,
-    glassMode: Int = 1,
+    modelName: String = "",
+    thinkingLevel: String = "medium",
+    networkMode: NetworkMode = NetworkMode.OFF,
+    onThinkingChange: (String) -> Unit = {},
+    onNetworkChange: (NetworkMode) -> Unit = {},
+    onOpenModels: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var input by rememberSaveable { mutableStateOf("") }
-    // 展开态锁存：一旦进入多行就保持，直到文本明显变短或清空。
-    // 避免中文组合文本宽度变化导致单行/多行来回切，把输入框反复重建。
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var capsuleOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(voiceText) {
         val v = voiceText?.trim().orEmpty()
@@ -2175,210 +2222,234 @@ private fun Composer(
             input = ""
         }
     }
-    val cornerScale = LocalCornerScale.current
     val textStyle = MaterialTheme.typography.bodyLarge.copy(
         color = if (enabled) MaterialTheme.colorScheme.onSurface
         else MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 17.sp,
-        lineHeight = 26.sp,
-        // 固定行高下 Compose 默认按行框顶部排字，单行胶囊里字母/数字会显得偏上。
-        // 关键：单行输入必须用 Trim.None 保留完整行框（~26sp），再在行框内 Center；
-        // 若用 Trim.Both 会把行框顶部裁掉，文字反而贴顶（截图中的「文字偏上」根因）。
-        // Alignment.Center 保证 ASCII/CJK 混排时基线稳定、不上下跳。
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
         lineHeightStyle = LineHeightStyle(
             alignment = LineHeightStyle.Alignment.Center,
             trim = LineHeightStyle.Trim.None
         )
     )
-    val placeholder = if (enabled) "发消息，或按住说话…" else "请先加载模型"
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
+    val placeholder = if (enabled) "发消息…" else "请先加载模型"
+    val expandedLayout = input.isNotEmpty() || attachments.isNotEmpty()
+    val composerShape = RoundedCornerShape(26.dp)
 
-    Box(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-            // 输入区边距（截图像素实测后调整）：左右 20→16dp（对齐 Claude、框放宽）、
-            // 底部 12→16dp（框抬离键盘）→ 左右=底=16dp 等宽，解决"又窄又靠下"。top 保持 4dp。
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+        shape = composerShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val inlineTextWidth = maxWidth - 100.dp
-            val naturalWidth = if (input.isBlank()) {
-                0.dp
-            } else with(density) {
-                measurer.measure(
-                    text = AnnotatedString(input),
-                    style = textStyle,
-                    maxLines = 1,
-                    softWrap = false
-                ).size.width.toDp()
-            }
-            val mustExpand = attachments.isNotEmpty() ||
-                input.contains('\n') ||
-                naturalWidth > inlineTextWidth
-            val shouldCollapse = (input.isBlank() && attachments.isEmpty()) ||
-                (expanded && naturalWidth < inlineTextWidth * 0.8f)
-            LaunchedEffect(mustExpand, shouldCollapse) {
-                if (mustExpand) expanded = true
-                else if (shouldCollapse) expanded = false
-            }
-
-            val expandedRadius = (24f * cornerScale).dp.coerceAtMost(32.dp)
-            val radius by animateDpAsState(
-                targetValue = if (expanded) expandedRadius else 28.dp,
-                animationSpec = tween(180),
-                label = "composerRadius"
+        Column(Modifier.fillMaxWidth()) {
+            PendingAttachmentBar(
+                attachments = attachments,
+                onRemove = onRemoveAttachment,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)
             )
-            // 展开态内容内边距：与圆角挂钩（base = max(16dp, 24dp×scale×0.45)）。
-            // 几何底线：内容块距角过近会侵入圆角"禁入区"（安全下限 ≈0.29R，0.45R 为舒适区），
-            // 圆角档位调大时内容自动离边更远，任何档位都不会"文字挤进弯角"。
-            val expandedInset = contentInset(24.dp).coerceAtMost(24.dp)
-            val textInset = if (expanded) {
-                expandedInset
-            } else {
-                // 胶囊态（B）：+ 按钮右缘 46dp（padding10+直径36），净距要 12dp → 58dp
-                58.dp
-            }
-            // 按钮边距：胶囊态 10dp（与 55dp 高度同心：端头半圆 27.5 = 按钮 18 + inset 9.5）；
-            // 展开态四边统一为 base inset——上/侧/下不允许各自漂移，
-            // 且按钮圆心落在容器圆角的 45° 对角线上（左右 inset = 底部 inset）。
-            val buttonInset = if (expanded) expandedInset else 10.dp
-
-            // 流式生成"活性光"：顶边微光随呼吸起伏（内容方向是光源），
-            // 生成结束 500ms 内随 glowAlpha 归零淡出——推理中的独有生命力。
-            val glowAlpha by animateFloatAsState(
-                targetValue = if (streaming) 1f else 0f,
-                animationSpec = tween(500),
-                label = "composerGlow"
-            )
-            val pulse by rememberInfiniteTransition(label = "composerPulse").animateFloat(
-                initialValue = 0.55f,
-                targetValue = 1f,
-                animationSpec = InfiniteRepeatableSpec(tween(1400), repeatMode = RepeatMode.Reverse),
-                label = "pulse"
-            )
-            val composerShape: androidx.compose.ui.graphics.Shape = if (expanded) {
-                SquircleShape(radius, squircleExponentFor(24.dp, cornerScale))
-            } else {
-                RoundedCornerShape(50) // 全胶囊例外：收起态是半圆输入条
-            }
-            val composerGlass = if (hazeState != null) {
-                Modifier.glassSurface(
-                    state = hazeState,
-                    shape = composerShape,
-                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    mode = glassMode
-                )
-            } else {
-                Modifier
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow, composerShape)
-                    .border(1.dp, hairlineBrush(), composerShape)
-            }
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(composerGlass)
-                    // 静态边缘只留一层弱高光，流式生成时再叠加呼吸活性光（避免双层描边/叠角）
-                    .edgeHighlight(composerShape, alpha = 0.05f + 0.11f * glowAlpha * pulse),
-                shape = composerShape,
-                color = androidx.compose.ui.graphics.Color.Transparent,
-                // 浅色主题下 6dp 投影会形成硬边 + 双描边，改为纯边框分层
-                shadowElevation = 0.dp
-            ) {
-                Column(Modifier.fillMaxWidth()) {
-                    PendingAttachmentBar(
-                        attachments = attachments,
-                        onRemove = onRemoveAttachment,
-                        modifier = Modifier.padding(
-                            start = textInset,
-                            end = textInset,
-                            top = 12.dp
-                        )
+            if (!expandedLayout) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
+                    Spacer(Modifier.width(4.dp))
+                    ComposerInput(
+                        input = input,
+                        onValueChange = { input = it },
+                        enabled = enabled,
+                        textStyle = textStyle,
+                        placeholder = placeholder,
+                        enterToSend = enterToSend,
+                        onSend = doSend,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp, end = 4.dp)
                     )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            // 胶囊高度（E）：52→55dp，配合圆按钮 36dp，上下留白 (55−36)/2≈9.5dp，
-                            // 比原来的 8dp 稍大、给按钮更多呼吸，但不显臃肿。
-                            .heightIn(min = 55.dp)
-                    ) {
-                        // 唯一的输入框实例：形态切换只改 padding，不重建节点，IME 连接不断
-                        ComposerInput(
-                            input = input,
-                            onValueChange = { input = it },
-                            enabled = enabled,
-                            textStyle = textStyle,
-                            placeholder = placeholder,
-                            enterToSend = enterToSend,
-                            onSend = doSend,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                // 胶囊态：显式垂直居中，不再靠对称 padding 近似居中。
-                                // 固定行框（26sp）+ 13dp padding 在 55dp 容器里会留下
-                                // 行框度量的上半误差，文字看起来"稍微偏上"；
-                                // 交给 BoxScope.Center 由布局层精确居中，placeholder 随动。
-                                .then(if (!expanded) Modifier.align(Alignment.Center) else Modifier)
-                                .padding(
-                                    start = textInset,
-                                    end = textInset,
-                                    // 展开态顶部 = base×1.25：有意"上松下紧"的呼吸感比例，
-                                    // 但紧的那头（侧/底）不允许越过 base 舒适区。
-                                    top = if (expanded) expandedInset * 1.25f else 0.dp,
-                                    bottom = if (expanded) 60.dp else 0.dp
-                                )
-                        )
-                        if (expanded) {
-                            Row(
-                                Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .padding(
-                                        start = buttonInset,
-                                        end = buttonInset,
-                                        bottom = buttonInset
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
-                                Spacer(Modifier.weight(1f))
-                                ComposerActionButton(
-                                    streaming = streaming,
-                                    canSend = canSend,
-                                    enabled = enabled,
-                                    onSend = doSend,
-                                    onStop = onStop,
-                                    onMic = onMic
-                                )
-                            }
-                        } else {
-                            Row(
-                                Modifier
-                                    .align(Alignment.CenterStart)
-                                    .padding(start = buttonInset),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
-                            }
-                            Box(
-                                Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .padding(end = buttonInset)
-                            ) {
-                                ComposerActionButton(
-                                    streaming = streaming,
-                                    canSend = canSend,
-                                    enabled = enabled,
-                                    onSend = doSend,
-                                    onStop = onStop,
-                                    onMic = onMic
-                                )
-                            }
+                    Spacer(Modifier.width(6.dp))
+                    ComposerActionButton(
+                        streaming = streaming,
+                        canSend = canSend,
+                        enabled = enabled,
+                        onSend = doSend,
+                        onStop = onStop,
+                        onMic = onMic
+                    )
+                }
+            } else {
+                ComposerInput(
+                    input = input,
+                    onValueChange = { input = it },
+                    enabled = enabled,
+                    textStyle = textStyle,
+                    placeholder = placeholder,
+                    enterToSend = enterToSend,
+                    onSend = doSend,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
+                    Spacer(Modifier.width(6.dp))
+                    ModelThinkCapsule(
+                        modelName = modelName,
+                        thinkingLevel = thinkingLevel,
+                        onClick = { capsuleOpen = true }
+                    )
+                    if (networkMode != NetworkMode.OFF) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier
+                                .widthIn(max = 64.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f))
+                                .clickable { capsuleOpen = true }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                networkMode.label,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
+                    Spacer(Modifier.weight(1f))
+                    ComposerActionButton(
+                        streaming = streaming,
+                        canSend = canSend,
+                        enabled = enabled,
+                        onSend = doSend,
+                        onStop = onStop,
+                        onMic = onMic
+                    )
                 }
             }
         }
+    }
+
+    if (capsuleOpen) {
+        AIBoxSheet(
+            onDismiss = { capsuleOpen = false },
+            title = "模型与思考",
+            actions = {
+                TextButton(onClick = { capsuleOpen = false }) { Text("完成") }
+            }
+        ) {
+            SheetSettingRow(
+                icon = Icons.Outlined.SmartToy,
+                title = "当前模型",
+                value = modelName.ifEmpty { "未选择" },
+                onClick = {
+                    capsuleOpen = false
+                    onOpenModels()
+                }
+            )
+            HorizontalDivider(
+                Modifier.padding(vertical = 6.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+            Text(
+                "思考强度",
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            listOf("off" to "关闭", "low" to "低", "medium" to "中", "high" to "高")
+                .forEach { (id, label) ->
+                    SheetRadioRow(
+                        label = "思考 · $label",
+                        selected = thinkingLevel == id,
+                        onClick = {
+                            onThinkingChange(id)
+                            capsuleOpen = false
+                        }
+                    )
+                }
+            HorizontalDivider(
+                Modifier.padding(vertical = 6.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+            Text(
+                "联网方式",
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            listOf(
+                NetworkMode.OFF to "离线（关闭搜索与网页读取）",
+                NetworkMode.READ to "仅链接（只读取你给的网页）",
+                NetworkMode.SEARCH to "可搜索（主动搜索并读链接）"
+            ).forEach { (mode, label) ->
+                SheetRadioRow(
+                    label = label,
+                    selected = networkMode == mode,
+                    onClick = {
+                        onNetworkChange(mode)
+                        capsuleOpen = false
+                    }
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+/** 模型简称 · 思考档位 合一胶囊（学 Claude 的 Sonnet 5.5 中等，紧凑单层文字）。 */
+@Composable
+private fun ModelThinkCapsule(
+    modelName: String,
+    thinkingLevel: String,
+    onClick: () -> Unit
+) {
+    val modelShort = modelName.ifBlank { "选模型" }
+        .removeSuffix(".gguf")
+        .let { if (it.length > 10) it.take(10) else it }
+    val thinkSuffix = when (thinkingLevel) {
+        "low" -> " · 低"
+        "medium" -> " · 中"
+        "high" -> " · 高"
+        else -> ""
+    }
+    Box(
+        Modifier
+            .widthIn(max = 164.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            modelShort + thinkSuffix,
+            fontFamily = FontFamily.SansSerif,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2425,16 +2496,11 @@ private fun ComposerInput(
 
 @Composable
 private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
-    // 实心 tonal 圆底 + 加号（用户给的旧版样式）：比描边圆更聚焦、点击区更明确。
-    // 与右侧近白实心发送按钮成套但弱一档：这里用低对比 surfaceContainerHighest 灰底，
-    // 不让输入区两侧都显重；加号图标语义保持不变。
-    val container = if (enabled) MaterialTheme.colorScheme.surfaceContainerHighest
-    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
     Box(
         Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(CircleShape)
-            .background(container)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -2443,7 +2509,7 @@ private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
             contentDescription = "添加",
             tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
     }
 }
@@ -2457,29 +2523,23 @@ private fun ComposerActionButton(
     onStop: () -> Unit,
     onMic: () -> Unit
 ) {
-    // 发送按钮是主操作，必须与 composer 背景明显区分。中性主题下 primaryContainer
-    // 与 surfaceContainerLow 同为灰阶、对比不足（深色模式尤其看不清）。改为高对比中性色：
-    // 深色底 → 近白按钮 + 近黑箭头；浅色底 → 近黑按钮 + 近白箭头。判断用实际 surface 亮度，
-    // 兼容 light/dark/system 三种主题模式，且不引入任何强调色。
-    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val sendContainer = if (isDarkSurface) Color(0xFFF2F2F2) else Color(0xFF1C1C1C)
-    val sendTint = if (isDarkSurface) Color(0xFF141414) else Color(0xFFFFFFFF)
+    // 发送圆钮用赤陶主色（纸感主色签名），空输入时变柔和灰底麦克风圆钮
     val container = when {
-        streaming -> MaterialTheme.colorScheme.errorContainer
-        canSend || enabled -> sendContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+        streaming -> MaterialTheme.colorScheme.onSurface
+        canSend -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val tint = when {
-        streaming -> MaterialTheme.colorScheme.onErrorContainer
-        canSend || enabled -> sendTint
+        streaming -> MaterialTheme.colorScheme.background
+        canSend -> MaterialTheme.colorScheme.onPrimary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Box(
         Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .background(container)
-            .clickable(enabled = streaming || canSend || enabled) {
+            .clickable(enabled = streaming || enabled) {
                 when {
                     streaming -> onStop()
                     canSend -> onSend()
@@ -2502,7 +2562,7 @@ private fun ComposerActionButton(
                     Icons.Outlined.Stop,
                     contentDescription = "停止",
                     tint = tint,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 1 -> Icon(
                     Icons.Outlined.ArrowUpward,
@@ -2514,7 +2574,7 @@ private fun ComposerActionButton(
                     Icons.Outlined.Mic,
                     contentDescription = "语音输入",
                     tint = tint,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

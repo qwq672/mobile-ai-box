@@ -54,6 +54,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -199,71 +202,49 @@ private fun MainNav() {
         // 限制抽屉宽度，不铺满全屏
         modifier = Modifier,
         drawerContent = {
-            ModalDrawerSheet(
-                modifier = Modifier.width(280.dp)
-            ) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-                    Text(
-                        "AIBox",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        "本地大模型推理",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                drawerItems.forEach { d ->
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(d.label)) },
-                        selected = currentRoute == d.route,
-                        icon = { Icon(d.icon, contentDescription = null) },
-                        colors = NavigationDrawerItemDefaults.colors(),
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            if (currentRoute != d.route) {
-                                // 从抽屉进聊天 = 普通对话，避免沿用上次的角色扮演状态
-                                if (d.route == Dest.Chat.route) {
-                                    RoleplayLauncher.setPending(0L, 0L)
-                                }
-                                nav.navigate(d.route) {
-                                    popUpTo(Dest.Home.route) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                                if (d.route == Dest.Chat.route) {
-                                    nav.currentBackStackEntry?.savedStateHandle?.set("sessionId", 0L)
-                                }
-                            }
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
-                }
-                // 历史话题独立入口
-                NavigationDrawerItem(
-                    label = { Text("历史话题") },
-                    selected = currentRoute == Dest.History.route,
-                    icon = { Icon(Icons.Outlined.History, contentDescription = null) },
-                    colors = NavigationDrawerItemDefaults.colors(),
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        if (currentRoute != Dest.History.route) {
-                            nav.navigate(Dest.History.route) {
-                                popUpTo(Dest.Home.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+            AppDrawerSheet(
+                currentRoute = currentRoute,
+                onDismiss = { scope.launch { drawerState.close() } },
+                onNavigateRoute = { route ->
+                    if (currentRoute != route) {
+                        nav.navigate(route) {
+                            popUpTo(Dest.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
                         }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-            }
+                    }
+                },
+                onOpenSession = { sid ->
+                    RoleplayLauncher.setPending(0L, 0L)
+                    nav.navigate(Dest.Chat.route) {
+                        popUpTo(Dest.Home.route) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                    nav.currentBackStackEntry?.savedStateHandle?.apply {
+                        set("sessionId", sid)
+                        set("sessionTick", System.currentTimeMillis())
+                    }
+                },
+                onNewChat = {
+                    RoleplayLauncher.setPending(0L, 0L)
+                    nav.navigate(Dest.Chat.route) {
+                        popUpTo(Dest.Home.route) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                    nav.currentBackStackEntry?.savedStateHandle?.apply {
+                        set("sessionId", 0L)
+                        set("sessionTick", System.currentTimeMillis())
+                    }
+                }
+            )
         }
     ) {
+        val activeSessionIdState = remember { mutableStateOf(0L) }
         CompositionLocalProvider(
             LocalDrawerState provides drawerState,
+            LocalActiveSessionId provides activeSessionIdState,
             com.aibox.ui.ds.LocalMainTabNavigator provides navigateMainTab,
             com.aibox.ui.ds.LocalCurrentMainRoute provides (currentRoute ?: "")
         ) {
@@ -304,7 +285,7 @@ private fun MainNav() {
                                 nav.currentBackStackEntry?.savedStateHandle?.set("shortcutId", sid)
                             }
                             // 普通对话不沿用上一次的历史会话 id
-                            nav.currentBackStackEntry?.savedStateHandle?.set("sessionId", 0L)
+                            nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", 0L); it.set("sessionTick", System.currentTimeMillis()) }
                         },
                         onOpenRoleplay = {
                             nav.navigate(Dest.Roleplay.route) {
@@ -407,10 +388,15 @@ private fun MainNav() {
                     popEnterTransition = { fadeIn(tween(280, easing = FastOutSlowInEasing)) },
                     popExitTransition = { fadeOut(tween(200, easing = FastOutSlowInEasing)) }
                 ) { backStackEntry ->
-                    val sid = backStackEntry.savedStateHandle
-                        .get<Long>("sessionId") ?: 0L
+                    val sid by backStackEntry.savedStateHandle
+                        .getStateFlow("sessionId", 0L)
+                        .collectAsState(initial = backStackEntry.savedStateHandle.get<Long>("sessionId") ?: 0L)
+                    val sessionTick by backStackEntry.savedStateHandle
+                        .getStateFlow("sessionTick", 0L)
+                        .collectAsState(initial = backStackEntry.savedStateHandle.get<Long>("sessionTick") ?: 0L)
                     ChatScreen(
                         sessionId = sid,
+                        sessionTick = sessionTick,
                         onOpenSearch = { nav.navigate(Dest.Search.route) },
                         onOpenToolSettings = { nav.navigate(Dest.ToolSettings.route) },
                         onOpenModels = { nav.navigate(Dest.Models.route) },
@@ -474,7 +460,7 @@ private fun MainNav() {
                                 restoreState = true
                             }
                             // 通过 SavedStateHandle 传递 sessionId
-                            nav.currentBackStackEntry?.savedStateHandle?.set("sessionId", sid)
+                            nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", sid); it.set("sessionTick", System.currentTimeMillis()) }
                         },
                         onCreateSession = { sid ->
                             RoleplayLauncher.setPending(0L, 0L)
@@ -483,7 +469,7 @@ private fun MainNav() {
                                 launchSingleTop = true
                                 restoreState = true
                             }
-                            nav.currentBackStackEntry?.savedStateHandle?.set("sessionId", sid)
+                            nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", sid); it.set("sessionTick", System.currentTimeMillis()) }
                         }
                     )
                 }
@@ -579,7 +565,7 @@ private fun MainNav() {
                                 launchSingleTop = true
                                 restoreState = true
                             }
-                            nav.currentBackStackEntry?.savedStateHandle?.set("sessionId", 0L)
+                            nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", 0L); it.set("sessionTick", System.currentTimeMillis()) }
                         }
                     )
                 }
@@ -848,7 +834,7 @@ private fun dispatchSearchClick(entity: SearchableEntity, nav: androidx.navigati
                 launchSingleTop = true
                 restoreState = true
             }
-            nav.currentBackStackEntry?.savedStateHandle?.set("sessionId", sid)
+            nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", sid); it.set("sessionTick", System.currentTimeMillis()) }
         }
         SearchDomain.MODEL -> {
             nav.navigate(Dest.Models.route) {

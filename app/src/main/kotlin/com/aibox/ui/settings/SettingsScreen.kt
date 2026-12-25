@@ -11,6 +11,11 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -195,7 +200,9 @@ fun SettingsScreen(
                             3 -> "开发者选项"
                             else -> "设置"
                         },
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current,
+                        fontWeight = FontWeight.SemiBold
                     )
                 },
                 actions = {
@@ -236,55 +243,68 @@ fun SettingsScreen(
             /* ============== 常用（主页唯一入口目录组，全部带图标 + 箭头，一组一卡） ============== */
             if (subPage == 0) {
             item(key = "sec_common") {
-                SectionHeader(icon = Icons.Outlined.Tune, title = "常用")
+                val colorLabel = when (ui.colorMode) {
+                    "monet" -> "莫奈"
+                    "mono" -> "黑白"
+                    "custom" -> "自选"
+                    else -> "纸感"
+                }
+                val themeLabel = when (ui.darkTheme) {
+                    "light" -> "浅色"
+                    "dark" -> "深色"
+                    else -> "跟随系统"
+                }
+                val thinkLabel = when (ui.thinkingLevel) {
+                    "off" -> "思考关"
+                    "low" -> "思考·低"
+                    "high" -> "思考·高"
+                    else -> "思考·中"
+                }
+                SectionHeader(title = "对话与仪器")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = squircleCardShape(),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 ) {
-                    Column(Modifier.padding(vertical = 6.dp)) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
                         QuickEntryRow(
                             title = "外观",
-                            subtitle = "主题配色 · 圆角 · 磨砂玻璃 · 动效",
+                            value = "$colorLabel · $themeLabel",
                             icon = Icons.Outlined.Palette,
                             onClick = { subPage = 1 }
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "对话",
-                            subtitle = "提示词 · 思考强度 · 消息样式",
+                            value = thinkLabel,
                             icon = Icons.Outlined.ChatBubbleOutline,
                             onClick = { subPage = 2 }
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "推理参数与采样",
-                            subtitle = "后端与线程 · KV 与上下文 · 采样策略",
                             icon = Icons.Outlined.Tune,
                             onClick = onOpenInferenceParams
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "推理优化与电量",
-                            subtitle = "HTP 档位 · 预加载 · 低电量保护",
                             icon = Icons.Outlined.Bolt,
                             onClick = onOpenOptimization
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "工具与联网",
-                            subtitle = "工具开关 · 搜索服务 · URL 阅读",
                             icon = Icons.Outlined.Build,
                             onClick = onOpenToolSettings
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "模型与云端",
-                            subtitle = "本地与云端模型 · 下载源",
                             icon = Icons.Outlined.Layers,
                             onClick = onOpenModels
                         )
@@ -596,49 +616,45 @@ fun SettingsScreen(
             if (subPage == 0) {
             /* ============== 数据与权限（数据入口 + 权限行全部收进同一张卡，不再两张卡断层） ============== */
             item(key = "sec_data_security") {
-                SectionHeader(icon = Icons.Outlined.Lock, title = "数据与权限")
+                SectionHeader(title = "数据与权限")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = squircleCardShape(),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 ) {
-                    Column(Modifier.padding(vertical = 6.dp)) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
                         QuickEntryRow(
                             title = "数据导入与导出",
-                            subtitle = "备份对话与设置 · 导入 DeepSeek / ChatGPT 备份",
                             icon = Icons.Outlined.SettingsBackupRestore,
                             onClick = onOpenDataManagement
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "重置设置",
-                            subtitle = "按分类重置或全部重置（带二次确认）",
                             icon = Icons.Outlined.RestartAlt,
                             onClick = onOpenReset
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         PermissionsRows()
                     }
                 }
             }
 
-            /* ============== 开发者选项（统一入口目录行 → 独立二级页 subPage = 3，不在主页内联展开） ============== */
             item(key = "sec_dev_entry") {
-                SectionHeader(icon = Icons.Outlined.Build, title = "开发者")
+                SectionHeader(title = "系统与开发者")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = squircleCardShape(),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 ) {
                     QuickEntryRow(
                         title = "开发者选项",
-                        subtitle = "设备状态 · 热管理 · 实验与诊断 · 日志",
                         icon = Icons.Outlined.Build,
                         onClick = { subPage = 3 }
                     )
@@ -1023,24 +1039,24 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = squircleCardShape(),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 ) {
-                    Column(Modifier.padding(vertical = 6.dp)) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
                         ListItem(
                             leadingContent = {
                                 Icon(
                                     Icons.Outlined.RocketLaunch,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
-                            headlineContent = { Text("AIBox", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) },
+                            headlineContent = { Text("AIBox", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium) },
                             supportingContent = {
                                 Text(
                                     "Kotlin + Compose + llama.cpp",
@@ -1058,14 +1074,14 @@ fun SettingsScreen(
                             },
                             colors = cardListItemColors()
                         )
-                        CardDivider(startIndent = 56.dp)
+                        CardDivider(startIndent = 48.dp)
                         ListItem(
                             leadingContent = {
                                 Icon(
                                     Icons.Outlined.Memory,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
                             headlineContent = {
@@ -1113,57 +1129,74 @@ fun SettingsScreen(
 @Composable
 private fun QuickEntryRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
+    value: String? = null,
     icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessHigh
-        ),
-        label = "quickEntryPressScale"
-    )
-    ListItem(
-        headlineContent = {
-            Text(
-                title,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall
-            )
-        },
-        supportingContent = {
-            Text(
-                subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-            )
-        },
-        leadingContent = if (icon != null) {
-            { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-        } else null,
-        trailingContent = {
-            Icon(
-                androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowForward,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        },
-        colors = cardListItemColors(),
+    Row(
         modifier = Modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle != null) 58.dp else 52.dp)
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current
             ) { onClick() }
-    )
+            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 12.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
+            )
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                value,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                textAlign = TextAlign.End
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            Icons.Outlined.ChevronRight,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+        )
+    }
 }
 
 /**
@@ -1181,33 +1214,16 @@ private fun CardDivider(startIndent: androidx.compose.ui.unit.Dp = 16.dp) {
 /* ---------------- Section Header ---------------- */
 
 @Composable
-private fun SectionHeader(icon: ImageVector, title: String, muted: Boolean = false) {
-    // muted：开发者/实验类分组整体弱化一档（灰阶，不引入蓝色强调色）。
-    val tint = MaterialTheme.colorScheme.onSurface
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(15.dp)
-                .background(
-                    if (muted) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                    else MaterialTheme.colorScheme.primary,
-                    RoundedCornerShape(2.dp)
-                )
-        )
-        Text(
-            title,
-            style = MaterialTheme.typography.titleSmall,
-            color = tint,
-            fontWeight = FontWeight.SemiBold
-        )
-    }
+private fun SectionHeader(icon: ImageVector? = null, title: String, muted: Boolean = false) {
+    // 参考成熟浅色设置面板：无图标、无赤陶竖条，浅灰黑体小字标题，拉开分组层级而不抢视线。
+    Text(
+        text = title,
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (muted) 0.8f else 1f),
+        modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 8.dp)
+    )
 }
 
 @Composable

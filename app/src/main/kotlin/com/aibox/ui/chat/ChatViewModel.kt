@@ -521,7 +521,10 @@ class ChatViewModel : ViewModel() {
         if (sid == 0L) {
             viewModelScope.launch {
                 val modelPath = engine.state.value.modelPath
-                val defaultTitle = text.take(20).ifBlank { attachments.firstOrNull()?.name ?: "新话题" }
+                val defaultTitle = defaultSessionTitleFromText(
+                    text,
+                    fallback = attachments.firstOrNull()?.name ?: "新话题"
+                )
                 val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
                 sid = chatRepo.createSession(defaultTitle, modelPath)
                 _ui.value = _ui.value.copy(sessionId = sid, sessionTitle = defaultTitle)
@@ -549,7 +552,10 @@ class ChatViewModel : ViewModel() {
             runCatching { container.cloudChatService.generateTitle(firstUserText) }
                 .onFailure { LogSystem.warn("aibox.chat", "AI 自动标题失败，保留默认标题：${it.message}") }
                 .getOrNull()
-                ?.let { generated ->
+                ?.let { rawGenerated ->
+                    // 二次清洗：即便上游漏放 CoT 独白，也在落库前拦截；清洗后为空则放弃改名保留默认标题
+                    val generated = cleanSessionTitle(rawGenerated, fallback = "")
+                    if (generated.isBlank()) return@let
                     runCatching {
                         val current = chatRepo.getSession(sessionId)?.title
                         if (current == defaultTitle && generated.isNotBlank()) {

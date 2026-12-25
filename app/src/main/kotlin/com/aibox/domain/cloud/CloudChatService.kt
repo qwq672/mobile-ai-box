@@ -87,7 +87,8 @@ class CloudChatService(
             ),
             CloudMsg(role = "user", content = "给这段对话起标题：\n$clean")
         )
-        val raw = client.chatOnce(settings.cloudConfig.first(), messages, maxTokens = 48)
+        // 给足 160 tokens：思考型模型即便外层没有 think 标签，也不会因 48 tokens 预算在正文前耗尽而截断
+        val raw = client.chatOnce(settings.cloudConfig.first(), messages, maxTokens = 160)
             .getOrNull() ?: return null
         return sanitizeTitle(raw)
     }
@@ -122,10 +123,13 @@ class CloudChatService(
         // 模型内心戏会以 "The user…" / "We need…" 这类元叙述开头，
         // 曾把会话名污染成 "The user wants a…"。命中宁可降级用默认标题。
         if (Regex(
-                "^(the user|we need|we should|i need|i should|i will|let me|let's|first,? |okay,? |so,? |now |" +
-                    "用户(想|要|问|说|让)|我先|我需要|我们来|需要(先|判断|确认))"
+                "^(the user|we need|we should|i need|i should|i will|i am|i'm|let me|let's|first,? |okay,? |ok,? |so,? |now |well,? |the |this |it |" +
+                    "用户(想|要|问|说|让)|我先|我需要|我们来|需要(先|判断|确认))",
+                RegexOption.IGNORE_CASE
             ).containsMatchIn(s)
         ) return null
+        // 英文句子型独白（无汉字且 ≥5 个单词）基本不可能是标题，直接降级
+        if (s.none { it in '\u4e00'..'\u9fa5' } && s.trim().split(Regex("\\s+")).size >= 5) return null
         s = s.take(24).trim()
         return s.takeIf { it.length >= 2 }
     }

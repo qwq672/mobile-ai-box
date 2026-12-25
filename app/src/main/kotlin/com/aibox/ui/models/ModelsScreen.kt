@@ -171,7 +171,7 @@ fun ModelsScreen(
                         Icon(Icons.Outlined.Menu, contentDescription = "菜单")
                     }
                 },
-                title = { Text("模型", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("模型", style = MaterialTheme.typography.titleLarge, fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current, fontWeight = FontWeight.SemiBold) },
                 actions = {
                     if (!manageMode) {
                         IconButton(onClick = { addSheetOpen = true }) {

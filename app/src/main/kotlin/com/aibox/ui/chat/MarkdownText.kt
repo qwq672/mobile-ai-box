@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.aibox.ui.theme.squircleShape
+import com.aibox.ui.theme.LocalReadingFontFamily
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -146,7 +147,10 @@ fun MarkdownText(
         parseBlocks(renderText, choicesEnabled, streaming, htmlPreview)
     }
     val primary = MaterialTheme.colorScheme.primary
+    val readingFont = LocalReadingFontFamily.current
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val inlineCodeBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    val inlineCodeInk = MaterialTheme.colorScheme.onSurface
     val clipboard = LocalClipboardManager.current
     // onAskTerm 每重组都是新 lambda，不能直接进 styledCache 的 key（会让缓存永远失效）。
     // 用 rememberUpdatedState 持有最新回调，再包一个稳定的函数引用传给 parseInline。
@@ -163,7 +167,7 @@ fun MarkdownText(
     // parseInline 是逐字符构建 AnnotatedString，是流式期最重的一段。
     // 此前每次重组（滚动、其它 state 变化）都会对所有文本块重跑一遍；这里按
     // renderText 缓存，只在节流后的文本真正变化时重算一次，把重组开销压下来。
-    val styledCache = remember(renderText, primary, color, caretIndex) {
+    val styledCache = remember(renderText, primary, color, caretIndex, inlineCodeBg, inlineCodeInk) {
         blocks.mapIndexed { index, block ->
             val t = when (block) {
                 is MdBlock.Heading -> block.text
@@ -176,7 +180,7 @@ fun MarkdownText(
             if (t == null) {
                 null
             } else {
-                val base = parseInline(t, primary, stableAskTerm)
+                val base = parseInline(t, primary, stableAskTerm, inlineCodeBg, inlineCodeInk)
                 if (index == caretIndex) {
                     buildAnnotatedString {
                         append(base)
@@ -187,7 +191,7 @@ fun MarkdownText(
         }
     }
     fun styled(text: String, index: Int): AnnotatedString =
-        styledCache.getOrNull(index) ?: parseInline(text, primary, stableAskTerm)
+        styledCache.getOrNull(index) ?: parseInline(text, primary, stableAskTerm, inlineCodeBg, inlineCodeInk)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -208,7 +212,8 @@ fun MarkdownText(
                             else -> 17.sp
                         },
                         lineHeight = (baseFontSize + 9).sp,
-                        fontWeight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
+                        fontWeight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold,
+                        fontFamily = readingFont
                     )
                 )
 
@@ -217,7 +222,8 @@ fun MarkdownText(
                     color = color,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontSize = baseFontSize.sp,
-                        lineHeight = lineHeight.sp
+                        lineHeight = lineHeight.sp,
+                        fontFamily = readingFont
                     )
                 )
 
@@ -239,7 +245,8 @@ fun MarkdownText(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = (baseFontSize - 1).sp,
-                            lineHeight = (lineHeight - 2).sp
+                            lineHeight = (lineHeight - 2).sp,
+                            fontFamily = readingFont
                         )
                     )
                 }
@@ -261,7 +268,8 @@ fun MarkdownText(
                         color = color,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = baseFontSize.sp,
-                            lineHeight = lineHeight.sp
+                            lineHeight = lineHeight.sp,
+                            fontFamily = readingFont
                         )
                     )
                 }
@@ -407,6 +415,7 @@ fun MarkdownText(
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = baseFontSize.sp,
                             lineHeight = lineHeight.sp,
+                            fontFamily = readingFont,
                             textDecoration = if (block.checked) TextDecoration.LineThrough else null
                         )
                     )
@@ -679,8 +688,10 @@ private fun splitTableRow(line: String): List<String> =
 @Composable
 private fun MdTable(block: MdBlock.Table, onAskTerm: (String, String) -> Unit = { _, _ -> }) {
     val primary = MaterialTheme.colorScheme.primary
-    val headerBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val headerBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f)
     val rowBg = MaterialTheme.colorScheme.surfaceContainerLow
+    val codeBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    val codeInk = MaterialTheme.colorScheme.onSurface
     val cols = maxOf(block.header.size, block.rows.maxOfOrNull { it.size } ?: 0)
     val density = LocalDensity.current
 
@@ -719,7 +730,7 @@ private fun MdTable(block: MdBlock.Table, onAskTerm: (String, String) -> Unit = 
                             Modifier.weight(1f)
                         }
                         Text(
-                            parseInline(block.header.getOrElse(c) { "" }, primary, onAskTerm),
+                            parseInline(block.header.getOrElse(c) { "" }, primary, onAskTerm, codeBg, codeInk),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -739,7 +750,7 @@ private fun MdTable(block: MdBlock.Table, onAskTerm: (String, String) -> Unit = 
                                 Modifier.weight(1f)
                             }
                             Text(
-                                parseInline(row.getOrElse(c) { "" }, primary, onAskTerm),
+                                parseInline(row.getOrElse(c) { "" }, primary, onAskTerm, codeBg, codeInk),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = cellMod.padding(horizontal = 8.dp, vertical = 7.dp)
@@ -1048,7 +1059,9 @@ private fun StructProsCons(code: String) {
 private fun parseInline(
     src: String,
     primary: Color,
-    onAskTerm: (String, String) -> Unit = { _, _ -> }
+    onAskTerm: (String, String) -> Unit = { _, _ -> },
+    codeBg: Color = Color.Unspecified,
+    codeInk: Color = Color.Unspecified
 ): AnnotatedString = buildAnnotatedString {
     val linkStyle = TextLinkStyles(
         style = SpanStyle(color = primary, textDecoration = TextDecoration.Underline)
@@ -1181,7 +1194,8 @@ private fun parseInline(
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            color = primary
+                            color = if (codeInk != Color.Unspecified) codeInk else primary,
+                            background = if (codeBg != Color.Unspecified) codeBg else Color.Unspecified
                         )
                     ) { append(src.substring(i + 1, end)) }
                     i = end + 1

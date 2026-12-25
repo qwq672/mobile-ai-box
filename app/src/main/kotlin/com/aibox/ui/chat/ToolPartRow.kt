@@ -91,12 +91,8 @@ fun ToolPartRow(part: MsgPart) {
                     strokeWidth = 1.5.dp,
                     color = dim
                 )
-                else -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // 失败是活动流里唯一的彩色：低饱和红 + "失败"文字，
-                    // 一眼定位且与正文/过程严格分层。
+                else -> {
+                    // 去逐行下拉箭头：仅保留失败/跳过状态文字，点击整行即可展开收起
                     if (!part.success) {
                         val isDenied = part.output.contains("User declined", ignoreCase = true) ||
                             part.output.contains("用户拒绝") || part.output.contains("用户主动拒绝")
@@ -106,12 +102,6 @@ fun ToolPartRow(part: MsgPart) {
                             color = if (isDenied) dim.copy(alpha = 0.75f) else Colors.error
                         )
                     }
-                    Icon(
-                        if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (expanded) "收起" else "展开",
-                        modifier = Modifier.size(16.dp),
-                        tint = dim.copy(alpha = 0.6f)
-                    )
                 }
             }
         }
@@ -123,9 +113,10 @@ fun ToolPartRow(part: MsgPart) {
                     .padding(start = 24.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (part.args.isNotBlank()) {
+                val argSummary = summarizeArgs(part.args)
+                if (argSummary.isNotBlank()) {
                     Text(
-                        "参数: ${part.args}",
+                        "参数：$argSummary",
                         style = MaterialTheme.typography.bodySmall,
                         color = dim.copy(alpha = 0.8f)
                     )
@@ -156,17 +147,38 @@ fun ToolPartRow(part: MsgPart) {
  * 只提取最常见关键参数的值（query / reason / url / text 等），完整 JSON 留在展开区。
  * 无匹配时回退原文（保持兼容非 JSON 参数）。
  */
-private fun summarizeArgs(args: String): String {
-    if (args.isBlank()) return ""
-    val keys = listOf("query", "reason", "url", "text", "action", "path", "content")
-    for (k in keys) {
-        val m = Regex("\"$k\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(args)
-        if (m != null) {
-            val v = m.groupValues[1].replace("\\\"", "\"")
-            return if (v.length > 36) v.take(36) + "…" else v
-        }
+internal fun summarizeArgs(args: String): String {
+    val trimmed = args.trim()
+    if (trimmed.isBlank()) return ""
+    if (trimmed.startsWith("{")) {
+        return runCatching {
+            val obj = org.json.JSONObject(trimmed)
+            // format 参数人性化：日期时间工具不再裸露 {"format": "yyyy-MM-dd HH:mm:ss"}
+            val fmt = obj.optString("format", "")
+            if (fmt.isNotBlank()) {
+                return@runCatching if (fmt.contains("HH") || fmt.contains("mm")) "当前日期与时间" else "当前日期"
+            }
+            val keys = listOf(
+                "query", "keyword", "q", "location", "address", "city", "url",
+                "text", "path", "name", "action", "reason", "content"
+            )
+            for (k in keys) {
+                val v = obj.optString(k, "")
+                if (v.isNotBlank()) return@runCatching if (v.length > 32) v.take(32) + "…" else v
+            }
+            val lat = obj.optDouble("lat", Double.NaN).let {
+                if (it.isNaN()) obj.optDouble("latitude", Double.NaN) else it
+            }
+            val lon = obj.optDouble("lon", Double.NaN).let {
+                if (it.isNaN()) obj.optDouble("lng", Double.NaN) else it
+            }
+            if (!lat.isNaN() && !lon.isNaN()) return@runCatching "%.2f, %.2f".format(lat, lon)
+            // 无已知键时绝不回退裸露原始 JSON
+            ""
+        }.getOrDefault("")
     }
-    return args
+    if (trimmed.startsWith("[")) return ""
+    return if (trimmed.length <= 32) trimmed else trimmed.take(32) + "…"
 }
 
 /**

@@ -383,7 +383,9 @@ fun AIBoxTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = if (isSerif) PocketSerifTypography else PocketTypography,
+            // 控件/按钮/菜单/Chip 全局字阶始终保持黑体；衬线只通过 LocalReadingFontFamily
+            // 显式作用于刊头、页面大标题与阅读正文，杜绝"整页控件被宋体传染"。
+            typography = PocketTypography,
             shapes = appShapes(cornerScale),
             content = content
         )
