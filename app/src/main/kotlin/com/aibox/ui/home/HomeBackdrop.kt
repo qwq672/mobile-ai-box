@@ -22,8 +22,8 @@ import androidx.compose.ui.unit.dp
  * - 与 AIBox 黑白极简 + 晚霞橙签名色同色系，不会出现"套了张网图"的割裂。
  *
  * 层次：底色纵向渐变 → 右上暖光斑 → 左下冷光斑 → 两道抽象弧带（看得见的"图"）→ 底部渐隐。
- * 强度保持克制（alpha ≤ 0.08），问候文字直接落在背景上依然清晰。
- * 未来若要换真实摄影/插画背景，只需替换本函数，页面其余部分不用改。
+ * 浅色用暖米灰底 + 晚霞橙柔光 + 赤陶细弧（alpha 0.09~0.14），与纯白卡片拉开明度差；
+ * 问候文字直接落在背景上依然保持高对比。未来换真实图片只需替换本函数。
  */
 fun Modifier.homeBackdrop(): Modifier = composed {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -39,23 +39,23 @@ fun Modifier.homeBackdrop(): Modifier = composed {
         val ridge: Color
         val ridgeLine: Color
         if (isDark) {
-            baseTop = Color(0xFF19191C)
-            baseMid = Color(0xFF131315)
-            baseBottom = Color(0xFF101011)
-            warm = Color(0xFFFF8A5C).copy(alpha = 0.075f)
-            warmFade = Color(0xFFC94F6D).copy(alpha = 0.03f)
-            cool = Color(0xFF6E829E).copy(alpha = 0.04f)
-            ridge = Color(0xFFFFFFFF).copy(alpha = 0.028f)
-            ridgeLine = Color(0xFFFFFFFF).copy(alpha = 0.085f)
+            baseTop = Color(0xFF1B191A)
+            baseMid = Color(0xFF151415)
+            baseBottom = Color(0xFF111111)
+            warm = Color(0xFFFF8A5C).copy(alpha = 0.13f)
+            warmFade = Color(0xFFC94F6D).copy(alpha = 0.055f)
+            cool = Color(0xFF6E829E).copy(alpha = 0.06f)
+            ridge = Color(0xFFFFB094).copy(alpha = 0.038f)
+            ridgeLine = Color(0xFFFFB094).copy(alpha = 0.14f)
         } else {
-            baseTop = Color(0xFFFAF8F5)
-            baseMid = Color(0xFFF4F1ED)
-            baseBottom = Color(0xFFEDE9E4)
-            warm = Color(0xFFFF8A5C).copy(alpha = 0.065f)
-            warmFade = Color(0xFFC94F6D).copy(alpha = 0.025f)
-            cool = Color(0xFF6E829E).copy(alpha = 0.035f)
-            ridge = Color(0xFF000000).copy(alpha = 0.022f)
-            ridgeLine = Color(0xFF000000).copy(alpha = 0.06f)
+            baseTop = Color(0xFFFBF7F2)
+            baseMid = Color(0xFFF5EFE9)
+            baseBottom = Color(0xFFEDE7E0)
+            warm = Color(0xFFFF8A5C).copy(alpha = 0.15f)
+            warmFade = Color(0xFFC94F6D).copy(alpha = 0.06f)
+            cool = Color(0xFF7A8BA8).copy(alpha = 0.06f)
+            ridge = Color(0xFFF08A63).copy(alpha = 0.085f)
+            ridgeLine = Color(0xFFD96B43).copy(alpha = 0.20f)
         }
 
         // 1. 底色渐变
@@ -123,15 +123,15 @@ fun Modifier.homeBackdrop(): Modifier = composed {
         }
         drawPath(path = arcPath2, color = ridgeLine.copy(alpha = ridgeLine.alpha * 0.45f), style = Stroke(width = 1.dp.toPx()))
 
-        // 4. 底部渐隐回底色，让下方内容区保持干净
+        // 4. 底部渐隐回底色，让下方内容区保持干净（保留一点弧带余温，不一刀切回灰白）
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(Color.Transparent, baseBottom),
-                startY = h * 0.62f,
+                colors = listOf(Color.Transparent, baseBottom.copy(alpha = 0.85f)),
+                startY = h * 0.68f,
                 endY = h
             ),
-            topLeft = Offset(0f, h * 0.62f),
-            size = androidx.compose.ui.geometry.Size(w, h * 0.38f)
+            topLeft = Offset(0f, h * 0.68f),
+            size = androidx.compose.ui.geometry.Size(w, h * 0.32f)
         )
 
         drawContent()

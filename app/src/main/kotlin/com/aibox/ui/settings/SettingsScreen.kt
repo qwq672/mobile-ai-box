@@ -4,6 +4,7 @@ import android.widget.Toast
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -141,14 +142,12 @@ fun SettingsScreen(
     val snackbarHost = remember { SnackbarHostState() }
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
     val scope = rememberCoroutineScope()
-    // 开发者选项默认折叠。
-    // 导航层（常驻搜索框 + 横向 chip）已移除：chip 只定位段头、横向截断制造噪音、
-    // 与右上角全局搜索图标功能重叠——定位能力收进 onOpenSearch 的全局搜索页。
-    var devExpanded by remember { mutableStateOf(false) }
-    // 方向 A：主页是纯入口目录；外观 / 对话的详细控件收进各自的二级页。
-    // 0=主页 1=外观 2=对话。TopAppBar 随之显示返回 + 对应标题。
+    // 方向 A：主页是纯入口目录（所有组统一 SectionHeader + Card + QuickEntryRow）；
+    // 外观 / 对话 / 开发者选项的详细控件全部收进各自二级页，不再在主页内联展开十几张卡。
+    // 0=主页 1=外观 2=对话 3=开发者选项。TopAppBar 与系统返回键随之回到主页。
     var subPage by remember { mutableStateOf(0) }
     val listState = rememberLazyListState()
+    BackHandler(enabled = subPage != 0) { subPage = 0 }
 
     Scaffold(
         topBar = {
@@ -172,6 +171,7 @@ fun SettingsScreen(
                         when (subPage) {
                             1 -> "外观"
                             2 -> "对话"
+                            3 -> "开发者选项"
                             else -> "设置"
                         },
                         style = MaterialTheme.typography.titleLarge
@@ -204,9 +204,9 @@ fun SettingsScreen(
                 .padding(inner),
             state = listState,
             contentPadding = PaddingValues(horizontal = com.aibox.ui.theme.DesignTokens.spacing20, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            /* ============== 常用（所有子页入口统一走箭头） ============== */
+            /* ============== 常用（主页唯一入口目录组，全部带图标 + 箭头，一组一卡） ============== */
             if (subPage == 0) {
             item(key = "sec_common") {
                 SectionHeader(icon = Icons.Outlined.Tune, title = "常用")
@@ -219,31 +219,45 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(1.dp, hairlineBrush())
                 ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
+                    Column(Modifier.padding(vertical = 6.dp)) {
+                        QuickEntryRow(
+                            title = "外观",
+                            subtitle = "主题配色 · 圆角 · 磨砂玻璃 · 动效",
+                            icon = Icons.Outlined.Palette,
+                            onClick = { subPage = 1 }
+                        )
+                        CardDivider(startIndent = 56.dp)
+                        QuickEntryRow(
+                            title = "对话",
+                            subtitle = "系统提示词 · 思考强度 · 消息样式 · 回车发送",
+                            icon = Icons.Outlined.ChatBubbleOutline,
+                            onClick = { subPage = 2 }
+                        )
+                        CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "推理参数与采样",
-                            subtitle = "CPU / GPU / NPU · Vulkan · FlashAttention · 线程 / KV / 上下文 · 采样",
+                            subtitle = "后端与线程 · KV 与上下文 · 采样策略",
                             icon = Icons.Outlined.Tune,
                             onClick = onOpenInferenceParams
                         )
-                        CardDivider()
+                        CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "推理优化与电量",
-                            subtitle = "HTP 档位 / 低电量阈值与提示 / 模型预加载 / KV 连续布局 / 空闲卸载",
+                            subtitle = "HTP 档位 · 模型预加载 · 空闲卸载 · 低电量保护",
                             icon = Icons.Outlined.Bolt,
                             onClick = onOpenOptimization
                         )
-                        CardDivider()
+                        CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "工具与联网",
-                            subtitle = "工具开关 / 搜索服务商与 Key / URL 阅读 / GPS 权限",
+                            subtitle = "工具开关 · 搜索服务 · URL 阅读",
                             icon = Icons.Outlined.Build,
                             onClick = onOpenToolSettings
                         )
-                        CardDivider()
+                        CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "模型与云端",
-                            subtitle = "本地模型 / 云端模型 / 下载源与搜索下载",
+                            subtitle = "本地模型 · 云端模型 · 下载源与搜索下载",
                             icon = Icons.Outlined.Layers,
                             onClick = onOpenModels
                         )
@@ -252,25 +266,7 @@ fun SettingsScreen(
             }
             } // end if (subPage == 0) 常用
 
-            /* ============== 外观（主页=入口卡，二级页=内联控件） ============== */
-            if (subPage == 0) {
-                item(key = "entry_appearance") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = squircleCardShape(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
-                    ) {
-                        QuickEntryRow(
-                            icon = Icons.Outlined.Palette,
-                            title = "外观",
-                            subtitle = "动态取色 / 主题 / 主色调 / 圆角 / 字号 / 动效",
-                            onClick = { subPage = 1 }
-                        )
-                    }
-                }
-            }
+            /* ============== 外观（二级页=内联控件） ============== */
             if (subPage == 1) {
                 item(key = "sec_appearance") {
                 Card(
@@ -454,7 +450,7 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(Modifier.size(6.dp))
-                            HelpText("仅对顶栏与悬浮输入条做轻磨砂，静态卡片不做；Android 12 以下自动退回半透明实色。")
+                            HelpText("仅对主页与聊天页顶栏做轻磨砂（滚动内容经过玻璃下方时模糊），静态卡片与输入框不做；Android 12 以下自动退回实色。")
                         }
                         CardDivider()
                         SwitchRow(
@@ -469,25 +465,7 @@ fun SettingsScreen(
             } // end if (subPage == 1) 外观二级页
 
 
-            /* ============== 对话（主页=入口卡，二级页=内联控件） ============== */
-            if (subPage == 0) {
-                item(key = "entry_chat") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = squircleCardShape(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
-                    ) {
-                        QuickEntryRow(
-                            icon = Icons.Outlined.ChatBubbleOutline,
-                            title = "对话",
-                            subtitle = "系统提示词 / 思考强度 / 输出上限 / 消息样式 / 会话标题",
-                            onClick = { subPage = 2 }
-                        )
-                    }
-                }
-            }
+            /* ============== 对话（二级页=内联控件） ============== */
             if (subPage == 2) {
                 item(key = "sec_chat") {
                 Card(
@@ -607,7 +585,7 @@ fun SettingsScreen(
                                 if (row == 0) Spacer(Modifier.size(6.dp))
                             }
                         }
-                        HorizontalDivider()
+                        CardDivider(startIndent = 56.dp)
                         ListItem(
                             headlineContent = { Text("文档流消息样式") },
                             supportingContent = { Text(
@@ -617,7 +595,7 @@ fun SettingsScreen(
                             leadingContent = { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
-                        HorizontalDivider()
+                        CardDivider(startIndent = 56.dp)
                         ListItem(
                             headlineContent = { Text("回车发送") },
                             supportingContent = { Text(
@@ -627,7 +605,7 @@ fun SettingsScreen(
                             leadingContent = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
-                        HorizontalDivider()
+                        CardDivider(startIndent = 56.dp)
                         ListItem(
                             headlineContent = { Text("AI 自动写会话标题") },
                             supportingContent = { Text(
@@ -645,9 +623,9 @@ fun SettingsScreen(
 
             // ===== 以下均只在主页显示 =====
             if (subPage == 0) {
-            /* ============== 数据与安全（概念稿 5 组之一：数据导入导出 + 重置 + 权限） ============== */
+            /* ============== 数据与权限（数据入口 + 权限行全部收进同一张卡，不再两张卡断层） ============== */
             item(key = "sec_data_security") {
-                SectionHeader(icon = Icons.Outlined.Lock, title = "数据与安全")
+                SectionHeader(icon = Icons.Outlined.Lock, title = "数据与权限")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = squircleCardShape(),
@@ -657,65 +635,45 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(1.dp, hairlineBrush())
                 ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
+                    Column(Modifier.padding(vertical = 6.dp)) {
                         QuickEntryRow(
                             title = "数据导入与导出",
-                            subtitle = "备份对话 / 云端模型 / 设置 / 图片；导入 DeepSeek / ChatGPT / AIBox 备份",
+                            subtitle = "备份对话与设置 · 导入 DeepSeek / ChatGPT 备份",
                             icon = Icons.Outlined.SettingsBackupRestore,
                             onClick = onOpenDataManagement
                         )
-                        CardDivider()
+                        CardDivider(startIndent = 56.dp)
                         QuickEntryRow(
                             title = "重置设置",
-                            subtitle = "按分类重置 / 重置所有设置（带确认）",
+                            subtitle = "按分类重置或全部重置（带二次确认）",
                             icon = Icons.Outlined.RestartAlt,
                             onClick = onOpenReset
                         )
+                        CardDivider(startIndent = 56.dp)
+                        PermissionsRows()
                     }
                 }
-                Spacer(Modifier.size(12.dp))
-                PermissionsCard()
             }
 
-            /* ============== 开发者选项入口（默认折叠） ==============
-             * 概念稿分组减法：设备状态 / 热管理 / 实验 / 诊断 / 调试 / 日志都是低频项，
-             * 统一收进这个折叠区；主页只留 常用 / 对话 / 外观 / 数据与安全 / 关于 五个高频组。 */
-            item(key = "sec_dev") {
+            /* ============== 开发者选项（统一入口目录行 → 独立二级页 subPage = 3，不在主页内联展开） ============== */
+            item(key = "sec_dev_entry") {
+                SectionHeader(icon = Icons.Outlined.Build, title = "开发者")
                 Card(
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = { devExpanded = !devExpanded }),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = squircleCardShape(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(1.dp, hairlineBrush())
                 ) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.size(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("开发者选项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text("设备状态 · 热管理 · 实验 · 诊断 · 调试 · 日志", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        val arrowRotation by animateFloatAsState(
-                            targetValue = if (devExpanded) 180f else 0f,
-                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                            label = "devArrowRotation"
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (devExpanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.size(4.dp))
-                            Icon(
-                                Icons.Outlined.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .graphicsLayer { rotationZ = arrowRotation }
-                            )
-                        }
-                    }
+                    QuickEntryRow(
+                        title = "开发者选项",
+                        subtitle = "设备状态 · 热管理 · 实验与诊断 · 日志",
+                        icon = Icons.Outlined.Build,
+                        onClick = { subPage = 3 }
+                    )
                 }
             }
-            if (devExpanded) {
+            if (subPage == 3) {
             /* ============== 设备状态（A2 ThermalMonitorCard + 综合状态） ============== */
             item(key = "sec_device") {
                 SectionHeader(icon = Icons.Outlined.Memory, title = "设备状态")
@@ -809,7 +767,6 @@ fun SettingsScreen(
 
             /* ============== 实验功能（开发者组·弱化） ============== */
                 item {
-                    DeveloperHeader("实验功能")
                     SectionHeader(icon = Icons.Outlined.Casino, title = "实验功能", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -820,27 +777,30 @@ fun SettingsScreen(
                         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(1.dp, hairlineBrush())
                     ) {
+                        Column(Modifier.padding(vertical = 6.dp)) {
                         SwitchRow(
                             title = "Beta：aibox:choices 选项卡片",
                             subtitle = "让模型把 2–4 个选项渲染成按钮。离线小模型容易滥用，出现满屏 A/B/C，默认关闭",
                             checked = ui.choicesBeta,
                             onCheckedChange = vm::onChoicesBetaChange
                         )
+                        CardDivider()
                         SwitchRow(
                             title = "Beta：直观表达",
                             subtitle = "引导模型用思维导图、步骤/对比卡、可点释义词和进度条，让回答更直观。离线小模型可能滥用，默认关闭",
                             checked = ui.richAnswer,
                             onCheckedChange = vm::onRichAnswerChange
                         )
+                        }
                     }
                 }
 
                 /* ============== HTML 即时预览（开发者组·弱化） ============== */
                 item {
-                    DeveloperHeader("页面预览")
                     SectionHeader(icon = Icons.AutoMirrored.Outlined.FormatAlignLeft, title = "HTML 预览", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
+                        shape = squircleCardShape(),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
@@ -858,7 +818,6 @@ fun SettingsScreen(
 
                 /* ============== 诊断（开发者组·弱化） ============== */
                 item {
-                    DeveloperHeader("诊断")
                     SectionHeader(icon = Icons.Outlined.MonitorHeart, title = "诊断", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -932,7 +891,6 @@ fun SettingsScreen(
 
                 /* ============== 推理框架（开发者组·弱化） ============== */
                 item {
-                    DeveloperHeader("推理框架")
                     SectionHeader(icon = Icons.Outlined.Memory, title = "推理框架", muted = true)
                     val frameworkDiagnostics by produceState(
                         initialValue = emptyList<com.aibox.infra.plugin.PluginDiagnostic>()
@@ -950,7 +908,6 @@ fun SettingsScreen(
 
                 /* ============== 调试（开发者组·弱化） ============== */
                 item {
-                    DeveloperHeader("调试")
                     SectionHeader(icon = Icons.Outlined.BugReport, title = "调试", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1020,7 +977,6 @@ fun SettingsScreen(
 
                 /* ============== 日志（开发者组·弱化） ============== */
                 item {
-                    DeveloperHeader("日志")
                     SectionHeader(icon = Icons.Outlined.Edit, title = "日志", muted = true)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1091,7 +1047,7 @@ fun SettingsScreen(
                 }
 
             }
-            /* ============== 关于 ============== */
+            /* ============== 关于（只放干净版本/平台信息；超长编译参数归开发者·诊断页） ============== */
             item(key = "sec_about") {
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")
                 Card(
@@ -1103,24 +1059,59 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(1.dp, hairlineBrush())
                 ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
+                    Column(Modifier.padding(vertical = 6.dp)) {
                         ListItem(
-                            headlineContent = { Text("AIBox", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-                            supportingContent = { Text("Kotlin + Compose + llama.cpp") },
-                            leadingContent = { Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Outlined.RocketLaunch,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            },
+                            headlineContent = { Text("AIBox", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) },
+                            supportingContent = {
+                                Text(
+                                    "Kotlin + Compose + llama.cpp",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            trailingContent = {
+                                Text(
+                                    com.aibox.BuildConfig.VERSION_NAME,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            },
                             colors = cardListItemColors()
                         )
-                        CardDivider()
+                        CardDivider(startIndent = 56.dp)
                         ListItem(
-                            headlineContent = { Text("Native 版本", style = MaterialTheme.typography.bodyMedium) },
-                            trailingContent = { Text(ui.nativeVersion, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                            colors = cardListItemColors()
-                        )
-                        CardDivider()
-                        ListItem(
-                            headlineContent = { Text("SoC", style = MaterialTheme.typography.bodyMedium) },
-                            supportingContent = { Text("大核 ${ui.bigCores}") },
-                            trailingContent = { Text(ui.socName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Outlined.Memory,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    ui.socName.ifBlank { "处理器平台" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    "SoC 平台 · 大核 ${ui.bigCores} 核",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
                             colors = cardListItemColors()
                         )
                     }
@@ -1205,13 +1196,14 @@ private fun QuickEntryRow(
 }
 
 /**
- * 卡片内统一样式分割线：左右内缩 16dp，与 ListItem 内容左缘对齐，不再通栏顶死卡片边框。
+ * 卡片内统一样式分割线：默认左右内缩 16dp；带 24dp 前置图标的 ListItem 行传 [startIndent] = 56.dp，
+ * 让分割线对齐文字左缘而不穿过图标。
  */
 @Composable
-private fun CardDivider() {
+private fun CardDivider(startIndent: androidx.compose.ui.unit.Dp = 16.dp) {
     HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        modifier = Modifier.padding(start = startIndent, end = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     )
 }
 
@@ -1225,7 +1217,7 @@ private fun SectionHeader(icon: ImageVector, title: String, muted: Boolean = fal
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
+            .padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1241,24 +1233,6 @@ private fun SectionHeader(icon: ImageVector, title: String, muted: Boolean = fal
             else MaterialTheme.typography.titleMedium,
             color = tint,
             fontWeight = if (muted) FontWeight.Normal else FontWeight.SemiBold
-        )
-    }
-}
-
-/** 开发者分组的统一弱化标题：实验 / 诊断 / 框架 / 调试 / 日志统一归口为低频组。 */
-@Composable
-private fun DeveloperHeader(title: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            "开发者 · $title",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -1357,96 +1331,6 @@ private fun KvQuantSelector(selected: String, onSelect: (String) -> Unit) {
 }
 
 /* ---------------- 运行时权限 ---------------- */
-
-private data class PermissionItem(val permission: String, val title: String, val desc: String)
-
-/**
- * 权限面板：列出聊天 / 多模态会用到的运行时权限，展示授权状态并支持按需申请。
- *
- * 相册走系统 Photo Picker 时不需要存储权限，但部分 ROM 仍会走 READ_MEDIA_IMAGES，
- * 所以这里也一并列出，便于用户提前授权。
- */
-@Composable
-private fun PermissionCard() {
-    val context = LocalContext.current
-    val items = remember {
-        buildList {
-            add(PermissionItem(Manifest.permission.RECORD_AUDIO, "麦克风", "语音输入 / 语音对话"))
-            add(PermissionItem(Manifest.permission.CAMERA, "相机", "拍照后直接发送给模型"))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(PermissionItem(Manifest.permission.POST_NOTIFICATIONS, "通知", "生成完成 / 下载完成的提醒"))
-                add(PermissionItem(Manifest.permission.READ_MEDIA_IMAGES, "图片", "从相册选择图片作为输入"))
-            }
-        }
-    }
-    var granted by remember { mutableStateOf(setOf<String>()) }
-
-    fun refresh() {
-        granted = items.map { it.permission }
-            .filter { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
-            .toSet()
-    }
-
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { refresh() }
-
-    LaunchedEffect(Unit) { refresh() }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = squircleCardShape(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    border = BorderStroke(1.dp, hairlineBrush())
-    ) {
-        Column(Modifier.padding(vertical = 8.dp)) {
-            items.forEach { item ->
-                val ok = item.permission in granted
-                ListItem(
-                    leadingContent = {
-                        Icon(
-                            if (ok) Icons.Outlined.Lock else Icons.Outlined.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                            tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    headlineContent = { Text(item.title) },
-                    supportingContent = { Text(item.desc) },
-                    trailingContent = {
-                        Text(
-                            if (ok) "已授权" else "去授权",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                        )
-                    },
-                    modifier = Modifier.clickable(enabled = !ok) {
-                        launcher.launch(arrayOf(item.permission))
-                    },
-                    colors = cardListItemColors()
-                )
-                CardDivider()
-            }
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val missing = items.map { it.permission }.filterNot { it in granted }
-                        if (missing.isEmpty()) {
-                            Toast.makeText(context, "全部权限已授权", Toast.LENGTH_SHORT).show()
-                        } else {
-                            launcher.launch(missing.toTypedArray())
-                        }
-                    }
-                ) {
-                    Text("申请缺失权限")
-                }
-            }
-        }
-    }
-}
 
 /** 从 #RRGGBB 提取色相（0..360）；解析失败返回 -1。 */
 private fun hueOfHex(spec: String): Float {

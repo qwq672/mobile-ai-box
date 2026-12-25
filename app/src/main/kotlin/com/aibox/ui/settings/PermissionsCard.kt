@@ -1,6 +1,7 @@
 package com.aibox.ui.settings
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,89 +10,123 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.aibox.ui.components.unified.cardListItemColors
+
+private class PermissionRowData(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val title: String,
+    val purpose: String,
+    val granted: Boolean,
+    val onClick: () -> Unit
+)
 
 /**
- * 权限卡片：定位 / 文件管理 / 通知。
+ * 权限行列表（**不含外层 Card**），供「数据与权限」分组卡片内嵌使用。
  *
- * 只提供入口与状态，不在后台偷偷申请；工具真正调用时还会再检查一次。
+ * - 行样式与 QuickEntryRow 一致（ListItem + 24dp primary 图标 + titleSmall + bodySmall），
+ *   圆角 / hairline / 底色统一由外层 Card 提供，不再两张风格不同的卡拼在一起；
+ * - 副标题只说明权限用途，授权状态统一在右侧用「已授权 / 去开启」表达，不重复啰嗦；
+ * - 从系统设置页或系统授权弹窗返回（ON_RESUME）自动刷新状态，文件管理授权不再停留在旧值；
+ * - 已授权的行点击跳系统应用详情页方便撤回；未授权的行点击发起系统授权。
  */
 @Composable
-fun PermissionsCard() {
+fun PermissionsRows(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var locationGranted by remember { mutableStateOf(hasLocation(context)) }
-    var notificationGranted by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
     var fileGranted by remember { mutableStateOf(hasFileAccess(context)) }
+    var micGranted by remember { mutableStateOf(hasRuntimePermission(context, Manifest.permission.RECORD_AUDIO)) }
+    var notificationGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < 33 || hasRuntimePermission(context, Manifest.permission.POST_NOTIFICATIONS))
+    }
 
-    val locationLauncher = rememberLauncherForActivityResult(
+    fun refreshAll() {
+        locationGranted = hasLocation(context)
+        fileGranted = hasFileAccess(context)
+        micGranted = hasRuntimePermission(context, Manifest.permission.RECORD_AUDIO)
+        notificationGranted = Build.VERSION.SDK_INT < 33 ||
+            hasRuntimePermission(context, Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshAll()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val runtimeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { locationGranted = hasLocation(context) }
-    val notificationLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { notificationGranted = it }
+    ) { refreshAll() }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            PermissionRow(
+    val openAppSettings = {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            )
+        }
+        Unit
+    }
+
+    val rows = buildList {
+        add(
+            PermissionRowData(
                 icon = Icons.Outlined.LocationOn,
                 title = "位置权限",
-                subtitle = if (locationGranted) "已授权，GPS 工具可用" else "GPS 工具需要；仅调用时读取一次",
+                purpose = "GPS 定位工具调用时读取位置",
                 granted = locationGranted
             ) {
-                locationLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
+                if (locationGranted) {
+                    openAppSettings()
+                } else {
+                    runtimeLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
                     )
-                )
+                }
             }
-            HorizontalDivider()
-            PermissionRow(
+        )
+        add(
+            PermissionRowData(
                 icon = Icons.Outlined.Folder,
                 title = "文件管理权限",
-                subtitle = if (fileGranted) "已授权，可读写用户选择的目录" else "导入 / 导出模型与文件工具需要",
+                purpose = "导入 / 导出模型与用户选择的文件",
                 granted = fileGranted
             ) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (fileGranted) {
+                    openAppSettings()
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     runCatching {
                         context.startActivity(
                             Intent(
@@ -105,72 +140,98 @@ fun PermissionsCard() {
                         }
                     }
                 } else {
-                    fileGranted = true
+                    runtimeLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
                 }
             }
-            if (Build.VERSION.SDK_INT >= 33) {
-                HorizontalDivider()
-                PermissionRow(
+        )
+        add(
+            PermissionRowData(
+                icon = Icons.Outlined.Mic,
+                title = "麦克风权限",
+                purpose = "语音输入与语音对话",
+                granted = micGranted
+            ) {
+                if (micGranted) openAppSettings()
+                else runtimeLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            }
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            add(
+                PermissionRowData(
                     icon = Icons.Outlined.Notifications,
                     title = "通知权限",
-                    subtitle = if (notificationGranted) "已授权" else "下载完成 / 长任务提醒需要",
+                    purpose = "下载完成与长任务提醒",
                     granted = notificationGranted
                 ) {
-                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (notificationGranted) openAppSettings()
+                    else runtimeLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    onRequest: () -> Unit
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
-        Column(
-            Modifier
-                .weight(1f)
-                .padding(start = 12.dp)
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        TextButton(onClick = onRequest, enabled = !granted) {
-            Text(if (granted) "已授权" else "授予")
+    }
+
+    androidx.compose.foundation.layout.Column(modifier) {
+    rows.forEachIndexed { index, item ->
+        if (index > 0) {
+            // 56dp = ListItem 左内边距 16 + 图标 24 + 间距 16，分割线对齐文字左缘而非穿过图标
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 56.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            )
         }
+        ListItem(
+            leadingContent = {
+                Icon(
+                    item.icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+            },
+            headlineContent = {
+                Text(
+                    item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            supportingContent = {
+                Text(
+                    item.purpose,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            trailingContent = {
+                Text(
+                    if (item.granted) "已授权" else "去开启",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (item.granted) FontWeight.Normal else FontWeight.SemiBold,
+                    color = if (item.granted) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
+            },
+            colors = cardListItemColors(),
+            modifier = Modifier.clickable(onClick = item.onClick)
+        )
+    }
     }
 }
 
-private fun hasLocation(context: android.content.Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-        PackageManager.PERMISSION_GRANTED ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-        PackageManager.PERMISSION_GRANTED
+private fun hasRuntimePermission(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-private fun hasFileAccess(context: android.content.Context): Boolean =
+private fun hasLocation(context: Context): Boolean =
+    hasRuntimePermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
+        hasRuntimePermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+private fun hasFileAccess(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Environment.isExternalStorageManager()
     } else {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
+        hasRuntimePermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
     }

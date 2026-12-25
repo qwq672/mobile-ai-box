@@ -42,8 +42,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 26122417
-        versionName = "v261224-17"
+        versionCode = 26122518
+        versionName = "v261225-18"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())
@@ -64,7 +64,8 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DANDROID_PLATFORM=android-28",  // API 28+ 有 Vulkan 1.1 (vkGetPhysicalDeviceFeatures2)
                     "-DCMAKE_BUILD_TYPE=Release",
-                    "-DAIBOX_NPU=${if (aiboxNpu) "ON" else "OFF"}"
+                    "-DAIBOX_NPU=${if (aiboxNpu) "ON" else "OFF"}",
+                    "-DAIBOX_VERSION_NAME=${versionName}"
                 )
                 if (aiboxNpu) {
                     // ggml-hexagon 读的是 CMake 变量，不是环境变量

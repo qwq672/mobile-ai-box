@@ -600,10 +600,11 @@ fun ChatScreen(
         ),
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
+        // 不在外层 Column 上整体 padding(inner) 顶部：让消息流能滚入玻璃顶栏下方被模糊；
+        // 非列表态（空态/无模型）各自补顶部 inset 避免被顶栏遮挡。
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner)
         ) {
             // 内容区：底部加一层渐隐遮罩，避免与输入栏之间出现生硬的截断线
             Box(
@@ -615,13 +616,16 @@ fun ChatScreen(
             ) {
                 when {
                     !ui.hasModel -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.fillMaxSize().padding(top = inner.calculateTopPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
                             EmptyModelState()
                         }
                     }
                     ui.messages.isEmpty() && ui.currentStream.isEmpty() && !ui.streaming -> {
                         EmptyChatState(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().padding(top = inner.calculateTopPadding()),
                             onSuggestion = { vm.send(it) },
                             greeting = if (ui.mode == "ROLEPLAY") ui.characterGreeting else "",
                             characterName = if (ui.mode == "ROLEPLAY") ui.characterName else "",
@@ -630,13 +634,18 @@ fun ChatScreen(
                         )
                     }
                     else -> {
+                        // 全页唯一 glassSource（消息流）；顶栏 hazeChild 采样它，不再给输入条重复挂源
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .glassSource(hazeState, glassMode != GLASS_OFF),
                             state = listState,
-                            // P5 统一边距基准：正文左右 20dp（别家量级），与输入区/页脚对齐同一条竖线
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+                            contentPadding = PaddingValues(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = inner.calculateTopPadding() + 8.dp,
+                                bottom = 32.dp
+                            ),
                             verticalArrangement = Arrangement.spacedBy(if (ui.docStyle) 18.dp else 8.dp)
                         ) {
                             val lastAssistantIndex = visibleMessages.indexOfLast { it.role == "assistant" }
@@ -793,7 +802,9 @@ fun ChatScreen(
                 voiceText = voiceText,
                 onVoiceConsumed = { voiceText = null },
                 enterToSend = ui.enterToSend,
-                hazeState = hazeState,
+                // 输入条在 Column 流内固定在消息列表下方，不与滚动内容重叠——挂 hazeChild 只会采到源外空白，
+                // 白白增加离屏开销与采样伪影。改回实色分层 + 单一 hairline（玻璃留给真正在顶栏下滚动的内容）。
+                hazeState = null,
                 glassMode = glassMode,
                 modifier = Modifier.graphicsLayer {
                     alpha = composerProgress
@@ -2266,8 +2277,8 @@ private fun Composer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(composerGlass)
-                    // 流式生成"活性光"叠加在玻璃边缘之上
-                    .edgeHighlight(composerShape, alpha = 0.12f * glowAlpha * pulse),
+                    // 静态边缘只留一层弱高光，流式生成时再叠加呼吸活性光（避免双层描边/叠角）
+                    .edgeHighlight(composerShape, alpha = 0.05f + 0.11f * glowAlpha * pulse),
                 shape = composerShape,
                 color = androidx.compose.ui.graphics.Color.Transparent,
                 // 浅色主题下 6dp 投影会形成硬边 + 双描边，改为纯边框分层

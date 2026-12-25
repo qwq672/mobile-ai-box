@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -146,17 +147,9 @@ fun HomeScreen(
     val glassMode = LocalGlassMode.current
     val hazeEnabled = glassMode != GLASS_OFF
 
-    Box(Modifier.fillMaxSize()) {
-        // 背景与滚动内容分别是模糊源；玻璃顶栏在它们之上，不会模糊到自身
-        Box(
-            Modifier
-                .fillMaxSize()
-                .homeBackdrop()
-                .glassSource(hazeState, hazeEnabled)
-        )
-        Scaffold(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-            topBar = {
+    Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        topBar = {
             TopAppBar(
                 modifier = Modifier.glassSurface(
                     state = hazeState,
@@ -174,7 +167,6 @@ fun HomeScreen(
                     }
                 },
                 title = {
-                    // P4-C：标题区展示当前模型胶囊，点击直达模型管理页（云端/本地并列，不区分降级态）
                     Row(
                         modifier = Modifier.clickable(onClick = onOpenModels),
                         verticalAlignment = Alignment.CenterVertically
@@ -189,7 +181,8 @@ fun HomeScreen(
                                 currentModelLabel,
                                 style = Type.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -205,123 +198,123 @@ fun HomeScreen(
             )
         }
     ) { inner ->
-        LazyColumn(
+        // 单一模糊源修复（Haze 1.1.1 的 HazeState 只有一个共享 contentLayer）：
+        // 壁纸 + LazyColumn 放在同一个 glassSource 容器里只录制一次；顶栏在 Scaffold topBar 槽位，
+        // 不挂 glassSource、不会被录进模糊源。LazyColumn 用 contentPadding 而非 Modifier.padding(inner)，
+        // 初始位置不变，上滑时问候与卡片会真正滑入顶栏玻璃下方被柔和模糊。
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner)
-                .glassSource(hazeState, hazeEnabled),
-            state = listState,
-            // P6：全局左右 20dp 基准，整页对齐到同一条竖线（概念稿 note 15）
-            contentPadding = PaddingValues(
-                horizontal = DesignTokens.spacing20,
-                vertical = DesignTokens.spacing12
-            ),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing20)
+                .glassSource(hazeState, hazeEnabled)
         ) {
-            // ============== 0. 背景图上的左对齐问候（无卡片外框） ==============
-            item(key = "greeting") {
-                GreetingHeader(Modifier.padding(top = DesignTokens.spacing24, bottom = DesignTokens.spacing8))
-            }
-
-            // ============== 1. 快捷方式区（实时状态条已并入底部设备状态卡，去重） ==============
-            item(key = "section_shortcuts_header") {
-                SectionHeader(title = "快捷方式")
-            }
-            item(key = "shortcuts_row") {
-                if (shortcuts.isEmpty()) {
-                    EmptyShortcutsHint(onAdd = { onOpenShortcutEditor(null) })
-                } else {
-                    ShortcutRow(
-                        shortcuts = shortcuts,
-                        onShortcutClick = { shortcut ->
-                            // 点击：标记使用 + 按 targetType 分发
-                            vm.touchShortcutUsage(shortcut.id)
-                            dispatchShortcutClick(
-                                shortcut = shortcut,
-                                onOpenChat = onOpenChat,
-                                onOpenImageGen = onOpenImageGen,
-                                onOpenASR = onOpenASR,
-                                onOpenTTS = onOpenTTS,
-                                onOpenTranslate = onOpenTranslate,
-                                onOpenBenchmark = onOpenBenchmark,
-                                onOpenModuleManager = onOpenModuleManager
-                            )
-                        },
-                        onAddShortcutClick = { onOpenShortcutEditor(null) },
-                        onLongPress = { shortcut ->
-                            // 长按：进入编辑器
-                            onOpenShortcutEditor(shortcut.id)
-                        }
-                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .homeBackdrop()
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                // 全局左右 20dp 基准：分区标题、快捷卡片、功能宫格左缘严格对齐
+                contentPadding = PaddingValues(
+                    start = DesignTokens.spacing20,
+                    end = DesignTokens.spacing20,
+                    top = inner.calculateTopPadding() + DesignTokens.spacing12,
+                    bottom = inner.calculateBottomPadding() + DesignTokens.spacing24
+                ),
+                // 分区间距 24dp 统一，标题与卡片的 8~12dp 间距收进各区块内部，杜绝标题与卡片脱节
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing24)
+            ) {
+                item(key = "greeting") {
+                    GreetingHeader(Modifier.padding(top = DesignTokens.spacing12, bottom = DesignTokens.spacing4))
                 }
-            }
 
-            // ============== 3. 功能入口（紧凑 4 列图标网格：概念稿 note 01 减法 / note 03 轻 chip） ==============
-            item(key = "section_functions_header") {
-                SectionHeader(title = "功能")
-            }
-            // P6：从"两列带副标题大卡（9 项=5 行，头重脚轻）"改成"4 列线性图标小入口（3 行）"。
-            // 功能项一个不删——抽屉只有 5 项，角色/生图/翻译/基准/模块/ASR/TTS 仍依赖这里。
-            val functionTiles = buildList {
-                add(FunctionTileData("聊天", Icons.Outlined.Chat) { onOpenChat(null) })
-                add(FunctionTileData("角色", Icons.Outlined.SmartToy, onOpenRoleplay))
-                add(FunctionTileData("生图", Icons.Outlined.Image) { onOpenImageGen(null) })
-                add(FunctionTileData("识别", Icons.Outlined.Mic, onOpenASR))
-                add(FunctionTileData("合成", Icons.Outlined.VolumeUp, onOpenTTS))
-                add(FunctionTileData("翻译", Icons.Outlined.Language, onOpenTranslate))
-                add(FunctionTileData("基准", Icons.Outlined.Speed, onOpenBenchmark))
-                add(FunctionTileData("模块", Icons.Outlined.Extension, onOpenModuleManager))
-                add(FunctionTileData("设置", Icons.Outlined.Settings, onOpenSettings))
-            }
-            functionTiles.chunked(4).forEachIndexed { idx, group ->
-                item(key = "functions_row_$idx") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-                    ) {
-                        group.forEach { tile ->
-                            FunctionChip(
-                                title = tile.title,
-                                icon = tile.icon,
-                                onClick = tile.onClick,
-                                modifier = Modifier.weight(1f)
+                item(key = "section_shortcuts") {
+                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
+                        SectionHeader(title = "快捷方式")
+                        if (shortcuts.isEmpty()) {
+                            EmptyShortcutsHint(onAdd = { onOpenShortcutEditor(null) })
+                        } else {
+                            ShortcutRow(
+                                shortcuts = shortcuts,
+                                onShortcutClick = { shortcut ->
+                                    vm.touchShortcutUsage(shortcut.id)
+                                    dispatchShortcutClick(
+                                        shortcut = shortcut,
+                                        onOpenChat = onOpenChat,
+                                        onOpenImageGen = onOpenImageGen,
+                                        onOpenASR = onOpenASR,
+                                        onOpenTTS = onOpenTTS,
+                                        onOpenTranslate = onOpenTranslate,
+                                        onOpenBenchmark = onOpenBenchmark,
+                                        onOpenModuleManager = onOpenModuleManager
+                                    )
+                                },
+                                onAddShortcutClick = { onOpenShortcutEditor(null) },
+                                onLongPress = { shortcut -> onOpenShortcutEditor(shortcut.id) }
                             )
                         }
-                        repeat(4 - group.size) { Spacer(modifier = Modifier.weight(1f)) }
+                    }
+                }
+
+                val functionTiles = buildList {
+                    add(FunctionTileData("聊天", Icons.Outlined.Chat) { onOpenChat(null) })
+                    add(FunctionTileData("角色", Icons.Outlined.SmartToy, onOpenRoleplay))
+                    add(FunctionTileData("生图", Icons.Outlined.Image) { onOpenImageGen(null) })
+                    add(FunctionTileData("识别", Icons.Outlined.Mic, onOpenASR))
+                    add(FunctionTileData("合成", Icons.Outlined.VolumeUp, onOpenTTS))
+                    add(FunctionTileData("翻译", Icons.Outlined.Language, onOpenTranslate))
+                    add(FunctionTileData("基准", Icons.Outlined.Speed, onOpenBenchmark))
+                    add(FunctionTileData("模块", Icons.Outlined.Extension, onOpenModuleManager))
+                    add(FunctionTileData("设置", Icons.Outlined.Settings, onOpenSettings))
+                }
+                item(key = "section_functions") {
+                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
+                        SectionHeader(title = "功能")
+                        functionTiles.chunked(4).forEach { group ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
+                            ) {
+                                group.forEach { tile ->
+                                    FunctionChip(
+                                        title = tile.title,
+                                        icon = tile.icon,
+                                        onClick = tile.onClick,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(4 - group.size) { Spacer(modifier = Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "section_recent_models") {
+                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
+                        SectionHeader(title = "最近模型")
+                        if (recentModels.isEmpty()) {
+                            EmptyModelsHint()
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
+                                recentModels.take(5).forEach { model ->
+                                    ModelListTile(
+                                        model = model,
+                                        onClick = { onOpenModelDetail(model) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "section_thermal") {
+                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
+                        SectionHeader(title = "设备状态")
+                        ThermalMonitorCard()
                     }
                 }
             }
-
-            // ============== 4. 最近模型 ==============
-            item(key = "section_recent_models_header") {
-                SectionHeader(title = "最近模型")
-            }
-            if (recentModels.isEmpty()) {
-                item(key = "empty_models") {
-                    EmptyModelsHint()
-                }
-            } else {
-                items(items = recentModels, key = { "model_${it.id}" }) { model ->
-                    ModelListTile(
-                        model = model,
-                        onClick = { onOpenModelDetail(model) }
-                    )
-                }
-            }
-
-            // ============== 5. 设备状态 ==============
-            item(key = "section_thermal_header") {
-                SectionHeader(title = "设备状态")
-            }
-            item(key = "thermal_card") {
-                ThermalMonitorCard()
-            }
-
-            // 底部安全间距
-            item(key = "bottom_spacer") {
-                Spacer(Modifier.height(DesignTokens.spacing24))
-            }
-        }
         }
     }
 }
@@ -463,10 +456,13 @@ private fun FunctionChip(
     modifier: Modifier = Modifier
 ) {
     val tileShape = squircleTileShape()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    // 浅色主题用纯白卡片面（surfaceContainerLowest）与暖色壁纸拉开明度差；深色用低阶容器色保持柔和层次
+    val chipBackground = if (isDark) Colors.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerLowest
     Column(
         modifier = modifier
             .clip(tileShape)
-            .background(Colors.surfaceContainerLow)
+            .background(chipBackground)
             .border(1.dp, hairlineBrush(), tileShape)
             .edgeHighlight(tileShape, alpha = 0.06f)
             .clickable(onClick = onClick)
@@ -477,7 +473,7 @@ private fun FunctionChip(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Colors.onSurfaceVariant,
+            tint = Colors.primary,
             modifier = Modifier.size(22.dp)
         )
         Text(

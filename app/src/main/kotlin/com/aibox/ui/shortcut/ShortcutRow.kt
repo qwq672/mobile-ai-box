@@ -55,12 +55,11 @@ fun ShortcutRow(
     onLongPress: (Shortcut) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // 外层 LazyColumn 已提供 20dp 左右边距，这里不再叠水平内缩，保证首卡与分区标题、
+    // 功能宫格左缘严格对齐在同一条竖线上。
     LazyRow(
         modifier = modifier,
-        contentPadding = PaddingValues(
-            horizontal = DesignTokens.spacing16,
-            vertical = DesignTokens.spacing8
-        ),
+        contentPadding = PaddingValues(vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
     ) {
         items(items = shortcuts, key = { it.id }) { shortcut ->

@@ -85,6 +85,10 @@ endif()
 # OpenCL: 运行时 dlopen，编译时只需要定义宏
 # 在 Android 设备上 libOpenCL.so 由 GPU 驱动提供
 target_compile_definitions(aibox PRIVATE POCKET_OPENCL=1)
+if(NOT DEFINED AIBOX_VERSION_NAME)
+    set(AIBOX_VERSION_NAME "dev")
+endif()
+target_compile_definitions(aibox PRIVATE AIBOX_VERSION_NAME="${AIBOX_VERSION_NAME}")
 
 find_library(LOG_LIB log REQUIRED)
 find_library(ANDROID_LIB android REQUIRED)

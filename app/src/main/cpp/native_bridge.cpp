@@ -374,7 +374,10 @@ Java_com_aibox_infra_jni_NativeBridge_openclAvailable(JNIEnv*, jclass) {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_aibox_infra_jni_NativeBridge_nativeVersion(JNIEnv* env, jclass) {
-    std::string v = "llama.cpp=" + std::string(llama_print_system_info()) + " aibox=v261018-1";
+#ifndef AIBOX_VERSION_NAME
+#define AIBOX_VERSION_NAME "unknown"
+#endif
+    std::string v = std::string(llama_print_system_info()) + " aibox=" AIBOX_VERSION_NAME;
     return env->NewStringUTF(v.c_str());
 }
 
