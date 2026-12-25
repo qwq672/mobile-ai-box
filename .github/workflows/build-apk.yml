@@ -353,11 +353,12 @@ jobs:
         uses: actions/checkout@v4
 
       # 项目所有模块 sourceCompatibility=VERSION_17，必须用 JDK 17。
-      # 容器 apt 源没有 openjdk-17 包，改用 setup-java 装 Temurin 17（与普通 job 一致）。
+      # 容器 apt 源没有 openjdk-17 包，改用 setup-java 装 JDK 17。
+      # 2026-12-25: Adoptium API 因安全事件临时下线，hosted job 切到 Azul Zulu（不依赖 api.adoptium.net）。
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '17'
 
       - name: Install build tools
