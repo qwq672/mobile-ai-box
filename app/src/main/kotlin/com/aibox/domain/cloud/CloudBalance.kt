@@ -47,20 +47,26 @@ object CloudBalance {
     data class Balance(
         val available: Boolean,
         val summary: String,
-        val reason: Reason = Reason.OK
+        val reason: Reason = Reason.OK,
+        /** 具体诊断原因（HTTP 码 / 供应商 message / 网络异常说明），非空时优先展示。 */
+        val detail: String = ""
     ) {
-        /** 给用户的一句话提示（区分原因）。 */
+        /** 给用户的一句话提示（区分原因并附具体报错）。 */
         val hint: String
-            get() = when (reason) {
-                Reason.HTTP_401 -> "API Key 无效或与平台不匹配（如 Kimi 国内/国际站 Key 不互通）"
-                Reason.HTTP_402 -> "账户余额或额度不足"
-                Reason.HTTP_404 -> "该供应商未提供余额端点"
-                Reason.TIMEOUT -> "网络超时，请重试"
-                Reason.NETWORK -> "网络不可达，请检查网络"
-                Reason.PARSE -> "接口返回格式无法识别"
-                Reason.UNSUPPORTED -> "该供应商需在控制台查看余额"
-                Reason.OK -> summary
-                Reason.HTTP_OTHER -> "查询失败（HTTP 错误）"
+            get() {
+                if (reason == Reason.OK) return summary
+                if (detail.isNotBlank()) return detail
+                return when (reason) {
+                    Reason.HTTP_401 -> "API Key 无效或与平台不匹配（如国内/国际站 Key 不互通）"
+                    Reason.HTTP_402 -> "账户余额或额度不足"
+                    Reason.HTTP_404 -> "该供应商未提供余额端点（HTTP 404）"
+                    Reason.TIMEOUT -> "查询余额网络超时，请重试"
+                    Reason.NETWORK -> "网络不可达，请检查网络或代理"
+                    Reason.PARSE -> "接口返回格式无法识别（非预期 JSON）"
+                    Reason.UNSUPPORTED -> "该供应商需在控制台查看余额"
+                    Reason.OK -> summary
+                    Reason.HTTP_OTHER -> "余额查询失败"
+                }
             }
     }
 
@@ -231,21 +237,28 @@ object CloudBalance {
                     else -> Reason.HTTP_OTHER
                 }
                 LogSystem.warn(TAG, "balance HTTP ${response.code} for $id @ $url")
-                return@withContext Balance(false, "HTTP ${response.code}", reason)
+                val parsed = runCatching { CloudErrorParser.fromHttpError(response.code, text, response.headers, url, "") }.getOrNull()
+                val detailText = buildString {
+                    append("HTTP ${response.code}")
+                    parsed?.providerMessage?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it.take(120)) }
+                }
+                return@withContext Balance(false, detailText, reason, detailText)
             }
             val root = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
             if (root == null) {
-                return@withContext Balance(false, "返回格式无法识别", Reason.PARSE)
+                return@withContext Balance(false, "返回格式无法识别", Reason.PARSE, "返回非 JSON：${text.take(80)}")
             }
-            adapter.parse(root) ?: Balance(false, "返回格式无法识别", Reason.PARSE)
+            adapter.parse(root) ?: Balance(false, "返回格式无法识别", Reason.PARSE, "接口返回结构不含余额字段：${text.take(80)}")
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            val msg = t.message.orEmpty()
-            val reason = if (msg.contains("timeout", ignoreCase = true) || t is java.net.SocketTimeoutException)
-                Reason.TIMEOUT else Reason.NETWORK
+            val f = CloudErrorParser.fromThrowable(t, url, "")
+            val reason = if (f.kind == com.aibox.data.model.FailureInfo.Kind.TIMEOUT) Reason.TIMEOUT else Reason.NETWORK
             LogSystem.warn(TAG, "balance query failed for $id: ${t.message}")
-            Balance(false, "网络错误", reason)
+            val detailText = if (f.kind == com.aibox.data.model.FailureInfo.Kind.NO_NETWORK)
+                "无法连接 ${f.host}（DNS 解析失败或网络不可达）"
+            else "${f.title}${if (f.providerMessage.isNotBlank()) "：${f.providerMessage.take(80)}" else ""}"
+            Balance(false, detailText, reason, detailText)
         }
     }
 

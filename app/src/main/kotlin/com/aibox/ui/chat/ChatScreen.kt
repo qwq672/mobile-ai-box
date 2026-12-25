@@ -61,6 +61,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -195,7 +196,8 @@ fun ChatScreen(
     onOpenSearch: () -> Unit = {},
     onOpenShortcutEditor: () -> Unit ={},
     onOpenToolSettings: () -> Unit = {},
-    onOpenModels: () -> Unit = {}
+    onOpenModels: () -> Unit = {},
+    onOpenCloudModelEdit: (Long) -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val enabledTools by vm.enabledToolIds.collectAsStateWithLifecycle()
@@ -677,7 +679,9 @@ fun ChatScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(if (ui.docStyle) 18.dp else 8.dp)
                         ) {
-                            val lastAssistantIndex = visibleMessages.indexOfLast { it.role == "assistant" }
+                            val lastAssistantIndex = visibleMessages.indexOfLast {
+                                it.role == "assistant" && it.parts.none { p -> p.kind == MsgPart.KIND_ERROR }
+                            }
                             itemsIndexed(
                                 items = visibleMessages,
                                 key = { _, m -> "${m.id}-${m.ts}" }
@@ -707,7 +711,9 @@ fun ChatScreen(
                                     onSwitchVersion = { vm.switchVersion(m, it) },
                                     onEdit = if (m.role == "user") {
                                         { editTarget = m; editText = m.content }
-                                    } else null
+                                    } else null,
+                                    onRetryFailure = { vm.retryFailure(m) },
+                                    onOpenCloudModelEdit = onOpenCloudModelEdit
                                 )
                             }
                             // 工具调用不再单独渲染第二份：时间线里的 MsgPart.tool
@@ -1020,6 +1026,7 @@ fun ChatScreen(
     }
 
     if (networkDialog) {
+        val networkScopeHint by vm.networkScopeHint.collectAsStateWithLifecycle()
         AIBoxSheet(
             onDismiss = { networkDialog = false },
             title = "联网",
@@ -1041,6 +1048,13 @@ fun ChatScreen(
                     }
                 )
             }
+            Text(
+                text = networkScopeHint,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+            )
         }
     }
 }
@@ -1641,6 +1655,172 @@ private fun EmptyChatState(
 }
 
 /**
+ * 会话内联「具体报错卡」（v21 纸感适配，随消息持久化，重进会话仍可见）。
+ *
+ * 展示：人话结论 + 供应商原话 + 针对性建议 + 底部操作（重试 / 复制脱敏报错 / 展开详情 / 去检查 Key）。
+ */
+@Composable
+private fun FailureCard(
+    info: com.aibox.data.model.FailureInfo,
+    onRetry: (() -> Unit)?,
+    onOpenCloudModelEdit: (Long) -> Unit
+) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    val accent = MaterialTheme.colorScheme.error
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            accent.copy(alpha = 0.30f)
+        )
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = info.headline(),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (info.providerMessage.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = info.providerMessage,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (expanded) Int.MAX_VALUE else 5,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val metaParts = listOfNotNull(
+                info.model.takeIf { it.isNotBlank() },
+                info.host.takeIf { it.isNotBlank() },
+                info.retryAfterSec.takeIf { it > 0L }?.let { "约 ${it}s 后可重试" }
+            )
+            if (metaParts.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = metaParts.joinToString("  ·  "),
+                    fontSize = 11.5.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (info.suggestion.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = info.suggestion,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (expanded && info.rawDetail.isNotBlank() && info.rawDetail != info.providerMessage) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = info.rawDetail,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (onRetry != null) {
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            if (info.retryAfterSec > 0L) "立即重试" else "重试",
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("AIBox 报错诊断", info.diagnosticText()))
+                        Toast.makeText(context, "已复制报错诊断（已脱敏 Key）", Toast.LENGTH_SHORT).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        "复制报错",
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        if (expanded) "收起" else "详情",
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (info.kind == com.aibox.data.model.FailureInfo.Kind.AUTH ||
+                    info.kind == com.aibox.data.model.FailureInfo.Kind.NOT_CONFIGURED
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = { onOpenCloudModelEdit(info.profileId) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            "去检查 Key ›",
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * 聊天流内的错误红条。
  *
  * 用 M3 语义色 errorContainer / onErrorContainer，深色与浅色主题自动适配。
@@ -1775,7 +1955,9 @@ private fun MessageItem(
     onChoice: (String) -> Unit = {},
     onAskTerm: ((String, String) -> Unit)? = null,
     onSwitchVersion: (Int) -> Unit = {},
-    onEdit: (() -> Unit)? = null
+    onEdit: (() -> Unit)? = null,
+    onRetryFailure: (() -> Unit)? = null,
+    onOpenCloudModelEdit: (Long) -> Unit = {}
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
@@ -1857,6 +2039,8 @@ private fun MessageItem(
                         onAskTerm = handleAskTerm,
                         choicesEnabled = choicesEnabled,
                         htmlPreview = htmlPreview,
+                        onRetryFailure = onRetryFailure,
+                        onOpenCloudModelEdit = onOpenCloudModelEdit,
                         modifier = if (animate && !reduceMotion) {
                             Modifier.animateContentSize(animationSpec = tween(120))
                         } else Modifier
@@ -1883,7 +2067,9 @@ private fun MessageItem(
                                 onCustomChoice = { customChoiceOpen = true },
                                 onAskTerm = handleAskTerm,
                                 choicesEnabled = choicesEnabled,
-                                htmlPreview = htmlPreview
+                                htmlPreview = htmlPreview,
+                                onRetryFailure = onRetryFailure,
+                                onOpenCloudModelEdit = onOpenCloudModelEdit
                             )
                         }
                     }
@@ -1944,7 +2130,7 @@ private fun MessageItem(
     // P5：与输入区之间拉开固定呼吸（top 2→12dp），不再贴脸；
     // t/s 从与图标并列的显眼常驻，降为操作行末尾的弱化后缀（alpha 0.5 + 更间距），
     // 调试信息不再和操作图标同一视觉权重。
-    if (!isUser && showActions) {
+    if (!isUser && showActions && m.parts.none { it.kind == MsgPart.KIND_ERROR }) {
         Row(
             Modifier.padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2047,6 +2233,8 @@ private fun AssistantParts(
     onAskTerm: (String, String) -> Unit = { _, _ -> },
     choicesEnabled: Boolean = true,
     htmlPreview: Boolean = false,
+    onRetryFailure: (() -> Unit)? = null,
+    onOpenCloudModelEdit: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // 按连续段分组：activity=true 的段包含连续 think/tool；正文每段独立
@@ -2092,6 +2280,16 @@ private fun AssistantParts(
                 }
             } else {
                 chunk.items.forEach { (index, part) ->
+                    if (part.kind == MsgPart.KIND_ERROR) {
+                        part.failure?.let { info ->
+                            FailureCard(
+                                info = info,
+                                onRetry = onRetryFailure,
+                                onOpenCloudModelEdit = onOpenCloudModelEdit
+                            )
+                        }
+                        return@forEach
+                    }
                     if (part.text.isNotBlank()) {
                         MarkdownText(
                             text = part.text,

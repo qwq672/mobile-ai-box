@@ -400,6 +400,7 @@ private fun MainNav() {
                         onOpenSearch = { nav.navigate(Dest.Search.route) },
                         onOpenToolSettings = { nav.navigate(Dest.ToolSettings.route) },
                         onOpenModels = { nav.navigate(Dest.Models.route) },
+                        onOpenCloudModelEdit = { id -> nav.navigate("cloud_model_edit/$id") },
                         onOpenShortcutEditor = {
                             // E 主页 Hybrid：ChatScreen "保存为快捷方式" 菜单
                             // 草稿已通过 ShortcutEditorLauncher.setPendingDraft 传递，编辑器 init{} 自动消费

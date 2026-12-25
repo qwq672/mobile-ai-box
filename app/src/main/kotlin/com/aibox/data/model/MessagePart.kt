@@ -26,12 +26,17 @@ data class MsgPart(
     /** 工具抓到并落盘的图片本地路径（filesDir/images/），UI 据此渲染缩略图网格。默认空，兼容历史会话。 */
     val images: List<String> = emptyList(),
     /** 与 [images] 一一对应的来源/许可署名（CC-BY 等），缩略图下弱化小字展示。默认空，兼容历史会话。 */
-    val imageCredits: List<String> = emptyList()
+    val imageCredits: List<String> = emptyList(),
+    /** [KIND_ERROR] 类型段携带的具体报错详情（不落 LLM 上下文，仅供界面展示与持久化）。 */
+    val failure: FailureInfo? = null
 ) {
     companion object {
         const val KIND_TEXT = "text"
         const val KIND_THINK = "think"
         const val KIND_TOOL = "tool"
+        const val KIND_ERROR = "error"
+
+        fun error(info: FailureInfo) = MsgPart(KIND_ERROR, failure = info)
 
         fun text(value: String) = MsgPart(KIND_TEXT, text = value)
         fun think(value: String) = MsgPart(KIND_THINK, text = value)

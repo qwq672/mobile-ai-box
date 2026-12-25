@@ -222,7 +222,14 @@ object CloudProbe {
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            throw CloudProbeFailure(classify(t))
+            val baseErr = classify(t)
+            val enriched = when (baseErr.kind) {
+                CloudProbeErrorKind.TIMEOUT -> baseErr.copy(message = "连接上限 8 秒、读取上限 20 秒未返回数据，请检查网络或稍后重试")
+                CloudProbeErrorKind.DNS, CloudProbeErrorKind.NETWORK ->
+                    if (base.isNotBlank()) baseErr.copy(message = "目标 ${runCatching { java.net.URI(base).host }.getOrNull() ?: base} · ${baseErr.message}") else baseErr
+                else -> baseErr
+            }
+            throw CloudProbeFailure(enriched)
         }
     }
 
@@ -240,7 +247,24 @@ object CloudProbe {
         } finally {
             runCatching { response.close() }
         }
-        if (code !in 200..299) throw HttpStatusException(code, text)
+        if (code !in 200..299) {
+            // 复用统一解析器：提取完整 error.message / code，404 额外提示 /v1 路径排查
+            val fi = CloudErrorParser.fromHttpError(code, text, response.headers, base, "", apiKey)
+            val kind = when (fi.kind) {
+                com.aibox.data.model.FailureInfo.Kind.AUTH -> CloudProbeErrorKind.AUTH
+                com.aibox.data.model.FailureInfo.Kind.NOT_FOUND -> CloudProbeErrorKind.NOT_FOUND
+                com.aibox.data.model.FailureInfo.Kind.RATE_LIMIT -> CloudProbeErrorKind.RATE_LIMIT
+                com.aibox.data.model.FailureInfo.Kind.SERVER_ERROR -> CloudProbeErrorKind.SERVER
+                else -> CloudProbeErrorKind.OTHER
+            }
+            val detail = buildString {
+                append(fi.providerMessage.ifBlank { fi.title }.take(260))
+                if (fi.kind == com.aibox.data.model.FailureInfo.Kind.NOT_FOUND) {
+                    append("（请核对 Base URL 是否多写/漏写了 /v1）")
+                }
+            }
+            throw CloudProbeFailure(CloudProbeError(kind, code, detail))
+        }
         return parseModels(text)
     }
 

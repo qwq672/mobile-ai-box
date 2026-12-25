@@ -220,7 +220,9 @@ data class ToolContext(
      *
      * 返回 null 表示当前没有可用 UI（例如后台执行），工具应返回失败而不是卡住。
      */
-    val choiceCallback: (suspend (UserChoiceRequest) -> UserChoiceAnswer?)? = null
+    val choiceCallback: (suspend (UserChoiceRequest) -> UserChoiceAnswer?)? = null,
+    /** 本次工具调用来自云端模型还是本地模型，用于执行闸门按作用域校验启用状态。 */
+    val fromCloud: Boolean = true
 )
 
 /**

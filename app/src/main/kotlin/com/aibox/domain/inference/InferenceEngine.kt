@@ -268,17 +268,20 @@ class InferenceEngine(
         messages: List<com.aibox.infra.jni.NativeBridge.ChatMsg>,
         thinkingMode: Boolean,
         onToken: (String) -> Unit,
-        onStop: (String) -> Unit
+        onStop: (String) -> Unit,
+        onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { f -> onStop("exception: ${f.providerMessage.ifBlank { f.title }}") }
     ) {
         // 云端模式优先：工具循环在 CloudChatService 内完成，本地后端完全不动
         val cloud = cloudService
         if (cloud != null && cloud.enabled) {
             withInferenceBoost {
                 try {
-                    cloud.chat(messages, onToken, onStop)
+                    cloud.chat(messages, onToken, onStop, onFailure)
+                } catch (t: kotlinx.coroutines.CancellationException) {
+                    onStop("user_cancelled")
                 } catch (t: Throwable) {
                     LogSystem.error("aibox.inference.engine", "cloud completionChat threw", t)
-                    onStop("cloud_error: ${t.message ?: t.javaClass.simpleName}")
+                    onFailure(com.aibox.domain.cloud.CloudErrorParser.fromThrowable(t, "", ""))
                 }
             }
             return

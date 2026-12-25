@@ -1,6 +1,7 @@
 package com.aibox.domain.tool
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -33,6 +34,22 @@ import kotlinx.coroutines.flow.map
 
 private val Context.toolSettingsDataStore by preferencesDataStore("tool_settings")
 
+/** 工具开关作用域：共用默认集 / 云端独立覆写 / 本地独立覆写。 */
+enum class ToolScope { SHARED, CLOUD, LOCAL }
+
+/** 三个作用域的原始状态；override 为 null 表示跟随共用集。 */
+data class ToolScopeState(
+    val shared: Set<String> = emptySet(),
+    val cloudOverride: Set<String>? = null,
+    val localOverride: Set<String>? = null
+) {
+    fun effective(scope: ToolScope): Set<String> = when (scope) {
+        ToolScope.SHARED -> shared
+        ToolScope.CLOUD -> cloudOverride ?: shared
+        ToolScope.LOCAL -> localOverride ?: shared
+    }
+}
+
 class ToolSettingsRepository(private val context: Context) {
 
     /**
@@ -49,11 +66,40 @@ class ToolSettingsRepository(private val context: Context) {
 
     private val enabledToolsKey = stringSetPreferencesKey("enabled_tool_ids")
     private val autoConfirmToolsKey = stringSetPreferencesKey("autoconfirm_tool_ids")
+    // 显式 active 布尔位区分「未覆写（跟随共用）」与「覆写为空集合（一个工具都不启用）」
+    private val cloudOverrideActiveKey = booleanPreferencesKey("cloud_tool_ids_override_active")
+    private val cloudOverrideKey = stringSetPreferencesKey("cloud_tool_ids_override")
+    private val localOverrideActiveKey = booleanPreferencesKey("local_tool_ids_override_active")
+    private val localOverrideKey = stringSetPreferencesKey("local_tool_ids_override")
 
-    /** Observable 流：当前启用的工具 id 集合。 */
+    /** Observable 流：共用集（保留旧字段名兼容调用方；语义为「共用默认启用集」）。 */
     val enabledToolsFlow: Flow<Set<String>> = context.toolSettingsDataStore.data.map { prefs ->
         prefs[enabledToolsKey] ?: defaultEnabledTools()
     }
+
+    /** 三作用域原始状态流。 */
+    val scopeStateFlow: Flow<ToolScopeState> = context.toolSettingsDataStore.data.map { prefs ->
+        val shared = prefs[enabledToolsKey] ?: defaultEnabledTools()
+        val cloudActive = prefs[cloudOverrideActiveKey] ?: false
+        val localActive = prefs[localOverrideActiveKey] ?: false
+        ToolScopeState(
+            shared = shared,
+            cloudOverride = if (cloudActive) (prefs[cloudOverrideKey] ?: shared) else null,
+            localOverride = if (localActive) (prefs[localOverrideKey] ?: shared) else null
+        )
+    }
+
+    fun effectiveEnabledToolsFlow(forCloud: Boolean): Flow<Set<String>> = scopeStateFlow.map {
+        it.effective(if (forCloud) ToolScope.CLOUD else ToolScope.LOCAL)
+    }
+
+    /** 一次性快照：指定模型类型实际生效的启用工具 id 集合。 */
+    suspend fun getEffectiveToolIds(forCloud: Boolean): Set<String> =
+        effectiveEnabledToolsFlow(forCloud).first()
+
+    /** 检查工具在给定作用域是否启用。 */
+    suspend fun isToolEnabled(toolId: String, forCloud: Boolean): Boolean =
+        toolId in getEffectiveToolIds(forCloud)
 
     /** Observable 流：当前自动确认白名单。 */
     val autoConfirmToolsFlow: Flow<Set<String>> = context.toolSettingsDataStore.data.map { prefs ->
@@ -76,10 +122,89 @@ class ToolSettingsRepository(private val context: Context) {
         LogSystem.info(TAG, "Tool $toolId enabled=$enabled")
     }
 
-    /** 批量设置启用列表（输入区联网三态切换用，避免两次写入产生中间态）。 */
-    suspend fun setToolsEnabled(ids: Set<String>) {
-        context.toolSettingsDataStore.edit { prefs -> prefs[enabledToolsKey] = ids }
-        LogSystem.info(TAG, "Tools enabled set = ${ids.sorted()}")
+    /** 批量设置启用列表（默认写共用集，向后兼容旧调用）。 */
+    suspend fun setToolsEnabled(ids: Set<String>) = setToolsEnabled(ids, ToolScope.SHARED)
+
+    /**
+     * 分域批量设置。
+     * [onlyIfOverride] 为 true 时：若 CLOUD/LOCAL 尚未独立定制，则改写共用集（联网胶囊直接切换时保持直觉）；
+     * 若已独立定制，只写对应独立集。
+     */
+    suspend fun setToolsEnabled(ids: Set<String>, scope: ToolScope, onlyIfOverride: Boolean = false) {
+        context.toolSettingsDataStore.edit { prefs ->
+            val targetOverride = when (scope) {
+                ToolScope.SHARED -> false
+                ToolScope.CLOUD -> if (onlyIfOverride) (prefs[cloudOverrideActiveKey] ?: false) else true
+                ToolScope.LOCAL -> if (onlyIfOverride) (prefs[localOverrideActiveKey] ?: false) else true
+            }
+            when (targetOverride) {
+                false -> prefs[enabledToolsKey] = ids
+                true -> {
+                    if (scope == ToolScope.CLOUD) {
+                        prefs[cloudOverrideActiveKey] = true
+                        prefs[cloudOverrideKey] = ids
+                    } else {
+                        prefs[localOverrideActiveKey] = true
+                        prefs[localOverrideKey] = ids
+                    }
+                }
+            }
+        }
+        LogSystem.info(TAG, "Tools enabled set scope=$scope override=$onlyIfOverride -> ${ids.sorted()}")
+    }
+
+    /** 在指定作用域切换单个工具开关（CLOUD/LOCAL 未覆写时先复制共用集再改）。 */
+    suspend fun setToolEnabled(toolId: String, enabled: Boolean, scope: ToolScope) {
+        if (scope == ToolScope.SHARED) {
+            setToolEnabled(toolId, enabled)
+            return
+        }
+        context.toolSettingsDataStore.edit { prefs ->
+            val shared = prefs[enabledToolsKey] ?: defaultEnabledTools()
+            if (scope == ToolScope.CLOUD) {
+                val current = if (prefs[cloudOverrideActiveKey] == true) (prefs[cloudOverrideKey] ?: shared) else shared
+                prefs[cloudOverrideKey] = if (enabled) current + toolId else current - toolId
+                prefs[cloudOverrideActiveKey] = true
+            } else {
+                val current = if (prefs[localOverrideActiveKey] == true) (prefs[localOverrideKey] ?: shared) else shared
+                prefs[localOverrideKey] = if (enabled) current + toolId else current - toolId
+                prefs[localOverrideActiveKey] = true
+            }
+        }
+        LogSystem.info(TAG, "Tool $toolId enabled=$enabled in scope=$scope")
+    }
+
+    /** 将当前共用集复制为某作用域的独立起点（主动点「单独定制」）。 */
+    suspend fun customizeScope(scope: ToolScope) {
+        if (scope == ToolScope.SHARED) return
+        context.toolSettingsDataStore.edit { prefs ->
+            val shared = prefs[enabledToolsKey] ?: defaultEnabledTools()
+            if (scope == ToolScope.CLOUD) {
+                prefs[cloudOverrideActiveKey] = true
+                prefs[cloudOverrideKey] = prefs[cloudOverrideKey] ?: shared
+            } else {
+                prefs[localOverrideActiveKey] = true
+                prefs[localOverrideKey] = prefs[localOverrideKey] ?: shared
+            }
+        }
+    }
+
+    /** 清除某作用域的独立覆写，恢复跟随共用集。 */
+    suspend fun resetOverride(scope: ToolScope) {
+        context.toolSettingsDataStore.edit { prefs ->
+            when (scope) {
+                ToolScope.CLOUD -> {
+                    prefs.remove(cloudOverrideKey)
+                    prefs.remove(cloudOverrideActiveKey)
+                }
+                ToolScope.LOCAL -> {
+                    prefs.remove(localOverrideKey)
+                    prefs.remove(localOverrideActiveKey)
+                }
+                ToolScope.SHARED -> Unit
+            }
+        }
+        LogSystem.info(TAG, "Override cleared for scope=$scope")
     }
 
     // ===================================================

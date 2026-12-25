@@ -62,6 +62,7 @@ class OpenAiCompatibleClient {
         onToken: (String) -> Unit,
         reasoningEffort: String? = null
     ): Result<CloudTurn> = withContext(Dispatchers.IO) {
+        var currentCall: Call? = null
         runCatching {
             val url = config.baseUrl.trimEnd('/') + "/chat/completions"
             val body = buildJsonObject {
@@ -117,6 +118,7 @@ class OpenAiCompatibleClient {
                 reqBuilder.header("Authorization", "Bearer ${config.apiKey}")
             }
             val call = client.newCall(reqBuilder.build())
+            currentCall = call
             activeCall = call
 
             LogSystem.info(TAG, "cloud request: url=$url model=${config.model} msgs=${messages.size} tools=${tools.size}")
@@ -125,11 +127,16 @@ class OpenAiCompatibleClient {
             var reasoningOpen = false
             try {
                 if (!response.isSuccessful) {
-                    val err = response.body?.string().orEmpty().take(500)
-                    LogSystem.error(TAG, "cloud http ${response.code}: $err")
-                    error("HTTP ${response.code}: $err")
+                    // 取完整 body 交给解析器提取 error.message，避免截断 JSON 后解析失败
+                    val err = response.body?.string().orEmpty()
+                    LogSystem.error(TAG, "cloud http ${response.code}: ${err.take(500)}")
+                    throw CloudRequestException(
+                        CloudErrorParser.fromHttpError(response.code, err, response.headers, url, config.model, config.apiKey)
+                    )
                 }
-                val source = response.body?.source() ?: error("empty response body")
+                val source = response.body?.source() ?: throw CloudRequestException(
+                    CloudErrorParser.fromThrowable(java.io.IOException("Empty response body"), url, config.model, config.apiKey)
+                )
 
                 val content = StringBuilder()
                 val reasoning = StringBuilder()
@@ -144,11 +151,14 @@ class OpenAiCompatibleClient {
                     if (payload == "[DONE]") break
 
                     val root = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
-                    // 部分 provider 会把错误塞在 data 里（对象形态）
-                    (root["error"] as? kotlinx.serialization.json.JsonObject)
-                        ?.get("message")?.jsonPrimitive?.contentOrNull?.let {
-                            error("provider error: $it")
-                        }
+                    // 部分 provider 会把错误塞在 data 里（对象或字符串错误码形态）
+                    val errEl = root["error"]
+                    if (errEl != null && (errEl !is kotlinx.serialization.json.JsonObject || errEl.isNotEmpty())) {
+                        LogSystem.error(TAG, "cloud stream error: ${errEl.toString().take(500)}")
+                        throw CloudRequestException(
+                            CloudErrorParser.fromStreamError(errEl, url, config.model, config.apiKey)
+                        )
+                    }
                     val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
 
@@ -212,13 +222,22 @@ class OpenAiCompatibleClient {
                 runCatching { response.close() }
                 activeCall = null
             }
-        }.onFailure {
-            val msg = it.message.orEmpty()
-            if (msg.contains("Canceled", ignoreCase = true) || msg.contains("Socket closed", ignoreCase = true)) {
-                LogSystem.info(TAG, "cloud request cancelled")
-            } else {
-                LogSystem.error(TAG, "cloud request failed: $msg", it)
+        }.recoverCatching { t ->
+            val msg = t.message.orEmpty()
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            if (currentCall?.isCanceled() == true || msg.contains("Canceled", ignoreCase = true)) {
+                LogSystem.info(TAG, "cloud request cancelled by user")
+                throw kotlinx.coroutines.CancellationException("user_cancelled")
             }
+            if (t is CloudRequestException) {
+                LogSystem.error(TAG, "cloud request failed: ${t.failure.headline()}")
+                throw t
+            }
+            LogSystem.error(TAG, "cloud request failed: $msg", t)
+            throw CloudRequestException(
+                CloudErrorParser.fromThrowable(t, config.baseUrl.trimEnd('/') + "/chat/completions", config.model, config.apiKey),
+                t
+            )
         }
     }
 
@@ -257,14 +276,20 @@ class OpenAiCompatibleClient {
             val response = client.newCall(reqBuilder.build()).execute()
             try {
                 if (!response.isSuccessful) {
-                    val err = response.body?.string().orEmpty().take(500)
-                    error("HTTP ${response.code}: $err")
+                    val err = response.body?.string().orEmpty()
+                    throw CloudRequestException(
+                        CloudErrorParser.fromHttpError(response.code, err, response.headers, url, config.model, config.apiKey)
+                    )
                 }
                 val text = response.body?.string().orEmpty()
                 val root = Json.parseToJsonElement(text).jsonObject
                 // 部分 provider 把错误包在 200 响应里
-                (root["error"] as? kotlinx.serialization.json.JsonObject)
-                    ?.get("message")?.jsonPrimitive?.contentOrNull?.let { error("provider error: $it") }
+                val errEl = root["error"]
+                if (errEl != null && (errEl !is kotlinx.serialization.json.JsonObject || errEl.isNotEmpty())) {
+                    throw CloudRequestException(
+                        CloudErrorParser.fromStreamError(errEl, url, config.model, config.apiKey)
+                    )
+                }
                 val content = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
                     ?.get("message")?.jsonObject
                     ?.get("content")?.jsonPrimitive?.contentOrNull

@@ -143,11 +143,20 @@ class CloudChatService(
     suspend fun chat(
         messages: List<NativeBridge.ChatMsg>,
         onToken: (String) -> Unit,
-        onStop: (String) -> Unit
+        onStop: (String) -> Unit,
+        onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { err -> onStop("cloud_error: ${err.headline()}") }
     ) {
         val baseConfig = settings.cloudConfig.first()
         if (!baseConfig.usable) {
-            onStop("cloud_not_configured")
+            onFailure(
+                com.aibox.data.model.FailureInfo(
+                    kind = com.aibox.data.model.FailureInfo.Kind.NOT_CONFIGURED,
+                    title = "云端模型未正确配置",
+                    model = baseConfig.model,
+                    host = runCatching { java.net.URI(baseConfig.baseUrl).host }.getOrNull().orEmpty(),
+                    suggestion = "请前往「模型」页检查 Base URL、API Key 与模型 ID 是否填写完整并已启用。"
+                )
+            )
             return
         }
         val thinkingLevel = runCatching { settings.thinkingLevel.first() }.getOrDefault("medium")
@@ -156,7 +165,7 @@ class CloudChatService(
         val customMaxTokens = runCatching { settings.cloudMaxTokens.first() }.getOrDefault(0)
         val config = if (customMaxTokens > 0) baseConfig.copy(maxTokens = customMaxTokens) else baseConfig
 
-        val tools = runCatching { toolRegistry.getActiveToolsForLLM() }
+        val tools = runCatching { toolRegistry.getActiveToolsForLLM(forCloud = true) }
             .onFailure { LogSystem.warn(TAG, "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
         // 交互式工具（user_choice）与需要确认的高级工具，必须能在前台弹面板。
@@ -173,7 +182,8 @@ class CloudChatService(
             sessionId = "cloud-${System.currentTimeMillis()}",
             deviceInfo = deviceInfo(),
             confirmCallback = confirmCb,
-            choiceCallback = uiChoice
+            choiceCallback = uiChoice,
+            fromCloud = true
         )
 
         // 附件：图片转 data URL（多模态），文本附件已在 Kotlin 侧拼进 content
@@ -198,7 +208,11 @@ class CloudChatService(
         while (rounds < roundLimit) {
             val turn = client.chat(config, history, tools, onToken, reasoningEffort = thinkingLevel)
                 .getOrElse { e ->
-                    onStop("cloud_error: ${e.message ?: e.javaClass.simpleName}")
+                    if (e is kotlinx.coroutines.CancellationException) {
+                        onStop("user_cancelled")
+                    } else {
+                        onFailure(cloudFailureOf(e, config))
+                    }
                     return
                 }
 
@@ -325,7 +339,11 @@ class CloudChatService(
                     history.add(CloudMsg("user", "不要再调用工具，请基于已获取的信息直接给出最终答案。"))
                     val finalTurn = client.chat(config, history, emptyList(), onToken, reasoningEffort = thinkingLevel)
                         .getOrElse { e ->
-                            onStop("cloud_error: ${e.message ?: e.javaClass.simpleName}")
+                            if (e is kotlinx.coroutines.CancellationException) {
+                                onStop("user_cancelled")
+                            } else {
+                                onFailure(cloudFailureOf(e, config))
+                            }
                             return
                         }
                     if (finalTurn.finishReason.equals("length", ignoreCase = true)) {
@@ -344,10 +362,24 @@ class CloudChatService(
         history.add(CloudMsg("user", "不要再调用工具，请基于已获取的信息直接给出最终答案。"))
         val finalTurn = client.chat(config, history, emptyList(), onToken, reasoningEffort = thinkingLevel)
             .getOrElse { e ->
-                onStop("cloud_error: ${e.message ?: e.javaClass.simpleName}")
+                if (e is kotlinx.coroutines.CancellationException) {
+                    onStop("user_cancelled")
+                } else {
+                    onFailure(cloudFailureOf(e, config))
+                }
                 return
             }
         onStop(if (finalTurn.finishReason.equals("length", ignoreCase = true)) "length_truncated" else "eos")
+    }
+
+    private fun cloudFailureOf(e: Throwable, config: CloudConfig): com.aibox.data.model.FailureInfo {
+        val raw = when (e) {
+            is CloudRequestException -> e.failure
+            else -> CloudErrorParser.fromThrowable(e, config.baseUrl, config.model, config.apiKey)
+        }
+        // 补全 host / path 与当前模型名（SSE 流内错误可能缺 model 展示）
+        val host = raw.host.ifBlank { runCatching { java.net.URI(config.baseUrl).host.orEmpty() }.getOrDefault("") }
+        return raw.copy(host = host, model = raw.model.ifBlank { config.model })
     }
 
     // ---------- 思考档位 & 多模态 ----------

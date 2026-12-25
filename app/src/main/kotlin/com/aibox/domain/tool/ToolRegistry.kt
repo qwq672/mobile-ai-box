@@ -49,9 +49,9 @@ class ToolRegistry(
     @Synchronized
     fun listAllTools(): List<Tool> = tools.values.toList()
 
-    /** 获取用户启用的工具（含开关状态过滤）。 */
-    suspend fun getEnabledTools(): List<Tool> {
-        val enabledIds = toolSettingsRepository.getEnabledToolIds()
+    /** 获取用户启用的工具（默认取云端作用域有效集合）。 */
+    suspend fun getEnabledTools(forCloud: Boolean = true): List<Tool> {
+        val enabledIds = toolSettingsRepository.getEffectiveToolIds(forCloud)
         val snapshot = listAllTools()
         return snapshot.filter { it.id in enabledIds }
     }
@@ -73,8 +73,8 @@ class ToolRegistry(
     }
 
     /** 转成 LLM function calling schema（仅启用的工具）。 */
-    suspend fun getActiveToolsForLLM(): List<ToolFunctionSchema> {
-        return getEnabledTools().map { it.toFunctionSchema() }
+    suspend fun getActiveToolsForLLM(forCloud: Boolean = true): List<ToolFunctionSchema> {
+        return getEnabledTools(forCloud).map { it.toFunctionSchema() }
     }
 
     /**
@@ -99,11 +99,12 @@ class ToolRegistry(
         val tool = getTool(toolId)
             ?: return Outcome.Failure("Tool not found: $toolId")
 
-        // 1. 检查开关
-        val enabled = toolSettingsRepository.isToolEnabled(toolId)
+        // 1. 检查开关（按发起调用的模型作用域：云端走云端集合，本地走本地集合）
+        val enabled = toolSettingsRepository.isToolEnabled(toolId, context.fromCloud)
         if (!enabled) {
-            LogSystem.warn(TAG, "Tool $toolId called but disabled in settings")
-            return Outcome.Failure("Tool disabled: $toolId")
+            LogSystem.warn(TAG, "Tool $toolId called but disabled in scope(fromCloud=${context.fromCloud})")
+            val scopeLabel = if (context.fromCloud) "云端" else "本地"
+            return Outcome.Failure("该工具未在当前${scopeLabel}模型的工具配置中启用")
         }
 
         // 2. 检查高级工具确认

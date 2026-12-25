@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -166,9 +167,31 @@ class ChatViewModel : ViewModel() {
         scope = viewModelScope
     )
 
-    /** 当前启用的工具集合（输入区三态 chip 用）。 */
-    val enabledToolIds: StateFlow<Set<String>> = container.toolSettingsRepository.enabledToolsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    /** 当前是否处于云端模型模式（驱动联网胶囊与工具计数跟随对应作用域）。 */
+    private val activeCloudModelFlow: kotlinx.coroutines.flow.Flow<Boolean> =
+        engine.state.map { st ->
+            st.modelPath?.startsWith("cloud") == true || runCatching { engine.isCloudActive() }.getOrDefault(false)
+        }
+
+    /** 当前生效的工具集合（按当前云端/本地模型对应的作用域取：override ?: 共用集）。 */
+    val enabledToolIds: StateFlow<Set<String>> = kotlinx.coroutines.flow.combine(
+        container.toolSettingsRepository.scopeStateFlow,
+        activeCloudModelFlow
+    ) { st, isCloud ->
+        if (isCloud) (st.cloudOverride ?: st.shared) else (st.localOverride ?: st.shared)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** 联网 Sheet 底部的小字说明：如实告知本次切换会写进哪个作用域。 */
+    val networkScopeHint: StateFlow<String> = kotlinx.coroutines.flow.combine(
+        container.toolSettingsRepository.scopeStateFlow,
+        activeCloudModelFlow
+    ) { st, isCloud ->
+        when {
+            isCloud && st.cloudOverride != null -> "当前作用于：云端模型（独立配置），不影响本地模型"
+            !isCloud && st.localOverride != null -> "当前作用于：本地模型（独立配置），不影响云端模型"
+            else -> "当前作用于：全部共用工具（修改对云端与本地同时生效）"
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, "当前作用于：全部共用工具")
 
     /** 输入区「联网」三态循环：关 → 阅读 → 搜索 → 关。 */
     fun cycleNetworkMode() {
@@ -176,11 +199,18 @@ class ChatViewModel : ViewModel() {
         setNetworkMode(current.next())
     }
 
-    /** 直接设置联网三态（加号菜单用）。 */
+    /**
+     * 直接设置联网三态（加号菜单用）。
+     * 若当前模型作用域已单独定制工具，只写该作用域；否则写共用集（保持默认「都一样」的直觉）。
+     */
     fun setNetworkMode(mode: com.aibox.domain.tool.NetworkMode) {
         viewModelScope.launch {
-            runCatching { container.toolSettingsRepository.setToolsEnabled(mode.applyTo(enabledToolIds.value)) }
-                .onSuccess { LogSystem.info("aibox.tool", "network mode -> ${mode.name} (${mode.label})") }
+            val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
+            val scope = if (isCloud) com.aibox.domain.tool.ToolScope.CLOUD else com.aibox.domain.tool.ToolScope.LOCAL
+            runCatching {
+                container.toolSettingsRepository.setToolsEnabled(mode.applyTo(enabledToolIds.value), scope, onlyIfOverride = true)
+            }
+                .onSuccess { LogSystem.info("aibox.tool", "network mode -> ${mode.name} (${mode.label}) scope=$scope") }
                 .onFailure { LogSystem.warn("aibox.tool", "setNetworkMode failed: ${it.message}") }
         }
     }
@@ -596,17 +626,13 @@ class ChatViewModel : ViewModel() {
                 .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist user msg failed", it) }
 
             val gen = generate(sid, visibleMessages())
-            // 空回复不落库、不渲染：之前会生成一条 content="" 的助手消息，
-            // 在气泡模式下表现为“空气泡”，用户只能继续发「？」追问。
-            if (gen.text.isBlank()) {
-                _ui.value = _ui.value.copy(
-                    streaming = false,
-                    currentStream = "",
-                    streamParts = emptyList(),
-                    errorMessage = gen.error
-                        ?: "模型本轮没有产生可见文本（可能立即结束，或只调用了工具）。可以重试一次。"
-                )
-                LogSystem.warn("aibox.ui.chat", "ChatViewModel: empty assistant output, skipped")
+            if (gen.cancelled) {
+                finishCancelledTurn(sid, gen)
+                return@launch
+            }
+            if (gen.failure != null || gen.text.isBlank()) {
+                appendFailureCard(sid, gen)
+                LogSystem.warn("aibox.ui.chat", "ChatViewModel: turn failed, inline failure card persisted")
                 return@launch
             }
             val assistant = ChatMessage(
@@ -623,7 +649,7 @@ class ChatViewModel : ViewModel() {
                 streaming = false,
                 currentStream = "",
                 streamParts = emptyList(),
-                errorMessage = gen.error
+                errorMessage = null
             )
             LogSystem.info("aibox.ui.chat", "ChatViewModel: turn done parts=${gen.parts.size} tps=${gen.tps}")
             // 助手消息直接 await 落库（去掉嵌套 launch）：进程在推理结束后被回收时，
@@ -642,21 +668,23 @@ class ChatViewModel : ViewModel() {
      * 云端模型的工具循环在 [com.aibox.domain.cloud.CloudChatService] 内完成，这里不重复。
      */
     private suspend fun generate(sid: Long, history: List<ChatMessage>): Generated {
+        userCancelRequested = false
         // 角色扮演时不注入工具协议：工具 JSON / 能力说明会直接破坏人设。
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
         val tools = if (isCloud || roleplay) emptyList() else runCatching {
-            container.toolRegistry.getActiveToolsForLLM()
+            container.toolRegistry.getActiveToolsForLLM(forCloud = false)
         }.onFailure { LogSystem.warn("aibox.ui.chat", "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
         val toolPrompt = if (roleplay) "" else buildToolPrompt(tools)
 
-        val conv = history.toMutableList()
+        // 内联报错卡绝不喂给模型上下文（云端与本地都走这里的 conv）
+        val conv = history.filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }.toMutableList()
         val parts = mutableListOf<MsgPart>()
         val rawAll = StringBuilder()
         var firstTokMs = 0L
         var tokCount = 0
-        var error: String? = null
+        var failure: com.aibox.data.model.FailureInfo? = null
         var rounds = 0
 
         // 当前轮正文在整段显示文本里的起始下标；emit 用它把「已完成轮次」与「本轮正在生成的正文」切开，
@@ -723,9 +751,17 @@ class ChatViewModel : ViewModel() {
                             )
                         }
                     },
+                    onFailure = { f ->
+                        failure = f
+                    },
                     onStop = { reason ->
-                        if (reason == "decode_failed" || reason == "callback_error" || reason.startsWith("exception")) {
-                            error = "推理中断：$reason"
+                        // native 回调真实停止串："stop" / "length"（正常结束）、"interrupted"（用户中断）
+                        when (reason) {
+                            "stop", "eos", "length", "length_truncated" -> Unit
+                            "interrupted", "user_cancelled" -> userCancelRequested = true
+                            else -> if (failure == null) {
+                                failure = com.aibox.domain.cloud.CloudErrorParser.fromStopReason(reason, _ui.value.modelName)
+                            }
                         }
                     }
                 )
@@ -764,7 +800,8 @@ class ChatViewModel : ViewModel() {
                         toolId = call.name,
                         params = call.arguments,
                         sessionId = "chat-$sid",
-                        deviceInfo = buildDeviceInfo()
+                        deviceInfo = buildDeviceInfo(),
+                        fromCloud = false
                     )
                 }
                 var success = false
@@ -815,8 +852,12 @@ class ChatViewModel : ViewModel() {
                 rounds++
             }
         } catch (t: Throwable) {
-            LogSystem.error("aibox.ui.chat", "ChatViewModel: generate threw", t)
-            error = "推理异常: ${t.message}"
+            if (t is kotlinx.coroutines.CancellationException || userCancelRequested) {
+                LogSystem.info("aibox.ui.chat", "ChatViewModel: generate cancelled by user")
+            } else {
+                LogSystem.error("aibox.ui.chat", "ChatViewModel: generate threw", t)
+                failure = com.aibox.domain.cloud.CloudErrorParser.fromThrowable(t, "", _ui.value.modelName)
+            }
         } finally {
             // 无论正常结束、工具多轮 break 还是异常，都要停掉打字机协程，避免泄漏 / 残留覆盖。
             typewriter?.stop()
@@ -836,19 +877,147 @@ class ChatViewModel : ViewModel() {
             }
         val genMs = if (firstTokMs > 0) (System.currentTimeMillis() - firstTokMs).coerceAtLeast(1) else 0L
         val tps = if (tokCount > 0 && genMs > 0) tokCount * 1000f / genMs else 0f
-        return Generated(text, parts, error, tps)
+        return Generated(text, parts, failure, tps, cancelled = userCancelRequested && failure == null)
     }
 
     /** 一次生成回合的结果。 */
     private data class Generated(
         val text: String,
         val parts: List<MsgPart>,
-        val error: String?,
-        val tps: Float
+        val failure: com.aibox.data.model.FailureInfo?,
+        val tps: Float,
+        val cancelled: Boolean = false
     )
 
+    @Volatile
+    private var userCancelRequested: Boolean = false
+
     fun stop() {
+        userCancelRequested = true
         engine.interrupt()
+    }
+
+    /** 用户主动停止：半截正文照常保留；未出字则直接收起流式态，绝不弹假错误卡。 */
+    private suspend fun finishCancelledTurn(sid: Long, gen: Generated, restoreMessages: List<ChatMessage>? = null) {
+        val baseList = restoreMessages ?: _ui.value.messages
+        if (gen.text.isBlank()) {
+            _ui.value = _ui.value.copy(
+                messages = baseList,
+                streaming = false,
+                currentStream = "",
+                streamParts = emptyList(),
+                errorMessage = null
+            )
+            return
+        }
+        val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR }
+        val assistant = ChatMessage(
+            role = "assistant",
+            content = gen.text,
+            sessionId = sid,
+            tokensPerSecond = gen.tps,
+            parts = if (cleanParts.any { it.kind == MsgPart.KIND_TEXT }) cleanParts else cleanParts + MsgPart.text(gen.text),
+            versions = listOf(gen.text),
+            versionIndex = 0
+        )
+        _ui.value = _ui.value.copy(
+            messages = baseList + assistant,
+            streaming = false,
+            currentStream = "",
+            streamParts = emptyList(),
+            errorMessage = null
+        )
+        runCatching { chatRepo.addMessage(sid, assistant) }
+            .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
+            .onFailure { LogSystem.error("aibox.ui.chat", "persist partial assistant msg failed", it) }
+    }
+
+    /**
+     * 把失败/空输出落为一条可持久化的内联错误卡消息。
+     * 有半截输出时保留在卡片上方；错误卡内容不会进入后续 LLM 上下文。
+     */
+    private suspend fun appendFailureCard(sid: Long, gen: Generated, restoreMessages: List<ChatMessage>? = null) {
+        val info = (gen.failure ?: com.aibox.data.model.FailureInfo(
+            kind = com.aibox.data.model.FailureInfo.Kind.UNKNOWN,
+            title = "模型未输出可见正文",
+            model = _ui.value.modelName,
+            suggestion = "本轮模型立即结束或只调用了工具，未给出最终回复。可尝试调大「输出上限」或调低思考档位后重试。"
+        )).copy(
+            profileId = runCatching { container.cloudModelRepository.activeId.first() }.getOrDefault(0L)
+        )
+        val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR }
+        val parts = buildList {
+            addAll(cleanParts)
+            if (gen.text.isNotBlank() && cleanParts.none { it.kind == MsgPart.KIND_TEXT }) add(MsgPart.text(gen.text))
+            add(MsgPart.error(info))
+        }
+        val failureMsg = ChatMessage(
+            role = "assistant",
+            content = gen.text,
+            sessionId = sid,
+            parts = parts,
+            versions = listOf(gen.text),
+            versionIndex = 0
+        )
+        val baseList = restoreMessages ?: _ui.value.messages
+        _ui.value = _ui.value.copy(
+            messages = baseList + failureMsg,
+            streaming = false,
+            currentStream = "",
+            streamParts = emptyList(),
+            errorMessage = null
+        )
+        runCatching { chatRepo.addMessage(sid, failureMsg) }
+            .onSuccess { newId -> setPersistedId(failureMsg.ts, failureMsg.role, failureMsg.content, newId) }
+            .onFailure { LogSystem.error("aibox.ui.chat", "persist failure card failed", it) }
+    }
+
+    /** 重试一条内联报错卡对应的回合：移除错误卡，重发它之前最近的那次用户输入。 */
+    fun retryFailure(failureMsg: ChatMessage) {
+        if (_ui.value.streaming) return
+        if (failureMsg.parts.none { it.kind == MsgPart.KIND_ERROR }) return
+        val sid = _ui.value.sessionId
+        val remaining = _ui.value.messages.filterNot { it.id == failureMsg.id && it.ts == failureMsg.ts }
+        val visible = visibleMessages(remaining).filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }
+        val lastUserIdx = visible.indexOfLast { it.role == "user" }
+        val history = if (lastUserIdx >= 0) visible.take(lastUserIdx + 1) else visible
+        _ui.value = _ui.value.copy(
+            messages = remaining,
+            streaming = true,
+            currentStream = "",
+            streamParts = emptyList(),
+            errorMessage = null
+        )
+        viewModelScope.launch {
+            if (failureMsg.id > 0) runCatching { chatRepo.deleteMessage(failureMsg.id) }
+            val gen = generate(sid, history)
+            if (gen.cancelled) {
+                finishCancelledTurn(sid, gen, restoreMessages = remaining)
+                return@launch
+            }
+            if (gen.failure != null || gen.text.isBlank()) {
+                appendFailureCard(sid, gen)
+                return@launch
+            }
+            val assistant = ChatMessage(
+                role = "assistant",
+                content = gen.text,
+                sessionId = sid,
+                tokensPerSecond = gen.tps,
+                parts = gen.parts,
+                versions = listOf(gen.text),
+                versionIndex = 0
+            )
+            _ui.value = _ui.value.copy(
+                messages = _ui.value.messages + assistant,
+                streaming = false,
+                currentStream = "",
+                streamParts = emptyList(),
+                errorMessage = null
+            )
+            runCatching { chatRepo.addMessage(sid, assistant) }
+                .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
+        }
     }
 
     fun clearMessages() {
@@ -881,8 +1050,13 @@ class ChatViewModel : ViewModel() {
         val lastVisibleIndex = visible.indexOfLast { it.role == "assistant" }
         if (lastVisibleIndex < 0) return
         val last = visible[lastVisibleIndex]
+        if (last.parts.any { it.kind == MsgPart.KIND_ERROR }) {
+            retryFailure(last)
+            return
+        }
         val history = visible.take(lastVisibleIndex)
-        val remaining = _ui.value.messages.filterNot { it.id == last.id && it.ts == last.ts }
+        val beforeRegenerate = _ui.value.messages
+        val remaining = beforeRegenerate.filterNot { it.id == last.id && it.ts == last.ts }
         // 先移除旧回复，只显示新生成的流式内容；完成后把新版本追加回去（旧内容在 versions 里）
         _ui.value = _ui.value.copy(
             messages = remaining,
@@ -894,6 +1068,14 @@ class ChatViewModel : ViewModel() {
         LogSystem.info("aibox.ui.chat", "ChatViewModel: regenerate")
         viewModelScope.launch {
             val gen = generate(_ui.value.sessionId, history)
+            if (gen.cancelled) {
+                finishCancelledTurn(_ui.value.sessionId, gen, restoreMessages = beforeRegenerate)
+                return@launch
+            }
+            if (gen.failure != null || gen.text.isBlank()) {
+                appendFailureCard(_ui.value.sessionId, gen, restoreMessages = beforeRegenerate)
+                return@launch
+            }
             val base = if (last.versions.isEmpty()) listOf(last.content) else last.versions
             val versions = base + gen.text
             val updated = last.copy(
@@ -910,7 +1092,7 @@ class ChatViewModel : ViewModel() {
                 streaming = false,
                 currentStream = "",
                 streamParts = emptyList(),
-                errorMessage = gen.error
+                errorMessage = null
             )
             persistUpdate(updated)
         }
@@ -949,13 +1131,13 @@ class ChatViewModel : ViewModel() {
 
         viewModelScope.launch {
             val gen = generate(_ui.value.sessionId, history)
-            if (gen.text.isBlank()) {
-                // 生成失败：把原消息放回，避免分支点凭空消失
-                _ui.value = _ui.value.copy(
-                    messages = full,
-                    streaming = false,
-                    errorMessage = gen.error ?: "模型本轮没有产生可见文本，分支已保留原样。"
-                )
+            if (gen.cancelled) {
+                finishCancelledTurn(_ui.value.sessionId, gen, restoreMessages = full)
+                return@launch
+            }
+            if (gen.failure != null || gen.text.isBlank()) {
+                // 失败时恢复原分支消息不动，并在其后落一张具体报错卡
+                appendFailureCard(_ui.value.sessionId, gen, restoreMessages = full)
                 return@launch
             }
             val base = if (target.versions.isEmpty()) listOf(target.content) else target.versions
@@ -974,7 +1156,7 @@ class ChatViewModel : ViewModel() {
                 streaming = false,
                 currentStream = "",
                 streamParts = emptyList(),
-                errorMessage = gen.error
+                errorMessage = null
             )
             persistUpdate(updated)
         }
@@ -1081,14 +1263,12 @@ class ChatViewModel : ViewModel() {
             }.onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist edited msg failed", it) }
 
             val gen = generate(sid, history)
-            if (gen.text.isBlank()) {
-                _ui.value = _ui.value.copy(
-                    streaming = false,
-                    currentStream = "",
-                    streamParts = emptyList(),
-                    errorMessage = gen.error
-                        ?: "模型本轮没有产生可见文本。可以重试一次。"
-                )
+            if (gen.cancelled) {
+                finishCancelledTurn(sid, gen)
+                return@launch
+            }
+            if (gen.failure != null || gen.text.isBlank()) {
+                appendFailureCard(sid, gen)
                 return@launch
             }
             val assistant = ChatMessage(
@@ -1106,7 +1286,7 @@ class ChatViewModel : ViewModel() {
                 streaming = false,
                 currentStream = "",
                 streamParts = emptyList(),
-                errorMessage = gen.error
+                errorMessage = null
             )
             runCatching { chatRepo.addMessage(sid, assistant) }
                 .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
@@ -1346,6 +1526,7 @@ class ChatViewModel : ViewModel() {
             list.add(NativeBridge.ChatMsg(role = "system", content = sys))
         }
         for (m in msgs) {
+            if (m.parts.any { it.kind == MsgPart.KIND_ERROR }) continue
             val textParts = m.attachments.filter { it.kind == "text" && it.text.isNotBlank() }
             val images = m.attachments.filter { it.kind == "image" }.map { it.uri }
             // 回传历史时去掉客户端内部标记（思考 / 工具结果），模型不需要看到

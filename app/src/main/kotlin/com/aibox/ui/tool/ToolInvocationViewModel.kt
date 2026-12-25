@@ -142,10 +142,11 @@ class ToolInvocationViewModel(
         toolId: String,
         params: Map<String, Any>,
         sessionId: String,
-        deviceInfo: DeviceInfo
+        deviceInfo: DeviceInfo,
+        fromCloud: Boolean = false
     ): Outcome<ToolResult> {
-        val initial = createInvocation(toolId, params, sessionId, deviceInfo)
-        LogSystem.info(TAG, "executeAwait: id=${initial.id} tool=$toolId")
+        val initial = createInvocation(toolId, params, sessionId, deviceInfo, fromCloud)
+        LogSystem.info(TAG, "executeAwait: id=${initial.id} tool=$toolId fromCloud=$fromCloud")
         return runInvocation(initial)
     }
 
@@ -154,7 +155,8 @@ class ToolInvocationViewModel(
         toolId: String,
         params: Map<String, Any>,
         sessionId: String,
-        deviceInfo: DeviceInfo
+        deviceInfo: DeviceInfo,
+        fromCloud: Boolean = true
     ): ToolInvocation {
         val tool = toolRegistry.getTool(toolId)
         val initial = ToolInvocation(
@@ -166,7 +168,7 @@ class ToolInvocationViewModel(
             state = ToolState.RUNNING,
             needsConfirmation = tool?.requiresConfirmation ?: false
         )
-        invocationContexts[initial.id] = InvocationContext(sessionId, deviceInfo)
+        invocationContexts[initial.id] = InvocationContext(sessionId, deviceInfo, fromCloud)
         _invocations.update { it + initial }
         return initial
     }
@@ -295,7 +297,8 @@ class ToolInvocationViewModel(
                     toolDisplayName = tool.displayName,
                     request = request
                 )
-            }
+            },
+            fromCloud = ctx.fromCloud
         )
 
         updateInvocation(invocation.id) { it.copy(state = ToolState.RUNNING) }
@@ -430,7 +433,8 @@ class ToolInvocationViewModel(
     /** 关联到 invocation 的执行上下文（用于 retry）。 */
     private data class InvocationContext(
         val sessionId: String,
-        val deviceInfo: DeviceInfo
+        val deviceInfo: DeviceInfo,
+        val fromCloud: Boolean = true
     )
 
     companion object {

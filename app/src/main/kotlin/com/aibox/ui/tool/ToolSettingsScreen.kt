@@ -4,8 +4,11 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,30 +16,50 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.ui.unit.dp
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,43 +67,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aibox.AIBoxApp
 import com.aibox.domain.tool.Tool
-import com.aibox.domain.tool.ToolCategory
-import com.aibox.infra.plugin.FieldType
-import com.aibox.infra.plugin.SettingField
-import com.aibox.ui.components.unified.UnifiedCard
-import com.aibox.ui.components.unified.UnifiedCardTone
-import com.aibox.ui.components.unified.UnifiedSection
-import com.aibox.ui.components.unified.UnifiedSwitch
-import com.aibox.ui.theme.Colors
-import com.aibox.ui.theme.DesignTokens
-import com.aibox.ui.theme.Type
-import com.aibox.ui.theme.squircleShape
+import com.aibox.domain.tool.ToolOptionType
+import com.aibox.domain.tool.ToolScope
+import com.aibox.ui.components.unified.AIBoxSheet
 
 /**
- * 工具调用设置页（B7 工具设置面板）。
+ * 工具调用设置页（纸感重构版）。
  *
- * 布局：
- * 1. TopAppBar：返回 + 标题 "工具调用设置"
- * 2. Section "基础工具（自动执行）"：列出所有 BASIC 类工具，每行 [ToolToggleRow]
- * 3. Section "高级工具（需确认）"：列出所有 ADVANCED 类工具，每行 [ToolToggleRow] +
- *    若启用，下方追加 [AutoConfirmRow]（"自动确认"二级开关）
- * 4. Section "工具详情"：选中工具时展示其描述 / 参数 / 版本 / 作者
- * 5. Section "说明"：[UnifiedCard] 提示基础 / 高级工具的差异 + 风险提示
- *
- * 数据源：
- * - [ToolSettingsViewModel.tools]：[ToolRegistry.listAllTools] 快照
- * - [ToolSettingsViewModel.enabledToolIds]：DataStore 流式
- * - [ToolSettingsViewModel.autoConfirmIds]：DataStore 流式
- *
- * 入口：[com.aibox.ui.nav.Dest.ToolSettings] 路由 → 本页。
+ * - 顶部三态分段：共用 | 云端 | 本地（云端/本地支持独立覆写，也可恢复跟随共用）
+ * - 按用途分组（替代开发视角的「基础/高级」），单行：单色细线图标 + 黑体名称 + 状态小字 + Switch
+ * - 点击行主体弹出 [AIBoxSheet] 查看详情、修改工具参数选项、权限与自动确认；不再把参数平铺在主页
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,13 +104,28 @@ fun ToolSettingsScreen(
     )
 ) {
     val tools by vm.tools.collectAsStateWithLifecycle()
-    val enabledIds by vm.enabledToolIds.collectAsStateWithLifecycle()
+    val scope by vm.scope.collectAsStateWithLifecycle()
+    val scopeState by vm.scopeState.collectAsStateWithLifecycle()
     val autoConfirmIds by vm.autoConfirmIds.collectAsStateWithLifecycle()
 
-    val basicTools = tools.filter { it.category == ToolCategory.BASIC }
-    val advancedTools = tools.filter { it.category == ToolCategory.ADVANCED }
+    var query by remember { mutableStateOf("") }
+    var detailToolId by remember { mutableStateOf<String?>(null) }
+    var showInfo by remember { mutableStateOf(false) }
+    var githubExpanded by remember { mutableStateOf(false) }
+    var confirmResetScope by remember { mutableStateOf<ToolScope?>(null) }
+
+    val effectiveIds = scopeState.effective(scope)
+    val isOverride = when (scope) {
+        ToolScope.SHARED -> true
+        ToolScope.CLOUD -> scopeState.cloudOverride != null
+        ToolScope.LOCAL -> scopeState.localOverride != null
+    }
+
+    val groups = remember(tools, query) { groupTools(tools, query) }
+    val detailTool = detailToolId?.let { id -> tools.firstOrNull { it.id == id } }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -108,7 +133,19 @@ fun ToolSettingsScreen(
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                     }
                 },
-                title = { Text("工具调用设置", style = Type.titleLarge) }
+                title = {
+                    Text(
+                        "工具",
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface
+                )
             )
         }
     ) { inner ->
@@ -116,373 +153,640 @@ fun ToolSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner),
-            contentPadding = PaddingValues(vertical = DesignTokens.spacing16),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // ============== 总览（少黑盒：到底注入了多少工具） ==============
-            item {
-                val enabledBasic = basicTools.count { it.id in enabledIds }
-                val enabledAdvanced = advancedTools.count { it.id in enabledIds }
-                UnifiedSection(title = "当前生效", showTopDivider = false) {
-                    UnifiedCard(
+            // 1. 作用域分段选择器
+            item(key = "scope_segment") {
+                ScopeSegmented(
+                    selected = scope,
+                    onSelect = { vm.setScope(it) }
+                )
+            }
+
+            // 2. 作用域状态与说明行
+            item(key = "scope_status") {
+                Column {
+                    val effectiveCount = tools.count { it.id in effectiveIds }
+                    when (scope) {
+                        ToolScope.SHARED -> Text(
+                            text = "已启用 $effectiveCount / ${tools.size} 个工具 · 作为未单独定制模型的默认配置",
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        ToolScope.CLOUD, ToolScope.LOCAL -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (isOverride)
+                                    "已单独定制（启用 $effectiveCount / ${tools.size} 项）"
+                                else "当前跟随共用设置",
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isOverride) {
+                                Text(
+                                    text = "恢复跟随共用",
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable { confirmResetScope = scope }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "单独定制",
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable { vm.customizeScope(scope) }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (scope == ToolScope.LOCAL) {
+                        Spacer(Modifier.heightIn(6.dp))
+                        Text(
+                            text = "本地模型通过提示词模拟工具调用，建议控制在 5~8 个常用工具内，过多会占用上下文并降低准确率。",
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = if (effectiveIds.size > 10) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 3. 搜索框
+            item(key = "search") {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            "搜索工具名称或功能",
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showInfo = true }) {
+                            Icon(
+                                Icons.Outlined.Info,
+                                contentDescription = "关于工具调用",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(22.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                )
+            }
+
+            // 4. 分组开关列表
+            if (groups.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        text = if (query.isBlank()) "暂无已注册的工具" else "没有匹配「$query」的工具",
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, top = 8.dp)
+                    )
+                }
+            }
+            items(groups, key = { it.key }) { group ->
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.spacing16),
-                        tone = UnifiedCardTone.SURFACE_LOW
+                            .padding(start = 6.dp, bottom = 8.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing4)) {
-                            Text(
-                                "已启用 ${enabledIds.size} / ${tools.size} 个工具" +
-                                    "（基础 $enabledBasic · 高级 $enabledAdvanced）",
-                                style = Type.bodySmall,
-                                color = Colors.onSurface
-                            )
-                            Text(
-                                "本地 GGUF 通过文本协议把工具清单注入 prompt；云端走原生 function calling。" +
-                                    "未启用的工具不会出现在清单里，模型无法调用。",
-                                style = Type.labelSmall,
-                                color = Colors.onSurfaceVariant
-                            )
-                            Text(
-                                "执行记录：设置 → 调试 → 运行日志，选 tag「工具」。",
-                                style = Type.labelSmall,
-                                color = Colors.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = group.title,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "${group.tools.count { it.id in effectiveIds }} / ${group.tools.size}",
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        )
                     }
-                }
-            }
 
-            // ============== 基础工具 ==============
-            item {
-                UnifiedSection(title = "基础工具（自动执行）", showTopDivider = false) {
-                    if (basicTools.isEmpty()) {
-                        EmptyToolHint("尚未注册基础工具")
-                    } else {
-                        basicTools.forEach { tool ->
-                            ToolToggleRow(
-                                tool = tool,
-                                enabled = tool.id in enabledIds,
-                                onToggle = { vm.toggleTool(tool.id, it) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // ============== 高级工具 ==============
-            item {
-                UnifiedSection(title = "高级工具（需确认）") {
-                    if (advancedTools.isEmpty()) {
-                        EmptyToolHint("尚未注册高级工具")
-                    } else {
-                        advancedTools.forEach { tool ->
-                            ToolToggleRowWithAutoConfirm(
-                                tool = tool,
-                                enabled = tool.id in enabledIds,
-                                autoConfirm = tool.id in autoConfirmIds,
-                                onToggleEnabled = { vm.toggleTool(tool.id, it) },
-                                onToggleAutoConfirm = { vm.toggleAutoConfirm(tool.id, it) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // ============== 工具详情（参数 / 版本 / 作者） ==============
-            item {
-                UnifiedSection(title = "工具详情") {
-                    UnifiedCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.spacing16),
-                        tone = UnifiedCardTone.SURFACE
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            0.5.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
                     ) {
-                        if (tools.isEmpty()) {
-                            Text(
-                                text = "（无已注册工具）",
-                                style = Type.bodySmall,
-                                color = Colors.onSurfaceVariant
-                            )
-                        } else {
-                            tools.forEach { tool ->
-                                ToolDetailCard(tool)
-                                if (tool.options.isNotEmpty()) {
-                                    ToolOptionsBlock(tool = tool, vm = vm)
+                        Column {
+                            if (group.key == "github" && !githubExpanded && query.isBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { githubExpanded = true }
+                                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Build,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "GitHub 读写工具",
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            "已启用 ${group.tools.count { it.id in effectiveIds }} 项 · 展开可逐项开关",
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Outlined.ChevronRight,
+                                        contentDescription = "展开",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                                if (tool.id == "gps_location") {
-                                    LocationPermissionRow()
+                            } else {
+                                group.tools.forEachIndexed { index, tool ->
+                                    if (index > 0) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 46.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                        )
+                                    }
+                                    val enabled = tool.id in effectiveIds
+                                    val autoConfirmed = tool.id in autoConfirmIds
+                                    ToolSwitchRow(
+                                        tool = tool,
+                                        enabled = enabled,
+                                        statusText = when {
+                                            !enabled -> ""
+                                            tool.requiresConfirmation && autoConfirmed -> "自动执行"
+                                            tool.requiresConfirmation -> "需确认"
+                                            else -> ""
+                                        },
+                                        onToggle = { vm.toggleTool(tool.id, it, scope) },
+                                        onClick = { detailToolId = tool.id }
+                                    )
                                 }
-                                Spacer(Modifier.height(DesignTokens.spacing8))
+                                if (group.key == "github" && githubExpanded && query.isBlank()) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 46.dp),
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { githubExpanded = false }
+                                            .padding(vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "收起 GitHub 工具",
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Icon(
+                                            Icons.Outlined.ExpandLess,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // ============== 说明 ==============
-            item {
-                UnifiedSection(title = "说明") {
-                    UnifiedCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.spacing16),
-                        tone = UnifiedCardTone.SURFACE_LOW
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing4)) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Build,
-                                    contentDescription = null,
-                                    tint = Colors.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(DesignTokens.spacing8))
-                                Text(
-                                    text = "基础工具:LLM 调用时自动执行,无用户确认。",
-                                    style = Type.bodySmall,
-                                    color = Colors.onSurface
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(
-                                    imageVector = Icons.Outlined.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = Colors.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(DesignTokens.spacing8))
-                                Text(
-                                    text = "高级工具:每次执行前需用户确认,除非开启'自动确认'。",
-                                    style = Type.bodySmall,
-                                    color = Colors.onSurface
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Warning,
-                                    contentDescription = null,
-                                    tint = Colors.error,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(DesignTokens.spacing8))
-                                Text(
-                                    text = "⚠️ 高级工具可能影响设备状态或数据,谨慎启用。",
-                                    style = Type.bodySmall,
-                                    color = Colors.error
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
-                                    contentDescription = null,
-                                    tint = Colors.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(DesignTokens.spacing8))
-                                Text(
-                                    text = "禁用的工具不会出现在 LLM function calling schema 中,LLM 无法调用。",
-                                    style = Type.bodySmall,
-                                    color = Colors.onSurfaceVariant
-                                )
-                            }
+            item(key = "bottom_space") { Spacer(Modifier.size(24.dp)) }
+        }
+    }
+
+    // 工具详情 Sheet：参数选项、自动确认、权限、说明集中在这里，不再平铺主页
+    detailTool?.let { tool ->
+        AIBoxSheet(
+            onDismiss = { detailToolId = null },
+            title = tool.displayName
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = tool.description,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // 启用开关
+                SheetToggleRow(
+                    title = "启用此工具",
+                    subtitle = "当前编辑作用域：${scopeLabel(scope)}",
+                    checked = tool.id in effectiveIds,
+                    onChange = { vm.toggleTool(tool.id, it, scope) }
+                )
+
+                if (tool.requiresConfirmation) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                    SheetToggleRow(
+                        title = "自动确认（不再弹窗）",
+                        subtitle = "开启后模型调用此工具直接执行，无需每次手动确认。请确认你信任该工具。",
+                        checked = tool.id in autoConfirmIds,
+                        onChange = { vm.toggleAutoConfirm(tool.id, it) }
+                    )
+                }
+
+                if (tool.options.isNotEmpty()) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                    ToolOptionsBlock(tool = tool, vm = vm)
+                }
+
+                if (tool.id == "gps_location") {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                    LocationPermissionRow()
+                }
+
+                val schema = tool.getParameterSchema()
+                val params = schema.required + schema.optional
+                if (params.isNotEmpty()) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "模型可调用的参数",
+                            fontFamily = FontFamily.SansSerif,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        params.forEach { p ->
+                            Text(
+                                "· ${p.name}（${p.type.name.lowercase()}）：${p.description}",
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
-            }
 
-            // 底部留白
-            item { Spacer(Modifier.height(DesignTokens.spacing16)) }
+                Text(
+                    "ID: ${tool.id}  ·  版本 ${tool.version}  ·  ${tool.author}",
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                )
+            }
+        }
+    }
+
+    // 恢复跟随共用：轻确认防误触（会丢弃当前独立配置）
+    confirmResetScope?.let { targetScope ->
+        AlertDialog(
+            onDismissRequest = { confirmResetScope = null },
+            title = { Text("恢复跟随共用设置？", fontFamily = FontFamily.SansSerif) },
+            text = {
+                Text(
+                    "「${scopeLabel(targetScope)}」当前的独立开关选择将被清除，之后与「共用」保持一致。",
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.resetOverride(targetScope)
+                    confirmResetScope = null
+                }) { Text("恢复跟随") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetScope = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 顶部 ⓘ 说明弹层：替代原底部三大段文字说明
+    if (showInfo) {
+        AIBoxSheet(onDismiss = { showInfo = false }, title = "关于工具调用") {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                InfoLine("共用 / 云端 / 本地", "「共用」是默认配置；切到「云端」或「本地」后拨动开关，即自动为该模型类型单独定制，互不影响。点「恢复跟随共用」可重新同步。")
+                InfoLine("云端与本地差别", "云端模型走原生 function calling，可同时下发较多工具；本地 GGUF 模型通过文本提示词模拟调用，建议只开常用小工具以保证速度。")
+                InfoLine("需确认与自动执行", "涉及改文件、联网之外写入操作的工具默认每次执行前弹窗确认；在工具详情里开启「自动确认」后不再弹窗。执行记录可在「设置 → 调试 → 运行日志」查看。")
+            }
         }
     }
 }
 
-/* ==================== 工具开关行 ==================== */
-
-/**
- * 单个工具的启用开关行（B7）。
- *
- * 视觉规则：
- * - 左侧：图标 emoji + 显示名 + 描述（max 2 行）
- * - 右侧：[UnifiedSwitch]（启用开关）
- * - 用 [SettingField] 元数据驱动 [UnifiedSwitch]，保证与其它设置页风格一致
- */
-@Composable
-private fun ToolToggleRow(
-    tool: Tool,
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit
-) {
-    UnifiedSwitch(
-        field = SettingField(
-            key = tool.id,
-            type = FieldType.SWITCH,
-            title = "${tool.icon} ${tool.displayName}",
-            description = tool.description,
-            defaultValue = enabled
-        ),
-        value = enabled,
-        onValueChange = onToggle
-    )
+private fun scopeLabel(s: ToolScope): String = when (s) {
+    ToolScope.SHARED -> "全部共用"
+    ToolScope.CLOUD -> "云端模型"
+    ToolScope.LOCAL -> "本地模型"
 }
 
-/**
- * 高级工具开关行 + 自动确认二级开关（B7）。
- *
- * 视觉规则：
- * - 顶部：[ToolToggleRow]（启用开关）
- * - 若启用：下方追加缩进的"自动确认"行（[AutoConfirmRow]）
- *   - 自动确认开启时：此工具执行前不再弹 dialog（用户已信任此工具）
- *   - 自动确认关闭时：每次执行前都弹 [ToolConfirmDialog]
- */
 @Composable
-private fun ToolToggleRowWithAutoConfirm(
-    tool: Tool,
-    enabled: Boolean,
-    autoConfirm: Boolean,
-    onToggleEnabled: (Boolean) -> Unit,
-    onToggleAutoConfirm: (Boolean) -> Unit
+private fun InfoLine(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            title,
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.5.sp,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            body,
+            fontFamily = FontFamily.SansSerif,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ScopeSegmented(
+    selected: ToolScope,
+    onSelect: (ToolScope) -> Unit
 ) {
-    Column {
-        ToolToggleRow(tool = tool, enabled = enabled, onToggle = onToggleEnabled)
-        if (enabled) {
-            AutoConfirmRow(
-                toolId = tool.id,
-                autoConfirm = autoConfirm,
-                onToggle = onToggleAutoConfirm
-            )
+    val items = listOf(
+        ToolScope.SHARED to "共用",
+        ToolScope.CLOUD to "云端",
+        ToolScope.LOCAL to "本地"
+    )
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(Modifier.padding(3.dp)) {
+            items.forEach { (s, label) ->
+                val active = s == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(if (active) MaterialTheme.colorScheme.background else Color.Transparent)
+                        .clickable { onSelect(s) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 }
 
-/**
- * "自动确认"二级开关行（B7）。
- *
- * 视觉规则：
- * - 缩进 [DesignTokens.spacing16]，与外层 [ToolToggleRow] 形成视觉层次
- * - 标题前缀加 "└ " 表明二级关系
- * - 副标题提示用户：开启后不再弹确认 dialog
- */
 @Composable
-private fun AutoConfirmRow(
-    toolId: String,
-    autoConfirm: Boolean,
-    onToggle: (Boolean) -> Unit
+private fun SheetToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
 ) {
-    UnifiedSwitch(
-        field = SettingField(
-            key = "autoconfirm_$toolId",
-            type = FieldType.SWITCH,
-            title = "└ 自动确认（不再弹窗）",
-            description = "开启后此工具执行前不再要求用户确认,适合你已信任的低风险工具",
-            defaultValue = autoConfirm
-        ),
-        value = autoConfirm,
-        onValueChange = onToggle
-    )
-}
-
-/* ==================== 工具详情卡片 ==================== */
-
-/**
- * 单个工具的详情卡（B7）。
- *
- * 视觉规则：
- * - 顶部一行：图标 + 显示名 + 分类标签（BASIC / ADVANCED）
- * - 中部：描述
- * - 底部：参数列表（required + optional） + 版本 + 作者
- */
-@Composable
-private fun ToolDetailCard(tool: Tool) {
-    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing4)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-        ) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
             Text(
-                text = tool.icon,
-                style = Type.titleMedium
+                title,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
             )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.size(2.dp))
+                Text(
+                    subtitle,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/* ==================== 工具行与分组 ==================== */
+
+private data class ToolGroup(val key: String, val title: String, val tools: List<Tool>)
+
+private fun groupTools(tools: List<Tool>, rawQuery: String): List<ToolGroup> {
+    val q = rawQuery.trim()
+    val filtered = tools.filter {
+        q.isBlank() || it.displayName.contains(q, ignoreCase = true) ||
+            it.description.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true)
+    }
+    val buckets = linkedMapOf(
+        "search" to Pair("搜索与阅读", mutableListOf<Tool>()),
+        "image_gen" to Pair("图像创作", mutableListOf<Tool>()),
+        "daily" to Pair("日常与计算", mutableListOf<Tool>()),
+        "files_code" to Pair("文件与终端", mutableListOf<Tool>()),
+        "github" to Pair("GitHub 工具", mutableListOf<Tool>()),
+        "service" to Pair("第三方服务", mutableListOf<Tool>()),
+        "device" to Pair("设备与交互", mutableListOf<Tool>())
+    )
+    filtered.forEach { t ->
+        val key = when {
+            t.id in setOf("web_search", "url_reader", "image_search") -> "search"
+            t.id in setOf("generate_image", "edit_image") -> "image_gen"
+            t.id in setOf("datetime", "calculator", "map_search") -> "daily"
+            t.id in setOf("file_read", "file_write", "shell") || t.id.startsWith("workspace") -> "files_code"
+            t.id.startsWith("github") -> "github"
+            t.id == "email_send" || t.id.startsWith("email") -> "service"
+            else -> "device"
+        }
+        buckets[key]?.second?.add(t)
+    }
+    return buckets.entries
+        .filter { it.value.second.isNotEmpty() }
+        .map { (k, pair) -> ToolGroup(k, pair.first, pair.second) }
+}
+
+private fun toolIcon(tool: Tool): ImageVector = when (tool.id) {
+    "web_search" -> Icons.Outlined.Search
+    "url_reader" -> Icons.Outlined.Language
+    "image_search" -> Icons.Outlined.Image
+    "datetime" -> Icons.Outlined.Schedule
+    "calculator" -> Icons.Outlined.Calculate
+    "map_search" -> Icons.Outlined.Map
+    "file_read", "file_write" -> Icons.Outlined.Description
+    "shell" -> Icons.Outlined.Build
+    "github", "github_write" -> Icons.Outlined.Build
+    "email_send" -> Icons.Outlined.MailOutline
+    "gps_location" -> Icons.Outlined.LocationOn
+    "phone_control" -> Icons.Outlined.Smartphone
+    "device_info_basic", "device_info_advanced" -> Icons.Outlined.Memory
+    else -> if (tool.id.contains("phone")) Icons.Outlined.Phone else Icons.Outlined.Memory
+}
+
+@Composable
+private fun ToolSwitchRow(
+    tool: Tool,
+    enabled: Boolean,
+    statusText: String,
+    onToggle: (Boolean) -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = toolIcon(tool),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
             Text(
                 text = tool.displayName,
-                style = Type.titleSmall,
-                color = Colors.onSurface,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            CategoryTag(category = tool.category)
-        }
-        Text(
-            text = tool.description,
-            style = Type.bodySmall,
-            color = Colors.onSurfaceVariant
-        )
-        Text(
-            text = "ID: ${tool.id}  ·  版本: ${tool.version}  ·  作者: ${tool.author}",
-            style = Type.labelSmall,
-            color = Colors.onSurfaceVariant
-        )
-        val schema = tool.getParameterSchema()
-        val requiredNames = schema.required.joinToString { it.name }
-        val optionalNames = schema.optional.joinToString { it.name }
-        if (requiredNames.isNotEmpty()) {
             Text(
-                text = "必填参数: $requiredNames",
-                style = Type.labelSmall,
-                color = Colors.onSurface
+                text = tool.description,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        if (optionalNames.isNotEmpty()) {
+        if (statusText.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
             Text(
-                text = "可选参数: $optionalNames",
-                style = Type.labelSmall,
-                color = Colors.onSurfaceVariant
+                text = statusText,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        // 参数语义：只列名字仍然偏黑盒，把类型和说明也展示出来
-        (schema.required + schema.optional).forEach { p ->
-            val extra = buildString {
-                p.enum?.let { append(" 可选值: ${it.joinToString("/")}") }
-                p.default?.let { append(" 默认: $it") }
-            }
-            Text(
-                text = "· ${p.name}: ${p.type.name.lowercase()}$extra — ${p.description}",
-                style = Type.labelSmall,
-                color = Colors.onSurfaceVariant
-            )
-        }
+        Spacer(Modifier.width(6.dp))
+        Switch(checked = enabled, onCheckedChange = onToggle)
     }
 }
 
-/**
- * 工具自己的选项（按需）。
- *
- * 只渲染实现了 [Tool.options] 的工具；未修改过的项回落到 spec.defaultValue。
- * 选项立即写回 DataStore，下次工具执行即生效。
- */
+/* ==================== 选项与权限（详情 Sheet 内复用） ==================== */
+
 @Composable
 private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
     val values by remember(tool.id) { vm.optionsOf(tool.id) }
         .collectAsStateWithLifecycle(initialValue = emptyMap())
 
-    Column(
-        Modifier.padding(top = DesignTokens.spacing8),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing4)
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             text = "工具选项",
-            style = Type.labelLarge,
-            color = Colors.primary,
-            fontWeight = FontWeight.SemiBold
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.5.sp,
+            color = MaterialTheme.colorScheme.onSurface
         )
         tool.options.forEach { spec ->
             val value = values[spec.key] ?: spec.defaultValue
             when (spec.type) {
-                com.aibox.domain.tool.ToolOptionType.CHOICE -> {
+                ToolOptionType.CHOICE -> {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(spec.title, style = Type.bodyMedium, color = Colors.onSurface)
+                        Text(
+                            spec.title,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -493,26 +797,43 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                                 FilterChip(
                                     selected = value == choice.value,
                                     onClick = { vm.setOption(tool.id, spec.key, choice.value) },
-                                    label = { Text(choice.label) }
+                                    label = {
+                                        Text(
+                                            choice.label,
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 )
                             }
                         }
                         if (spec.description.isNotBlank()) {
-                            Text(spec.description, style = Type.labelSmall, color = Colors.onSurfaceVariant)
+                            Text(
+                                spec.description,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
-                com.aibox.domain.tool.ToolOptionType.INTEGER -> {
+                ToolOptionType.INTEGER -> {
                     val current = value.toIntOrNull()?.coerceIn(spec.min, spec.max) ?: spec.min
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 spec.title,
-                                style = Type.bodyMedium,
-                                color = Colors.onSurface,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
-                            Text("$current", style = Type.labelLarge, color = Colors.primary)
+                            Text(
+                                "$current",
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         Slider(
                             value = current.toFloat(),
@@ -521,31 +842,30 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                             steps = ((spec.max - spec.min) / 500 - 1).coerceAtLeast(0)
                         )
                         if (spec.description.isNotBlank()) {
-                            Text(spec.description, style = Type.labelSmall, color = Colors.onSurfaceVariant)
+                            Text(
+                                spec.description,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
-                com.aibox.domain.tool.ToolOptionType.BOOLEAN -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(spec.title, style = Type.bodyMedium, color = Colors.onSurface)
-                            if (spec.description.isNotBlank()) {
-                                Text(spec.description, style = Type.labelSmall, color = Colors.onSurfaceVariant)
-                            }
-                        }
-                        Switch(
-                            checked = value.toBooleanStrictOrNull() ?: true,
-                            onCheckedChange = { vm.setOption(tool.id, spec.key, it.toString()) }
-                        )
-                    }
+                ToolOptionType.BOOLEAN -> {
+                    SheetToggleRow(
+                        title = spec.title,
+                        subtitle = spec.description,
+                        checked = value.toBooleanStrictOrNull() ?: true,
+                        onChange = { vm.setOption(tool.id, spec.key, it.toString()) }
+                    )
                 }
-                com.aibox.domain.tool.ToolOptionType.TEXT -> {
-                    androidx.compose.material3.OutlinedTextField(
+                ToolOptionType.TEXT -> {
+                    OutlinedTextField(
                         value = value,
                         onValueChange = { vm.setOption(tool.id, spec.key, it) },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text(spec.title) },
-                        placeholder = { Text(spec.description) },
+                        label = { Text(spec.title, fontFamily = FontFamily.SansSerif) },
+                        placeholder = { Text(spec.description, fontFamily = FontFamily.SansSerif) },
                         singleLine = true,
                         shape = MaterialTheme.shapes.small
                     )
@@ -555,12 +875,6 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
     }
 }
 
-/**
- * GPS 工具的权限行：一键申请粗略/精确定位。
- *
- * 工具执行时不会自己弹权限（没有 Activity），所以在这里提供入口；
- * 未授权时工具会返回明确失败信息，而不是静默失败。
- */
 @Composable
 private fun LocationPermissionRow() {
     val context = LocalContext.current
@@ -576,18 +890,22 @@ private fun LocationPermissionRow() {
     ) { hasPermission = granted() }
 
     Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text("定位权限", style = Type.bodyMedium, color = Colors.onSurface)
+            Text(
+                "定位权限",
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 13.5.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             Text(
                 if (hasPermission) "已授权。精确位置选项需要「精确」权限。"
                 else "未授权，GPS 工具无法工作。仅在你使用定位时才会上报坐标。",
-                style = Type.labelSmall,
-                color = Colors.onSurfaceVariant
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         TextButton(
@@ -602,49 +920,11 @@ private fun LocationPermissionRow() {
                 }
             },
             enabled = !hasPermission
-        ) { Text(if (hasPermission) "已授权" else "授予") }
-    }
-}
-
-/**
- * 分类标签（B7）：紧凑展示 BASIC / ADVANCED。
- */
-@Composable
-private fun CategoryTag(category: ToolCategory) {
-    val (text, color) = when (category) {
-        ToolCategory.BASIC -> "基础" to Colors.primary
-        ToolCategory.ADVANCED -> "高级" to Colors.error
-    }
-    androidx.compose.material3.Surface(
-        color = color.copy(alpha = 0.12f),
-        shape = squircleShape(DesignTokens.radiusSmall)
-    ) {
-        Text(
-            text = text,
-            style = Type.labelSmall,
-            color = color,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(
-                horizontal = DesignTokens.spacing8,
-                vertical = DesignTokens.spacing4
+        ) {
+            Text(
+                if (hasPermission) "已授权" else "授予",
+                fontFamily = FontFamily.SansSerif
             )
-        )
-    }
-}
-
-/** 空工具提示：当某分类无已注册工具时展示，避免空白区。 */
-@Composable
-private fun EmptyToolHint(text: String) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacing16, vertical = DesignTokens.spacing12),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            style = Type.bodySmall,
-            color = Colors.onSurfaceVariant
-        )
+        }
     }
 }
