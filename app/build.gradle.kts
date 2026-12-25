@@ -201,10 +201,11 @@ android {
 // libggml-vulkan.so / libggml-opencl.so / libggml-hexagon.so 到 jniLibs。
 // 注意：绝不收集 libggml-htp-*.so（那是 Hexagon DSP skel，由 CI 放进 assets/hexagon/）。
 // ============================================================================
-val ggmlDynamicJniDir = layout.buildDirectory.dir("generated/ggmlDynamicJni/arm64-v8a")
+// jniLibs.srcDir 必须指向 ABI 目录的父目录（其下是 arm64-v8a/*.so），否则 AGP 报 "is not an ABI"
+val ggmlDynamicJniRoot = layout.buildDirectory.dir("generated/ggmlDynamicJni")
 val stageGgmlBackends = tasks.register("stageGgmlBackends") {
     // 用本闭包内的局部 val 捕获序列化对象，避免捕获脚本对象引用（兼容 configuration cache）
-    val outputDir = ggmlDynamicJniDir.get().asFile
+    val outputDir = File(ggmlDynamicJniRoot.get().asFile, "arm64-v8a")
     val searchRoots = listOf(
         File(projectDir, ".cxx/Release"),
         File(projectDir, "build/intermediates/cxx/Release")
@@ -239,7 +240,7 @@ val stageGgmlBackends = tasks.register("stageGgmlBackends") {
     }
 }
 
-android.sourceSets.getByName("main").jniLibs.srcDir(ggmlDynamicJniDir)
+android.sourceSets.getByName("main").jniLibs.srcDir(ggmlDynamicJniRoot)
 
 tasks.matching {
     it.name in setOf("externalNativeBuildRelease", "mergeReleaseJniLibFolders", "mergeReleaseNativeLibs")
