@@ -27,6 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -40,9 +44,11 @@ import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -50,6 +56,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -73,6 +80,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,6 +106,7 @@ import com.aibox.ui.components.unified.AIBoxSheet
 fun ToolSettingsScreen(
     onBack: () -> Unit,
     initialScope: ToolScope = ToolScope.SHARED,
+    onOpenImageGen: () -> Unit = {},
     vm: ToolSettingsViewModel = viewModel(
         factory = ToolSettingsViewModelFactory(
             toolRegistry = AIBoxApp.instance.container.toolRegistry,
@@ -114,6 +124,7 @@ fun ToolSettingsScreen(
     var showInfo by remember { mutableStateOf(false) }
     var githubExpanded by remember { mutableStateOf(false) }
     var confirmResetScope by remember { mutableStateOf<ToolScope?>(null) }
+    var showMiniAppPreview by remember { mutableStateOf(false) }
 
     val effectiveIds = scopeState.effective(scope)
     val isOverride = when (scope) {
@@ -469,6 +480,30 @@ fun ToolSettingsScreen(
                     ToolOptionsBlock(tool = tool, vm = vm)
                 }
 
+                if (tool.id == "generate_image" || tool.id == "edit_image") {
+                    OutlinedButton(
+                        onClick = {
+                            detailToolId = null
+                            onOpenImageGen()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("打开生图工作台（配置默认生图模型）", fontFamily = FontFamily.SansSerif)
+                    }
+                }
+
+                if (tool.id == "zchat_miniapp") {
+                    OutlinedButton(
+                        onClick = {
+                            detailToolId = null
+                            showMiniAppPreview = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("本地 WebView 预览小程序工程", fontFamily = FontFamily.SansSerif)
+                    }
+                }
+
                 if (tool.id == "gps_location") {
                     HorizontalDivider(
                         thickness = 0.5.dp,
@@ -512,6 +547,10 @@ fun ToolSettingsScreen(
                 )
             }
         }
+    }
+
+    if (showMiniAppPreview) {
+        ZChatMiniAppPreviewDialog(onDismiss = { showMiniAppPreview = false })
     }
 
     // 恢复跟随共用：轻确认防误触（会丢弃当前独立配置）
@@ -671,6 +710,7 @@ private fun groupTools(tools: List<Tool>, rawQuery: String): List<ToolGroup> {
         "search" to Pair("搜索与阅读", mutableListOf<Tool>()),
         "image_gen" to Pair("图像创作", mutableListOf<Tool>()),
         "daily" to Pair("日常与计算", mutableListOf<Tool>()),
+        "location" to Pair("地图、天气与位置", mutableListOf<Tool>()),
         "files_code" to Pair("文件与终端", mutableListOf<Tool>()),
         "github" to Pair("GitHub 工具", mutableListOf<Tool>()),
         "service" to Pair("第三方服务", mutableListOf<Tool>()),
@@ -680,7 +720,9 @@ private fun groupTools(tools: List<Tool>, rawQuery: String): List<ToolGroup> {
         val key = when {
             t.id in setOf("web_search", "url_reader", "image_search") -> "search"
             t.id in setOf("generate_image", "edit_image") -> "image_gen"
-            t.id in setOf("datetime", "calculator", "map_search") -> "daily"
+            t.id in setOf("datetime", "calculator") -> "daily"
+            t.id == "map_search" || t.id == "gps_location" || t.id.startsWith("amap_") -> "location"
+            t.id.startsWith("zchat_") -> "service"
             t.id in setOf("file_read", "file_write", "shell") || t.id.startsWith("workspace") -> "files_code"
             t.id.startsWith("github") -> "github"
             t.id == "email_send" || t.id.startsWith("email") -> "service"
@@ -700,6 +742,15 @@ private fun toolIcon(tool: Tool): ImageVector = when (tool.id) {
     "datetime" -> Icons.Outlined.Schedule
     "calculator" -> Icons.Outlined.Calculate
     "map_search" -> Icons.Outlined.Map
+    "generate_image" -> Icons.Outlined.Image
+    "edit_image" -> Icons.Outlined.Brush
+    "amap_weather" -> Icons.Outlined.WbSunny
+    "amap_search_poi" -> Icons.Outlined.Place
+    "amap_geocode" -> Icons.Outlined.LocationOn
+    "zchat_query" -> Icons.Outlined.Search
+    "zchat_send_message" -> Icons.AutoMirrored.Outlined.Send
+    "zchat_jubo_publish" -> Icons.Outlined.Article
+    "zchat_miniapp" -> Icons.Outlined.Apps
     "file_read", "file_write" -> Icons.Outlined.Description
     "shell" -> Icons.Outlined.Build
     "github", "github_write" -> Icons.Outlined.Build
@@ -888,6 +939,11 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                         label = { Text(spec.title, fontFamily = FontFamily.SansSerif) },
                         placeholder = { Text(spec.description, fontFamily = FontFamily.SansSerif) },
                         singleLine = true,
+                        visualTransformation = if (com.aibox.domain.tool.isSensitiveToolOptionKey(spec.key)) {
+                            PasswordVisualTransformation()
+                        } else {
+                            VisualTransformation.None
+                        },
                         shape = MaterialTheme.shapes.small
                     )
                 }

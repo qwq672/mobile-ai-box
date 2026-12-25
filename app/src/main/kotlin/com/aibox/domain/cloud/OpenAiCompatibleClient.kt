@@ -4,7 +4,9 @@ import com.aibox.domain.tool.ToolFunctionSchema
 import com.aibox.util.log.LogSystem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.aibox.util.outcome.Outcome
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
@@ -43,6 +45,9 @@ class OpenAiCompatibleClient {
 
     @Volatile private var activeCall: Call? = null
 
+    private val kimiToolsLock = Any()
+    private val kimiFormulaToolsCache = mutableMapOf<String, Pair<Long, List<JsonObject>>>()
+
     /** 取消当前请求（用户点「停止」或切换模型时）。 */
     fun cancel() {
         runCatching { activeCall?.cancel() }
@@ -60,13 +65,14 @@ class OpenAiCompatibleClient {
         messages: List<CloudMsg>,
         tools: List<ToolFunctionSchema>,
         onToken: (String) -> Unit,
-        reasoningEffort: String? = null
+        reasoningEffort: String? = null,
+        nativeWebKind: NativeWebKind? = null
     ): Result<CloudTurn> = withContext(Dispatchers.IO) {
         var includeUsage = true
         var rateLimitRetried = false
         var finalResult: Result<CloudTurn>
         while (true) {
-            val res = doChat(config, messages, tools, onToken, reasoningEffort, includeUsage)
+            val res = doChat(config, messages, tools, onToken, reasoningEffort, includeUsage, nativeWebKind)
             finalResult = res
             val err = res.exceptionOrNull()
             if (err != null && includeUsage && err is CloudRequestException && err.failure.httpCode == 400) {
@@ -97,18 +103,26 @@ class OpenAiCompatibleClient {
         tools: List<ToolFunctionSchema>,
         onToken: (String) -> Unit,
         reasoningEffort: String?,
-        includeUsage: Boolean
+        includeUsage: Boolean,
+        nativeWebKind: NativeWebKind? = null
     ): Result<CloudTurn> = withContext(Dispatchers.IO) {
         var currentCall: Call? = null
         runCatching {
             val url = config.baseUrl.trimEnd('/') + "/chat/completions"
+            val kimiFormulaTools: List<JsonObject> = if (nativeWebKind == NativeWebKind.KIMI_FORMULA) {
+                fetchKimiFormulaTools(config)
+            } else emptyList()
             val body = buildJsonObject {
                 put("model", config.model)
                 put("stream", true)
                 if (includeUsage) {
                     putJsonObject("stream_options") { put("include_usage", true) }
                 }
-                put("temperature", config.temperature.toDouble())
+                // Kimi K3 / K2.x 官方模型固定 temperature（K3=1.0，k2.6=1.0/0.6），显式传非固定值会 400：官方要求「请勿显式传入」
+                if (!isMoonshotModel(config)) put("temperature", config.temperature.toDouble())
+                if (nativeWebKind == NativeWebKind.DASHSCOPE) {
+                    put("enable_search", true)
+                }
                 // 推理模型 / 开启思考的模型：思考链本身消耗大量输出 token，若沿用默认 2048
                 // 常在“只思考、还没回答”阶段就撞上 max_tokens（finish_reason=length），正文没机会产出。
                 // 判定条件不能再只看模型名——deepseek-chat 等模型开启 thinking 后同样会先长思考，
@@ -135,7 +149,18 @@ class OpenAiCompatibleClient {
                 putJsonArray("messages") {
                     messages.forEach { m -> add(msgToJson(m)) }
                 }
-                if (tools.isNotEmpty()) {
+                val nativeExtraTools: List<JsonObject> = when (nativeWebKind) {
+                    NativeWebKind.ZHIPU -> listOf(buildJsonObject {
+                        put("type", "web_search")
+                        putJsonObject("web_search") { put("enable", true) }
+                    })
+                    NativeWebKind.KIMI_LEGACY -> listOf(buildJsonObject {
+                        put("type", "builtin_function")
+                        putJsonObject("function") { put("name", "\$web_search") }
+                    })
+                    else -> emptyList()
+                }
+                if (tools.isNotEmpty() || kimiFormulaTools.isNotEmpty() || nativeExtraTools.isNotEmpty()) {
                     putJsonArray("tools") {
                         tools.forEach { t ->
                             addJsonObject {
@@ -148,6 +173,8 @@ class OpenAiCompatibleClient {
                                 }
                             }
                         }
+                        kimiFormulaTools.forEach { add(it) }
+                        nativeExtraTools.forEach { add(it) }
                     }
                     put("tool_choice", "auto")
                 }
@@ -240,6 +267,7 @@ class OpenAiCompatibleClient {
                         val tc = el.jsonObject
                         val index = tc["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
                         val acc = toolCalls.getOrPut(index) { ToolCallAccumulator() }
+                        tc["type"]?.jsonPrimitive?.contentOrNull?.let { acc.type = it }
                         tc["id"]?.jsonPrimitive?.contentOrNull?.let { acc.id = it }
                         val fn = tc["function"]?.jsonObject
                         fn?.get("name")?.jsonPrimitive?.contentOrNull?.let { acc.name = it }
@@ -254,7 +282,7 @@ class OpenAiCompatibleClient {
 
                 val calls = toolCalls.toSortedMap().values
                     .filter { it.name.isNotBlank() }
-                    .map { CloudToolCall(it.id.ifBlank { "call_${it.name}" }, it.name, it.args.toString()) }
+                    .map { CloudToolCall(it.id.ifBlank { "call_${it.name}" }, it.name, it.args.toString(), it.type) }
 
                 LogSystem.info(
                     TAG,
@@ -311,7 +339,7 @@ class OpenAiCompatibleClient {
             val body = buildJsonObject {
                 put("model", config.model)
                 put("stream", false)
-                put("temperature", 0.3)
+                if (!isMoonshotModel(config)) put("temperature", 0.3)
                 put("max_tokens", maxTokens.coerceIn(8, 128))
                 putJsonArray("messages") {
                     messages.forEach { m -> add(msgToJson(m)) }
@@ -388,7 +416,7 @@ class OpenAiCompatibleClient {
                 m.toolCalls.forEach { c ->
                     addJsonObject {
                         put("id", c.id)
-                        put("type", "function")
+                        put("type", c.type.ifBlank { "function" })
                         putJsonObject("function") {
                             put("name", c.name)
                             put("arguments", c.argumentsJson)
@@ -410,6 +438,29 @@ class OpenAiCompatibleClient {
         val m = model.lowercase()
         val on = level != "off"
         when {
+            m.startsWith("kimi-") || m.startsWith("moonshot-") -> {
+                when {
+                    m.contains("k2.6") || m.contains("k2-6") || m.contains("k2.7") || m.contains("k2-7") -> {
+                        // k2.6 / k2.7 不支持 reasoning_effort，也不发 thinking，避免 400
+                    }
+                    m.contains("k3.2") || m.contains("k3-2") -> {
+                        put("reasoning_effort", when (level) {
+                            "off", "low" -> "low"
+                            "medium" -> "medium"
+                            "high" -> "high"
+                            else -> "max"
+                        })
+                    }
+                    m.contains("k3") -> {
+                        put("reasoning_effort", when (level) {
+                            "off", "low" -> "low"
+                            "medium", "high" -> "high"
+                            else -> "max"
+                        })
+                    }
+                }
+                LogSystem.info(TAG, "thinking(kimi): level=$level model=$model")
+            }
             m.contains("agnes") -> {
                 putJsonObject("chat_template_kwargs") { put("enable_thinking", on) }
                 LogSystem.info(TAG, "thinking(agnes): level=$level enable_thinking=$on")
@@ -471,9 +522,92 @@ class OpenAiCompatibleClient {
             m.contains("gpt-5")
     }
 
+    private fun isMoonshotModel(config: CloudConfig): Boolean {
+        val m = config.model.lowercase()
+        val b = config.baseUrl.lowercase()
+        return m.startsWith("kimi-") || m.startsWith("moonshot-") || b.contains("api.moonshot.")
+    }
+
+    /** 拉取 Kimi Formula 官方联网工具的声明（缓存 30 分钟；失败抛 CloudRequestException 走具体报错）。 */
+    private suspend fun fetchKimiFormulaTools(config: CloudConfig): List<JsonObject> = withContext(Dispatchers.IO) {
+        val base = config.baseUrl.trimEnd('/')
+        val cacheKey = "$base|${config.apiKey.hashCode()}"
+        synchronized(kimiToolsLock) {
+            kimiFormulaToolsCache[cacheKey]?.let { (ts, list) ->
+                if (System.currentTimeMillis() - ts < 30 * 60_000L) return@withContext list
+            }
+        }
+        val reqUrl = "$base/formulas/moonshot/web-search:latest/tools"
+        val reqBuilder = Request.Builder().url(reqUrl).get()
+        if (config.apiKey.isNotBlank()) reqBuilder.header("Authorization", "Bearer ${config.apiKey}")
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw CloudRequestException(CloudErrorParser.fromHttpError(resp.code, body, resp.headers, reqUrl, config.model, config.apiKey))
+            }
+            val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrElse {
+                throw CloudRequestException(CloudErrorParser.fromThrowable(java.io.IOException("Formula tools 响应非 JSON"), reqUrl, config.model, config.apiKey))
+            }
+            val arr = root["tools"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: emptyList()
+            val list = arr.mapNotNull { it as? JsonObject }
+            if (list.isEmpty()) {
+                throw CloudRequestException(CloudErrorParser.fromThrowable(java.io.IOException("Formula tools 未返回 web_search 声明：${body.take(200)}"), reqUrl, config.model, config.apiKey))
+            }
+            synchronized(kimiToolsLock) { kimiFormulaToolsCache[cacheKey] = System.currentTimeMillis() to list }
+            list
+        }
+    }
+
+    /**
+     * 执行一次 Kimi Formula fiber（POST /formulas/moonshot/web-search:latest/fibers）。
+     * argumentsJson 原样字符串透传，绝不解析后重排。
+     */
+    suspend fun runKimiFormulaFiber(config: CloudConfig, call: CloudToolCall): Outcome<String> = withContext(Dispatchers.IO) {
+        try {
+            val base = config.baseUrl.trimEnd('/')
+            val url = "$base/formulas/moonshot/web-search:latest/fibers"
+            val body = buildJsonObject {
+                put("name", call.name)
+                put("arguments", call.argumentsJson)
+            }
+            val rb = Request.Builder().url(url).post(body.toString().toRequestBody(JSON_MEDIA))
+            if (config.apiKey.isNotBlank()) rb.header("Authorization", "Bearer ${config.apiKey}")
+            client.newCall(rb.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val f = CloudErrorParser.fromHttpError(resp.code, raw, resp.headers, url, config.model, config.apiKey)
+                    return@withContext Outcome.failure(f.diagnosticText(), CloudRequestException(f))
+                }
+                val root = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    ?: return@withContext Outcome.failure("Kimi Formula fiber 返回非 JSON：${raw.take(200)}")
+                val status = root["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val ctx = root["context"] as? kotlinx.serialization.json.JsonObject
+                val output = ctx?.get("output")?.let { el ->
+                    (el as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: el.toString()
+                }.orEmpty().ifBlank {
+                    ctx?.get("encrypted_output")?.let { el ->
+                        (el as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: el.toString()
+                    }.orEmpty()
+                }
+                if (status.isNotBlank() && status != "succeeded" && output.isBlank()) {
+                    return@withContext Outcome.failure("Kimi 官方联网执行未成功（status=$status）：${raw.take(400)}")
+                }
+                if (output.isBlank()) return@withContext Outcome.failure("Kimi Formula fiber 未返回 context.output 或 encrypted_output：${raw.take(300)}")
+                Outcome.success(output)
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            val f = if (t is CloudRequestException) t.failure
+            else CloudErrorParser.fromThrowable(t, config.baseUrl.trimEnd('/'), config.model, config.apiKey)
+            Outcome.failure(f.diagnosticText(), t)
+        }
+    }
+
     private class ToolCallAccumulator {
         var id: String = ""
         var name: String = ""
+        var type: String = "function"
         val args = StringBuilder()
     }
 

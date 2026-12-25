@@ -71,6 +71,14 @@ class AppContainer(context: Context) {
     /** 云端模型配置集合（可作为独立“模型”出现在列表里）。 */
     val cloudModelRepository: com.aibox.data.repo.CloudModelRepository =
         com.aibox.data.repo.CloudModelRepository(appContext)
+
+    /** 默认生图配置（生图页与 generate_image / edit_image 工具共用）与云端生图客户端。 */
+    val cloudImageSettings: com.aibox.domain.cloud.image.CloudImageSettings =
+        com.aibox.domain.cloud.image.CloudImageSettings(appContext, cloudModelRepository)
+    val cloudImageClient: com.aibox.domain.cloud.image.CloudImageClient =
+        com.aibox.domain.cloud.image.CloudImageClient(appContext)
+    val cloudVoiceSettings: com.aibox.domain.audio.CloudVoiceSettings =
+        com.aibox.domain.audio.CloudVoiceSettings(appContext)
     val chatRepository: ChatRepository = ChatRepository(appContext)
     /** 角色扮演：AI 角色 + 用户身份。 */
     val roleplayRepository: RoleplayRepository = RoleplayRepository(appContext)
@@ -414,5 +422,24 @@ class AppContainer(context: Context) {
         // 默认（AAR 未打进包 / 模型缺失）时 isAvailable()=false，UI 自动回退 system，绝不崩溃。
         registerAsr(OnnxAsrProvider(java.io.File(appContext.filesDir, "sherpa-asr")))
         registerTts(SystemTtsProvider(appContext))
+        // 云端 HTTP TTS / ASR（OpenAI /audio/speech、/audio/transcriptions，硅基 CosyVoice2 / SenseVoiceSmall）
+        registerTts(
+            com.aibox.domain.audio.CloudHttpTtsProvider(appContext, cloudVoiceSettings, cloudModelRepository)
+        )
+        registerAsr(
+            com.aibox.domain.audio.CloudHttpAsrProvider(appContext, cloudVoiceSettings, cloudModelRepository)
+        )
+    }
+
+    init {
+        // 同步持久化的首选语音引擎到注册中心，保证聊天朗读 getDefaultTtsProvider() 直接拿到首选引擎。
+        appScope.launch {
+            runCatching {
+                cloudVoiceSettings.flow.collectLatest { s ->
+                    audioProviderRegistry.preferredTtsId = s.preferredTtsId
+                    audioProviderRegistry.preferredAsrId = s.preferredAsrId
+                }
+            }
+        }
     }
 }

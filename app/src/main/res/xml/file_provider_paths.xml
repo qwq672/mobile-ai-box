@@ -4,4 +4,6 @@
     <external-files-path name="logs" path="." />
     <!-- 相机拍照的临时文件落在 cacheDir/camera/，供 TakePicture 通过 FileProvider 共享 URI -->
     <cache-path name="camera" path="camera/" />
+    <!-- 本地生成/下载图片（filesDir/images/），供大图预览「分享」调系统分享面板 -->
+    <files-path name="tool_images" path="images/" />
 </paths>

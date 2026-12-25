@@ -7,9 +7,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aibox.util.log.LogSystem
+import com.aibox.util.security.CloudKeyCipher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /**
  * 工具设置独立 DataStore（B1 工具调用抽象层）。
@@ -217,13 +220,21 @@ class ToolSettingsRepository(private val context: Context) {
     /**
      * 某工具的全部选项值（只包含用户改过的项；未设置时调用方应回落到 [com.aibox.domain.tool.ToolOptionSpec.defaultValue]）。
      */
+    private val optionCipher by lazy { CloudKeyCipher(context.applicationContext) }
+
     fun optionsFlow(toolId: String): Flow<Map<String, String>> =
         context.toolSettingsDataStore.data.map { prefs ->
-            val prefix = "tool_option_${toolId}_"
-            buildMap {
-                prefs.asMap().forEach { (k, v) ->
-                    if (k.name.startsWith(prefix) && v is String) {
-                        put(k.name.removePrefix(prefix), v)
+            withContext(Dispatchers.IO) {
+                val prefix = "tool_option_${toolId}_"
+                buildMap {
+                    prefs.asMap().forEach { (k, v) ->
+                        if (k.name.startsWith(prefix) && v is String) {
+                            val optKey = k.name.removePrefix(prefix)
+                            val plain = if (v.startsWith(ENC_VALUE_PREFIX)) {
+                                optionCipher.decrypt(v.removePrefix(ENC_VALUE_PREFIX))
+                            } else v
+                            put(optKey, plain)
+                        }
                     }
                 }
             }
@@ -232,12 +243,20 @@ class ToolSettingsRepository(private val context: Context) {
     /** 一次性读取某工具的全部选项值。 */
     suspend fun getOptions(toolId: String): Map<String, String> = optionsFlow(toolId).first()
 
-    /** 写单个选项。 */
+    /** 写单个选项；密码 / Key 类敏感选项加密落盘，日志绝不打印明文。 */
     suspend fun setOption(toolId: String, key: String, value: String) {
+        val toStore = if (isSensitiveToolOptionKey(key) && value.isNotBlank() && !value.startsWith(ENC_VALUE_PREFIX)) {
+            val enc = withContext(Dispatchers.IO) { optionCipher.encrypt(value) }
+            if (enc.isNotBlank()) ENC_VALUE_PREFIX + enc else value
+        } else value
         context.toolSettingsDataStore.edit { prefs ->
-            prefs[optionKey(toolId, key)] = value
+            prefs[optionKey(toolId, key)] = toStore
         }
-        LogSystem.info(TAG, "Tool option $toolId.$key = $value")
+        if (isSensitiveToolOptionKey(key)) {
+            LogSystem.info(TAG, "Tool option $toolId.$key updated (secret, len=${value.length})")
+        } else {
+            LogSystem.info(TAG, "Tool option $toolId.$key = ${value.take(120)}")
+        }
     }
 
     /** 清空所有工具选项（保留开关与自动确认）。 */
@@ -295,5 +314,12 @@ class ToolSettingsRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "aibox.tool.settings"
+        private const val ENC_VALUE_PREFIX = "enc:"
     }
+}
+
+/** 选项 key 是否属于密码 / Key / Token 等敏感信息（用于加密落盘、日志与弹窗脱敏、密码框遮蔽）。 */
+fun isSensitiveToolOptionKey(key: String): Boolean {
+    val k = key.lowercase()
+    return listOf("password", "api_key", "apikey", "token", "secret", "cookie").any { it in k }
 }

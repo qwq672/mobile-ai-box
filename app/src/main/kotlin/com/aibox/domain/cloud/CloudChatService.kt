@@ -166,9 +166,19 @@ class CloudChatService(
         val customMaxTokens = runCatching { settings.cloudMaxTokens.first() }.getOrDefault(0)
         val config = if (customMaxTokens > 0) baseConfig.copy(maxTokens = customMaxTokens) else baseConfig
 
-        val tools = runCatching { toolRegistry.getActiveToolsForLLM(forCloud = true) }
+        // 原生联网（官方 API）仅在当前 Base URL + model 匹配已接通三家时生效；
+        // 生效时必须从下发工具里剔除本地同名 web_search（尤其 Kimi Formula 工具名也叫 web_search，重名必 400）。
+        val nativeKind: NativeWebKind? = if (config.builtinWebSearch) {
+            NativeWebSearch.detect(config.baseUrl, config.model).also { k ->
+                if (k != null) LogSystem.info(TAG, "native web search active: ${k.name} model=${config.model}")
+                else LogSystem.info(TAG, "builtinWebSearch=true but model=${config.model} not native-capable; fallback to App web_search")
+            }
+        } else null
+
+        val rawTools = runCatching { toolRegistry.getActiveToolsForLLM(forCloud = true) }
             .onFailure { LogSystem.warn(TAG, "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
+        val tools = if (nativeKind != null) rawTools.filterNot { it.name == "web_search" } else rawTools
         // 交互式工具（user_choice）与需要确认的高级工具，必须能在前台弹面板。
         // domain 层拿不到 ViewModel，改从 UiInteractionBridge 取 UI 层注册的回调；
         // 未注册（后台执行）时保持默认失败，绝不挂起。
@@ -208,7 +218,8 @@ class CloudChatService(
 
         suspend fun callTurn(toolList: List<com.aibox.domain.tool.ToolFunctionSchema>): CloudTurn? {
             val sentChars = history.sumOf { it.content.length + it.images.size * 1000 }
-            val res = client.chat(config, history, toolList, onToken, reasoningEffort = thinkingLevel)
+            // 本地工具被全部移除或强制总结传 emptyList 时，原生联网工具仍由 nativeWebKind 单独注入
+            val res = client.chat(config, history, toolList, onToken, reasoningEffort = thinkingLevel, nativeWebKind = nativeKind)
             val err = res.exceptionOrNull()
             if (err != null) {
                 if (err is kotlinx.coroutines.CancellationException) {
@@ -243,39 +254,62 @@ class CloudChatService(
             // 把 assistant 的 tool_calls 原样回填，否则下一轮 provider 会拒绝
             history.add(CloudMsg("assistant", turn.content, toolCalls = turn.toolCalls))
 
+            val deferredImageNotes = mutableListOf<CloudMsg>()
             for (call in turn.toolCalls) {
-                LogSystem.info(TAG, "tool call: ${call.name} args=${call.argumentsJson.take(200)}")
+                LogSystem.info(TAG, "tool call: ${call.name} argsLen=${call.argumentsJson.length}")
                 val tool = toolRegistry.getTool(call.name)
                 val args = parseArguments(call.argumentsJson)
+                val isKimiFormulaCall = nativeKind == NativeWebKind.KIMI_FORMULA && call.name == "web_search"
+                val isKimiLegacyCall = nativeKind == NativeWebKind.KIMI_LEGACY && call.name.startsWith("$")
+                val displayToolName = when {
+                    isKimiFormulaCall || isKimiLegacyCall -> "模型官方联网（服务端搜索）"
+                    else -> tool?.displayName ?: call.name
+                }
                 val running = MsgPart.tool(
-                    toolId = call.name,
-                    toolName = tool?.displayName ?: call.name,
-                    args = call.argumentsJson,
+                    toolId = if (isKimiFormulaCall || isKimiLegacyCall) "native_web_search" else call.name,
+                    toolName = displayToolName,
+                    args = call.argumentsJson.take(600),
                     running = true
                 )
                 // 用结构化标记推给 UI：消息时间线里渲染成「图标 + 暗色文字」的工具行
                 onToken("\n\n" + encodeToolPartMarker(running) + "\n\n")
 
-                val outcome = toolExecutor.executeFunctionCall(FunctionCall(call.name, args), context)
                 val output: String
                 var success: Boolean
                 var hits: List<ToolHit> = emptyList()
                 var toolImages: List<String> = emptyList()
                 var imageCredits: List<String> = emptyList()
-                when (outcome) {
-                    is Outcome.Success -> {
-                        success = outcome.value.success
-                        output = outcome.value.output.ifBlank { outcome.value.error.orEmpty() }
-                        hits = (outcome.value.structuredData as? List<*>)
-                            ?.filterIsInstance<SearchResultItem>()
-                            ?.map { ToolHit(it.title, it.url, it.snippet) }
-                            ?: emptyList()
-                        toolImages = outcome.value.images
-                        imageCredits = outcome.value.imageCredits
+                when {
+                    isKimiFormulaCall -> {
+                        val fOut = client.runKimiFormulaFiber(config, call)
+                        when (fOut) {
+                            is Outcome.Success -> { output = fOut.value; success = true }
+                            is Outcome.Failure -> { output = "ERROR: ${fOut.reason}"; success = false }
+                        }
                     }
-                    is Outcome.Failure -> {
-                        success = false
-                        output = "ERROR: ${outcome.reason}"
+                    isKimiLegacyCall -> {
+                        // Moonshot 旧版 builtin_function：客户端原样回传 arguments，由服务端代搜
+                        output = call.argumentsJson
+                        success = true
+                    }
+                    else -> {
+                        val outcome = toolExecutor.executeFunctionCall(FunctionCall(call.name, args), context)
+                        when (outcome) {
+                            is Outcome.Success -> {
+                                success = outcome.value.success
+                                output = outcome.value.output.ifBlank { outcome.value.error.orEmpty() }
+                                hits = (outcome.value.structuredData as? List<*>)
+                                    ?.filterIsInstance<SearchResultItem>()
+                                    ?.map { ToolHit(it.title, it.url, it.snippet) }
+                                    ?: emptyList()
+                                toolImages = outcome.value.images
+                                imageCredits = outcome.value.imageCredits
+                            }
+                            is Outcome.Failure -> {
+                                success = false
+                                output = "ERROR: ${outcome.reason}"
+                            }
+                        }
                     }
                 }
                 onToken(encodeToolPartMarker(running.copy(
@@ -287,10 +321,8 @@ class CloudChatService(
                     images = toolImages
                 )) + "\n\n")
                 history.add(CloudMsg("tool", output, toolCallId = call.id))
-                // 中途看图（完善版）：
-                // 1) 会话级去重，同一张图只注入一次；2) 带 imageCredits，模型能引用来源；
-                // 3) 用明确的"工具图片上下文"标记，不再伪装成用户自己发的图污染对话；
-                // 4) 模型不支持 vision 时降级成纯文字 note，不白耗 token。
+                // 注意：OpenAI / Kimi 要求 assistant(tool_calls) 后所有 role=tool 回复连续紧跟，
+                // 图片上下文 user 消息必须先缓存，等本轮所有 tool 消息都追加完后再统一注入。
                 if (toolImages.isNotEmpty()) {
                     val fresh = toolImages.filter { injectedImages.add(it) }
                     val picked = fresh.take(MAX_TOOL_IMAGES)
@@ -300,26 +332,26 @@ class CloudChatService(
                             val credits = imageCredits.take(picked.size)
                                 .filter { it.isNotBlank() }.distinct().joinToString("；")
                             val creditLine = if (credits.isNotBlank()) "\n图片来源/许可：$credits" else ""
-                            history.add(CloudMsg(
+                            deferredImageNotes.add(CloudMsg(
                                 "user",
-                                "[工具图片上下文 · 非用户消息] 以下是「${call.name}」工具检索到的图片，" +
-                                    "请结合图片内容回答，引用时注明来源。$creditLine",
+                                "[工具图片上下文 · 非用户消息] 以下是「${call.name}」工具生成/检索到的图片（已在聊天卡片里直接展示给用户，不要在正文重复贴本地路径）。" +
+                                    "请结合图片内容简要回应，说明图片特点或下一步建议。$creditLine",
                                 images = dataUrls
                             ))
                         }
                     } else if (picked.isNotEmpty()) {
-                        // 纯文本模型：只告知有图及来源，引导模型让用户查看或描述，不注入图片字段。
                         val credits = imageCredits.take(picked.size)
                             .filter { it.isNotBlank() }.distinct().joinToString("；")
                         val creditLine = if (credits.isNotBlank()) " 来源：$credits" else ""
-                        history.add(CloudMsg(
+                        deferredImageNotes.add(CloudMsg(
                             "user",
-                            "[工具图片上下文 · 非用户消息] 工具「${call.name}」已检索到 ${picked.size} 张图片，已在聊天里显示为图片卡片，" +
-                                "但当前模型不支持看图。若回答需要图片信息，请请用户查看卡片或描述内容。$creditLine"
+                            "[工具图片上下文 · 非用户消息] 工具「${call.name}」已生成/检索到 ${picked.size} 张图片，已在聊天里显示为图片卡片，" +
+                                "但当前模型不支持看图。$creditLine"
                         ))
                     }
                 }
             }
+            history.addAll(deferredImageNotes)
             rounds++
 
             // 撞到当前上限：询问用户是否继续检索，而不是直接强制结束。

@@ -139,6 +139,44 @@ class ToolBootstrap(
             }
         }
 
+        // 高德 Web 服务只读三件套（默认关闭，需在工具选项填 Web 服务 Key 后手动开启）
+        okCount += safeRegister("AmapWeatherTool") {
+            registry.register(com.aibox.domain.tool.builtin.amap.AmapWeatherTool(toolSettingsRepository))
+        }
+        okCount += safeRegister("AmapSearchPoiTool") {
+            registry.register(com.aibox.domain.tool.builtin.amap.AmapSearchPoiTool(toolSettingsRepository))
+        }
+        okCount += safeRegister("AmapGeocodeTool") {
+            registry.register(com.aibox.domain.tool.builtin.amap.AmapGeocodeTool(toolSettingsRepository))
+        }
+
+        // 云端生图 / 改图（ADVANCED 需确认；读取与生图页共享的默认生图配置）
+        val cloudImageSettings = com.aibox.domain.cloud.image.CloudImageSettings(
+            appContext,
+            com.aibox.data.repo.CloudModelRepository(appContext)
+        )
+        val cloudImageClient = com.aibox.domain.cloud.image.CloudImageClient(appContext)
+        okCount += safeRegister("GenerateImageTool") {
+            registry.register(com.aibox.domain.tool.builtin.imagegen.GenerateImageTool(appContext, cloudImageSettings, toolSettingsRepository, cloudImageClient))
+        }
+        okCount += safeRegister("EditImageTool") {
+            registry.register(com.aibox.domain.tool.builtin.imagegen.EditImageTool(appContext, cloudImageSettings, toolSettingsRepository, cloudImageClient))
+        }
+
+        // ZChat（巨信）：只读查询 + 发消息/发巨博（确认）+ 多文件小程序工程（默认全部关闭，需账号密码）
+        okCount += safeRegister("ZChatQueryTool") {
+            registry.register(com.aibox.domain.tool.builtin.zchat.ZChatQueryTool(appContext, toolSettingsRepository))
+        }
+        okCount += safeRegister("ZChatSendMessageTool") {
+            registry.register(com.aibox.domain.tool.builtin.zchat.ZChatSendMessageTool(appContext, toolSettingsRepository))
+        }
+        okCount += safeRegister("ZChatJuboPublishTool") {
+            registry.register(com.aibox.domain.tool.builtin.zchat.ZChatJuboPublishTool(appContext, toolSettingsRepository))
+        }
+        okCount += safeRegister("ZChatMiniAppTool") {
+            registry.register(com.aibox.domain.tool.builtin.zchat.ZChatMiniAppTool(appContext, toolSettingsRepository))
+        }
+
         failCount = EXPECTED_BUILTIN_TOOLS - okCount
         if (failCount == 0) {
             LogSystem.info(TAG, "ToolBootstrap: $okCount builtin tools registered")
@@ -165,8 +203,8 @@ class ToolBootstrap(
     companion object {
         private const val TAG = "aibox.tool.bootstrap"
 
-        /** 当前已实现工具数：8 基础 + 9 高级 = 17（GitHub 只读/写/shell 三件套计入）。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 17
+        /** 当前已实现工具数：原 17 + Amap 3 + 云端生图/改图 2 + ZChat 4 = 26。 */
+        private const val EXPECTED_BUILTIN_TOOLS = 26
     }
 }
 

@@ -112,8 +112,8 @@ class ToolRegistry(
             val autoConfirm = toolSettingsRepository.isAutoConfirmed(toolId)
             if (!autoConfirm) {
                 val confirmed = context.confirmCallback(
-                    "确认执行 ${tool.displayName}?\n参数: ${formatParams(params)}",
-                    params
+                    "确认执行 ${tool.displayName}?",
+                    redactedParamMap(params)
                 )
                 if (!confirmed) {
                     LogSystem.info(TAG, "User declined to execute $toolId")
@@ -126,7 +126,7 @@ class ToolRegistry(
         }
 
         // 3. 执行（带耗时统计 + 异常兜底）
-        LogSystem.info(TAG, "Executing tool $toolId with params: $params")
+        LogSystem.info(TAG, "Executing tool $toolId with params: ${redactedParamMap(params)}")
         val startTime = System.currentTimeMillis()
         return try {
             val result = tool.execute(params, context)
@@ -141,10 +141,15 @@ class ToolRegistry(
         }
     }
 
-    /** 把参数 map 格式化为可读字符串（用于确认弹窗展示）。 */
-    private fun formatParams(params: Map<String, Any>): String {
-        if (params.isEmpty()) return "(无参数)"
-        return params.entries.joinToString(", ") { "${it.key}=${it.value}" }
+    /** 参数脱敏 + 长文本截断（用于确认弹窗与运行日志，防泄露密码并防大段代码撑爆卡片）。 */
+    private fun redactedParamMap(params: Map<String, Any>): Map<String, Any> {
+        if (params.isEmpty()) return params
+        return params.mapValues { (k, v) ->
+            if (isSensitiveToolOptionKey(k)) "***" else {
+                val s = v.toString()
+                if (s.length > 600) s.take(600) + "…（共 ${s.length} 字，已截断预览）" else v
+            }
+        }
     }
 
     companion object {

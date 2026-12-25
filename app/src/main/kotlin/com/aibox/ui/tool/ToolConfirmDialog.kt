@@ -124,7 +124,7 @@ fun ToolConfirmDialog(
                                 )
                                 Spacer(Modifier.width(DesignTokens.spacing8))
                                 Text(
-                                    text = formatParamValue(entry.value),
+                                    text = formatParamValue(entry.key, entry.value),
                                     style = Type.bodySmall,
                                     color = Colors.onSurface
                                 )
@@ -180,9 +180,10 @@ fun ToolConfirmDialog(
 }
 
 /** 把参数值格式化为可读字符串：String 加引号，其它原样 toString。 */
-private fun formatParamValue(value: Any): String = when (value) {
-    is String -> "\"$value\""
-    else -> value.toString()
+private fun formatParamValue(key: String, value: Any): String {
+    if (com.aibox.domain.tool.isSensitiveToolOptionKey(key)) return "\"••••••\""
+    val raw = if (value is String) "\"$value\"" else value.toString()
+    return if (raw.length > 900) raw.take(900) + "…（共 ${raw.length} 字）" else raw
 }
 
 /** 单个参数行预估高度（dp），用于限制 LazyColumn 高度避免参数过多撑爆 dialog。 */

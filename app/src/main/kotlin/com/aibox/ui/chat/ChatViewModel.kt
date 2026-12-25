@@ -193,6 +193,59 @@ class ChatViewModel : ViewModel() {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, "当前作用于：全部共用工具")
 
+    /** 聊天页联网面板展示信息：区分「模型自带联网（官方 API）」与「联网搜索（App 搜索工具）」。 */
+    data class NetworkUiInfo(
+        val nativeSupported: Boolean = false,
+        val nativeEnabled: Boolean = false,
+        val nativeLabel: String = "",
+        val nativeBilling: String = "",
+        val appEngineLabel: String = "DuckDuckGo"
+    )
+
+    val networkUiInfo: StateFlow<NetworkUiInfo> = kotlinx.coroutines.flow.combine(
+        activeCloudModelFlow,
+        settings.cloudConfig,
+        container.toolSettingsRepository.optionsFlow("web_search")
+    ) { isCloud, cfg, opts ->
+        val kind = if (isCloud) com.aibox.domain.cloud.NativeWebSearch.detect(cfg.baseUrl, cfg.model) else null
+        val engineLabel = when (opts["default_engine"] ?: "auto") {
+            "tavily" -> "Tavily"
+            "exa" -> "Exa"
+            "duckduckgo" -> "DuckDuckGo"
+            else -> "自动（优先 DuckDuckGo，Tavily/Exa 备用）"
+        }
+        NetworkUiInfo(
+            nativeSupported = kind != null,
+            nativeEnabled = kind != null && cfg.builtinWebSearch,
+            nativeLabel = kind?.shortLabel ?: "",
+            nativeBilling = kind?.billingNote.orEmpty(),
+            appEngineLabel = engineLabel
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, NetworkUiInfo())
+
+    /** 切换官方原生联网（写回当前生效 CloudConfig 及对应激活 profile，不开关 App 本地工具集）。 */
+    fun setNativeWebSearch(on: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                val cur = settings.cloudConfig.first()
+                if (on) {
+                    val kind = com.aibox.domain.cloud.NativeWebSearch.detect(cur.baseUrl, cur.model)
+                    if (kind == null) {
+                        LogSystem.warn("aibox.tool", "native web unsupported for ${cur.model} at ${cur.baseUrl}, ignore")
+                        return@launch
+                    }
+                }
+                settings.saveCloud(cur.copy(builtinWebSearch = on))
+                val activeId = container.cloudModelRepository.activeId.first()
+                if (activeId > 0L) {
+                    container.cloudModelRepository.get(activeId)?.let { p ->
+                        container.cloudModelRepository.upsert(p.copy(builtinWebSearch = on))
+                    }
+                }
+            }.onFailure { LogSystem.warn("aibox.tool", "setNativeWebSearch failed: ${it.message}") }
+        }
+    }
+
     /** 输入区「联网」三态循环：关 → 阅读 → 搜索 → 关。 */
     fun cycleNetworkMode() {
         val current = com.aibox.domain.tool.NetworkMode.fromEnabled(enabledToolIds.value)
@@ -209,6 +262,8 @@ class ChatViewModel : ViewModel() {
             val scope = if (isCloud) com.aibox.domain.tool.ToolScope.CLOUD else com.aibox.domain.tool.ToolScope.LOCAL
             runCatching {
                 container.toolSettingsRepository.setToolsEnabled(mode.applyTo(enabledToolIds.value), scope, onlyIfOverride = true)
+                // 选择 App 联网通道时同步关闭模型自带联网，两条通道互斥清晰
+                if (settings.cloudConfig.first().builtinWebSearch) setNativeWebSearch(false)
             }
                 .onSuccess { LogSystem.info("aibox.tool", "network mode -> ${mode.name} (${mode.label}) scope=$scope") }
                 .onFailure { LogSystem.warn("aibox.tool", "setNetworkMode failed: ${it.message}") }

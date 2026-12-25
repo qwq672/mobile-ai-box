@@ -307,7 +307,7 @@ private fun ProcessDetailSheet(
                             color = dim
                         )
                         if (part.images.isNotEmpty()) {
-                            ImageThumbGrid(part.images, part.imageCredits)
+                            ImageThumbGrid(part.images, part.imageCredits, large = part.toolId == "generate_image" || part.toolId == "edit_image")
                         }
                         if (part.output.isNotBlank()) {
                             SelectionContainer {

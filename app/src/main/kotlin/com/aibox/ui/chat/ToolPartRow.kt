@@ -125,7 +125,7 @@ fun ToolPartRow(part: MsgPart) {
                 DeviceContextCard(part)
 
                 if (part.images.isNotEmpty()) {
-                    ImageThumbGrid(part.images, part.imageCredits)
+                    ImageThumbGrid(part.images, part.imageCredits, large = part.toolId == "generate_image" || part.toolId == "edit_image")
                 }
                 if (hits.isNotEmpty()) {
                     SearchHits(hits)

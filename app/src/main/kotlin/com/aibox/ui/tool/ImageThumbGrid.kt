@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -36,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.aibox.ui.theme.Colors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -48,8 +50,10 @@ import kotlinx.coroutines.withContext
 fun ImageThumbGrid(
     paths: List<String>,
     credits: List<String> = emptyList(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    large: Boolean = false
 ) {
+    val thumbSize = if (large) 188.dp else 88.dp
     if (paths.isEmpty()) return
     var previewPath by remember { mutableStateOf<String?>(null) }
 
@@ -68,8 +72,8 @@ fun ImageThumbGrid(
                 }
                 Box(
                     Modifier
-                        .size(88.dp)
-                        .clip(squircleShape(10.dp))
+                        .size(thumbSize)
+                        .clip(squircleShape(if (large) 14.dp else 10.dp))
                         .clickable { previewPath = path },
                     contentAlignment = Alignment.Center
                 ) {
@@ -96,7 +100,7 @@ fun ImageThumbGrid(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 88.dp).padding(top = 2.dp)
+                        modifier = Modifier.widthIn(max = thumbSize).padding(top = 2.dp)
                     )
                 }
             }
@@ -108,11 +112,15 @@ fun ImageThumbGrid(
             onDismissRequest = { previewPath = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Box(
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            Column(
                 Modifier
                     .fillMaxSize()
-                    .clickable { previewPath = null },
-                contentAlignment = Alignment.Center
+                    .clickable { previewPath = null }
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val full by produceState<Bitmap?>(initialValue = null, path) {
                     value = withContext(Dispatchers.IO) {
@@ -122,14 +130,30 @@ fun ImageThumbGrid(
                 if (full != null) {
                     androidx.compose.foundation.Image(
                         bitmap = full!!.asImageBitmap(),
-                        contentDescription = "图片大图",
+                        contentDescription = "图片大图（点击空白处关闭）",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
                             .padding(16.dp)
                     )
                 } else {
                     Text("图片无法加载", color = Colors.error, textAlign = TextAlign.Center)
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.material3.OutlinedButton(onClick = {
+                        scope.launch {
+                            val r = com.aibox.domain.image.ImageGalleryActions.saveToAlbum(ctx, path)
+                            android.widget.Toast.makeText(ctx, r.getOrNull() ?: r.reasonOrNull() ?: "保存失败", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("保存相册") }
+                    androidx.compose.material3.Button(onClick = {
+                        com.aibox.domain.image.ImageGalleryActions.shareImage(ctx, path)
+                    }) { Text("分享") }
+                    androidx.compose.material3.TextButton(onClick = { previewPath = null }) { Text("关闭") }
                 }
             }
         }

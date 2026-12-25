@@ -206,6 +206,7 @@ fun ChatScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val enabledTools by vm.enabledToolIds.collectAsStateWithLifecycle()
     val networkMode = com.aibox.domain.tool.NetworkMode.fromEnabled(enabledTools)
+    val networkUiInfo by vm.networkUiInfo.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     // 进入会话默认停在最新消息：切换会话时置位，等消息加载出来后一次性瞬时跳到底。
     var pendingJumpToBottom by remember { mutableStateOf(true) }
@@ -406,10 +407,84 @@ fun ChatScreen(
     val ttsReadEnabled by voiceFeatureSettings.ttsReadEnabled
         .collectAsStateWithLifecycle(initialValue = true)
 
+    // v24：当语音识别页首选为云端 HTTP ASR 时，聊天麦克风直接在应用内录音并上传识别回填输入框。
+    var cloudAsrSession by remember { mutableStateOf<com.aibox.domain.audio.AsrSession?>(null) }
+    var cloudAsrBusy by remember { mutableStateOf(false) }
+    val startCloudAsrMic: () -> Unit = mic@{
+        val container = AIBoxApp.instance.container
+        val provider = container.audioProviderRegistry.getAsrProvider(
+            com.aibox.domain.audio.CloudVoiceSettings.CLOUD_ASR_ID
+        ) ?: run {
+            Toast.makeText(context, "云端语音识别引擎未注册", Toast.LENGTH_SHORT).show()
+            return@mic
+        }
+        cloudAsrBusy = false
+        scope.launch {
+            val lang = java.util.Locale.getDefault().toLanguageTag()
+            when (val r = provider.startRecognition(com.aibox.domain.audio.AsrConfig(language = lang))) {
+                is com.aibox.util.outcome.Outcome.Failure -> {
+                    Toast.makeText(context, r.reason, Toast.LENGTH_LONG).show()
+                }
+                is com.aibox.util.outcome.Outcome.Success -> {
+                    cloudAsrSession = r.value
+                    Toast.makeText(context, "云端录音中…说完再次点击麦克风结束并识别", Toast.LENGTH_SHORT).show()
+                    try {
+                        r.value.partialResults.collect { text ->
+                            if (text.isNotBlank()) voiceText = text
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Toast.makeText(context, "云端语音识别失败：${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        cloudAsrSession = null
+                        cloudAsrBusy = false
+                    }
+                }
+            }
+        }
+    }
+    val cloudMicPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startCloudAsrMic()
+        else Toast.makeText(context, "云端语音识别需要麦克风权限（RECORD_AUDIO）", Toast.LENGTH_SHORT).show()
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            runCatching { cloudAsrSession?.stop() }
+            cloudAsrSession = null
+        }
+    }
+
     val requestMic: () -> Unit = mic@{
         if (!voiceInputEnabled) {
             Toast.makeText(context, "语音输入已关闭，可在供应商配置页开启「语音输入与朗读」", Toast.LENGTH_SHORT).show()
             return@mic
+        }
+        val isCloudAsrPreferred = AIBoxApp.instance.container.audioProviderRegistry.preferredAsrId ==
+            com.aibox.domain.audio.CloudVoiceSettings.CLOUD_ASR_ID
+        if (isCloudAsrPreferred) {
+            when {
+                cloudAsrBusy -> {
+                    Toast.makeText(context, "正在识别中，请稍候…", Toast.LENGTH_SHORT).show()
+                    return@mic
+                }
+                cloudAsrSession != null -> {
+                    cloudAsrBusy = true
+                    runCatching { cloudAsrSession?.stop() }
+                    Toast.makeText(context, "录音结束，正在上传识别…", Toast.LENGTH_SHORT).show()
+                    return@mic
+                }
+                else -> {
+                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, android.Manifest.permission.RECORD_AUDIO
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (granted) startCloudAsrMic()
+                    else cloudMicPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                    return@mic
+                }
+            }
         }
         val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -899,6 +974,12 @@ fun ChatScreen(
                         networkMode = networkMode,
                         onThinkingChange = { vm.setThinkingLevel(it) },
                         onNetworkChange = { vm.setNetworkMode(it) },
+                        nativeWebActive = networkUiInfo.nativeEnabled,
+                        nativeWebSupported = networkUiInfo.nativeSupported,
+                        nativeWebLabel = networkUiInfo.nativeLabel,
+                        nativeWebBilling = networkUiInfo.nativeBilling,
+                        appEngineLabel = networkUiInfo.appEngineLabel,
+                        onNativeWebChange = { vm.setNativeWebSearch(it) },
                         onOpenModels = onOpenModels,
                         modifier = Modifier.graphicsLayer {
                             alpha = composerProgress
@@ -1085,6 +1166,29 @@ fun ChatScreen(
                 TextButton(onClick = { networkDialog = false }) { Text("完成") }
             }
         ) {
+            if (networkUiInfo.nativeSupported) {
+                Text(
+                    "模型自带联网（官方 API）",
+                    fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                )
+                SheetRadioRow(
+                    label = "模型自带联网 · ${networkUiInfo.nativeLabel}",
+                    selected = networkUiInfo.nativeEnabled,
+                    onClick = {
+                        vm.setNativeWebSearch(true)
+                        networkDialog = false
+                    }
+                )
+                Text(networkUiInfo.nativeBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            }
+            Text(
+                "联网搜索（App 搜索工具） · 当前引擎：${networkUiInfo.appEngineLabel}",
+                fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            )
             listOf(
                 com.aibox.domain.tool.NetworkMode.OFF to "离线（关闭搜索与网页读取）",
                 com.aibox.domain.tool.NetworkMode.READ to "仅链接（只读取你给的网页）",
@@ -1092,7 +1196,7 @@ fun ChatScreen(
             ).forEach { (mode, label) ->
                 SheetRadioRow(
                     label = label,
-                    selected = networkMode == mode,
+                    selected = !networkUiInfo.nativeEnabled && networkMode == mode,
                     onClick = {
                         vm.setNetworkMode(mode)
                         networkDialog = false
@@ -2529,6 +2633,12 @@ private fun Composer(
     networkMode: NetworkMode = NetworkMode.OFF,
     onThinkingChange: (String) -> Unit = {},
     onNetworkChange: (NetworkMode) -> Unit = {},
+    nativeWebActive: Boolean = false,
+    nativeWebSupported: Boolean = false,
+    nativeWebLabel: String = "",
+    nativeWebBilling: String = "",
+    appEngineLabel: String = "DuckDuckGo",
+    onNativeWebChange: (Boolean) -> Unit = {},
     onOpenModels: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -2640,11 +2750,11 @@ private fun Composer(
                         thinkingLevel = thinkingLevel,
                         onClick = { capsuleOpen = true }
                     )
-                    if (networkMode != NetworkMode.OFF) {
+                    if (networkMode != NetworkMode.OFF || nativeWebActive) {
                         Spacer(Modifier.width(6.dp))
                         Box(
                             Modifier
-                                .widthIn(max = 64.dp)
+                                .widthIn(max = 76.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f))
                                 .clickable { capsuleOpen = true }
@@ -2652,7 +2762,7 @@ private fun Composer(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                networkMode.label,
+                                if (nativeWebActive) "原生联网" else networkMode.label,
                                 fontFamily = FontFamily.SansSerif,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2720,8 +2830,27 @@ private fun Composer(
                 Modifier.padding(vertical = 6.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
             )
+            if (nativeWebSupported) {
+                Text(
+                    "模型自带联网（官方 API）",
+                    fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                SheetRadioRow(
+                    label = "模型自带联网 · $nativeWebLabel",
+                    selected = nativeWebActive,
+                    onClick = {
+                        onNativeWebChange(true)
+                        capsuleOpen = false
+                    }
+                )
+                if (nativeWebActive && nativeWebBilling.isNotBlank()) {
+                    Text(nativeWebBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            }
             Text(
-                "联网方式",
+                "联网方式（App 搜索工具） · 引擎：$appEngineLabel",
                 fontFamily = FontFamily.SansSerif,
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2734,8 +2863,9 @@ private fun Composer(
             ).forEach { (mode, label) ->
                 SheetRadioRow(
                     label = label,
-                    selected = networkMode == mode,
+                    selected = !nativeWebActive && networkMode == mode,
                     onClick = {
+                        if (nativeWebActive) onNativeWebChange(false)
                         onNetworkChange(mode)
                         capsuleOpen = false
                     }

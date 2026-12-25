@@ -471,7 +471,27 @@ fun CloudModelEditScreen(
             CapabilitySwitch("支持图片输入（多模态）", vision) { vision = it }
             Text("已接通真实图片输入链路；非视觉模型请勿开启。", fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             CapabilitySwitch("支持音频输入（暂未接入，仅记录）", audio) { audio = it }
-            CapabilitySwitch("供应商自带联网（暂未接入，仅记录）", builtinWeb) { builtinWeb = it }
+            val nativeKind = remember(baseUrl, modelIds, modelInput) {
+                com.aibox.domain.cloud.NativeWebSearch.detectAny(baseUrl, (modelIds + listOf(modelInput)).filter { it.isNotBlank() })
+                    ?: com.aibox.domain.cloud.NativeWebSearch.detectForHostHint(baseUrl)
+            }
+            if (nativeKind != null) {
+                CapabilitySwitch("模型自带联网（官方 API）", builtinWeb) { builtinWeb = it }
+                Text(
+                    if (builtinWeb) {
+                        "已接通：${nativeKind.detailLabel}。${nativeKind.billingNote}；开启后请求会自动关闭本地同名 web_search 工具防冲突（DeepSeek 等不支持模型会自动跳过）。"
+                    } else "已接通真实参数（${nativeKind.detailLabel}）。开启后走官方原生联网；也可在聊天页「联网」面板临时切换。",
+                    fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
+                    color = if (builtinWeb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                CapabilitySwitch("模型自带联网（仅支持 Kimi / 通义 DashScope / 智谱）", checked = false, enabled = false) {}
+                Text(
+                    "当前 Base URL 不属于已接通原生联网的三家官方接口（不支持厂商绝不虚标原生联网）。请用下方「联网搜索（App 搜索工具）」获取网页信息。",
+                    fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             CapabilitySwitch("供应商自带 URL 阅读（暂未接入，仅记录）", builtinUrl) { builtinUrl = it }
 
             // 折叠高级项：余额路径 / 低额提醒 / 上下文窗口与提醒
@@ -546,7 +566,7 @@ fun CloudModelEditScreen(
                                     protocol = protocol.id,
                                     supportsVision = vision,
                                     supportsAudio = audio,
-                                    builtinWebSearch = builtinWeb,
+                                    builtinWebSearch = builtinWeb && nativeKind != null,
                                     builtinUrlReader = builtinUrl,
                                     providerId = providerId,
                                     providerName = displayProvider,
@@ -617,12 +637,12 @@ fun CloudModelEditScreen(
 }
 
 @Composable
-private fun CapabilitySwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun CapabilitySwitch(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, fontFamily = FontFamily.SansSerif, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Text(title, fontFamily = FontFamily.SansSerif, fontSize = 13.sp, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }

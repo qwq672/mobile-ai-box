@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,18 +18,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,11 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aibox.AIBoxApp
+import com.aibox.domain.audio.CloudVoiceSettings
 import com.aibox.infra.plugin.FieldType
 import com.aibox.infra.plugin.SettingField
 import com.aibox.infra.plugin.SettingOption
@@ -55,9 +62,8 @@ import com.aibox.ui.theme.DesignTokens
 import com.aibox.ui.theme.Type
 
 /**
- * 语音识别页（D1）。
- * 布局：TopAppBar + "语言" + "录音"（大圆形按钮）+ "识别结果"（复制 / 清空）。
- * 录音权限用 [ActivityResultContracts.RequestPermission] 运行时申请。
+ * 语音识别页（D1 + v24 云端 HTTP ASR）：支持系统识别与云端 `/audio/transcriptions` 识别。
+ * 长报错以页面内错误卡完整展示并支持复制，不再一闪而过。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,11 +77,9 @@ fun AsrScreen(
     val providers by vm.providers.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val isCloud = ui.providerId == CloudVoiceSettings.CLOUD_ASR_ID
     val providerOptions = providers.map {
-        SettingOption(
-            it.id,
-            it.displayName + if (it.available) "" else "（不可用）"
-        )
+        SettingOption(it.id, it.displayName + if (it.available) "" else "（不可用）")
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -85,12 +89,7 @@ fun AsrScreen(
         else Toast.makeText(context, "需要录音权限才能进行语音识别", Toast.LENGTH_SHORT).show()
     }
 
-    LaunchedEffect(ui.error) {
-        ui.error?.let {
-            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
-            vm.clearError()
-        }
-    }
+    LaunchedEffect(Unit) { vm.refreshCloudSources() }
 
     Scaffold(
         topBar = {
@@ -109,32 +108,80 @@ fun AsrScreen(
             contentPadding = PaddingValues(vertical = DesignTokens.spacing16),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
         ) {
-            if (providerOptions.size > 1) {
+            item {
+                UnifiedSection(title = "识别引擎", showTopDivider = false) {
+                    UnifiedDropdown(
+                        field = SettingField(
+                            key = "asr_provider",
+                            type = FieldType.DROPDOWN,
+                            title = "语音识别引擎",
+                            description = "选择后持久化为首选引擎，聊天麦克风也会同步使用",
+                            defaultValue = ui.providerId,
+                            options = providerOptions
+                        ),
+                        value = ui.providerId,
+                        onValueChange = vm::selectProvider
+                    )
+                }
+            }
+
+            if (isCloud) {
                 item {
-                    UnifiedSection(title = "识别引擎", showTopDivider = false) {
+                    UnifiedSection(title = "云端识别配置") {
                         UnifiedDropdown(
                             field = SettingField(
-                                key = "asr_provider",
+                                key = "asr_cloud_profile",
                                 type = FieldType.DROPDOWN,
-                                title = "语音识别引擎",
-                                description = if (ui.available) "当前引擎可用" else "当前引擎不可用，将提示原因",
-                                defaultValue = ui.providerId,
-                                options = providerOptions
+                                title = "来源供应商（复用模型页已填 Key）",
+                                description = "支持 OpenAI whisper-1 或硅基流动 SenseVoiceSmall",
+                                defaultValue = ui.cloudProfileId.toString(),
+                                options = listOf(SettingOption("0", "自动选择（优先硅基流动，其次其他）")) +
+                                    ui.cloudSources.map { SettingOption(it.id.toString(), it.label) }
                             ),
-                            value = ui.providerId,
-                            onValueChange = vm::selectProvider
+                            value = ui.cloudProfileId.toString(),
+                            onValueChange = { vm.selectCloudProfile(it.toLongOrNull() ?: 0L) }
                         )
+                        Column(modifier = Modifier.padding(horizontal = DesignTokens.spacing16)) {
+                            OutlinedTextField(
+                                value = ui.cloudModel,
+                                onValueChange = vm::setCloudModel,
+                                label = { Text("ASR 模型", fontFamily = FontFamily.SansSerif) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ui.suggestedModels.forEach { m ->
+                                    FilterChip(
+                                        selected = ui.cloudModel == m,
+                                        onClick = { vm.setCloudModel(m) },
+                                        label = { Text(m, fontSize = Type.labelSmall.fontSize, fontFamily = FontFamily.SansSerif) }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "非流式识别说明：点击开始后说话，说完点击停止，App 将录音封装 WAV 上传识别。硅基 SenseVoiceSmall 只上传 file+model 两个字段；其余返回具体错误信息。",
+                                style = Type.bodySmall,
+                                color = Colors.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(DesignTokens.spacing4))
+                        }
                     }
                 }
             }
+
             item {
-                UnifiedSection(title = "语言", showTopDivider = providerOptions.size <= 1) {
+                UnifiedSection(title = "语言") {
                     UnifiedDropdown(
                         field = SettingField(
                             key = "asr_language",
                             type = FieldType.DROPDOWN,
                             title = "识别语言",
                             description = if (ui.providerId.isEmpty()) "无可用 provider"
+                                else if (isCloud && ui.cloudModel.contains("SenseVoice", true)) "SenseVoice 按模型自动判别语言"
                                 else "Provider: ${ui.providerId}",
                             defaultValue = ui.language,
                             options = LANGUAGE_OPTIONS
@@ -165,7 +212,7 @@ fun AsrScreen(
                                 }
                             },
                             modifier = Modifier.size(96.dp),
-                            enabled = ui.available
+                            enabled = ui.available && !ui.isTranscribing
                         ) {
                             Icon(
                                 imageVector = if (ui.isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
@@ -175,8 +222,9 @@ fun AsrScreen(
                         }
                         Text(
                             text = when {
-                                !ui.available -> "当前设备不支持语音识别"
-                                ui.isListening -> "正在聆听…（点击停止）"
+                                !ui.available -> "当前引擎不可用"
+                                ui.isTranscribing -> "正在上传并识别中，请稍候…"
+                                ui.isListening -> "正在录音…（说完点击停止）"
                                 else -> "点击开始录音"
                             },
                             style = Type.bodyMedium,
@@ -185,6 +233,33 @@ fun AsrScreen(
                     }
                 }
             }
+
+            if (ui.error != null) {
+                item {
+                    UnifiedSection(title = "错误详情") {
+                        UnifiedCard(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.spacing16),
+                            tone = UnifiedCardTone.SURFACE_LOW
+                        ) {
+                            Text(
+                                text = ui.error.orEmpty(),
+                                style = Type.bodySmall,
+                                color = Colors.error
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row {
+                                TextButton(onClick = {
+                                    clipboard.setText(AnnotatedString(ui.error.orEmpty()))
+                                    Toast.makeText(context, "已复制完整报错", Toast.LENGTH_SHORT).show()
+                                }) { Text("复制报错") }
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = vm::clearError) { Text("关闭") }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 UnifiedSection(title = "识别结果") {
                     UnifiedCard(

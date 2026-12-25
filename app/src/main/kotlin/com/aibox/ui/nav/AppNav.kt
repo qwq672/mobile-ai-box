@@ -522,7 +522,8 @@ private fun MainNav() {
                     }
                     ToolSettingsScreen(
                         onBack = { nav.popBackStack() },
-                        initialScope = sc
+                        initialScope = sc,
+                        onOpenImageGen = { nav.navigate(Dest.ImageGen.route) }
                     )
                 }
                 composable("provider_add") {

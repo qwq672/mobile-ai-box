@@ -41,7 +41,7 @@ class ToolExecutor(
         functionCall: FunctionCall,
         context: ToolContext
     ): Outcome<ToolResult> {
-        LogSystem.debug(TAG, "executeFunctionCall: name=${functionCall.name}, args=${functionCall.arguments}")
+        LogSystem.debug(TAG, "executeFunctionCall: name=${functionCall.name}, argKeys=${functionCall.arguments.keys}")
         return registry.execute(functionCall.name, functionCall.arguments, context)
     }
 

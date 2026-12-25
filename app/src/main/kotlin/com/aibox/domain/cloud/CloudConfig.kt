@@ -71,11 +71,12 @@ data class CloudMsg(
     val images: List<String> = emptyList()
 )
 
-/** 模型返回的一次工具调用。 */
+/** 模型返回的一次工具调用（type 通常为 function；Moonshot 旧版内置工具可能为 builtin_function）。 */
 data class CloudToolCall(
     val id: String,
     val name: String,
-    val argumentsJson: String
+    val argumentsJson: String,
+    val type: String = "function"
 )
 
 /** 一轮流式请求的汇总结果。 */
