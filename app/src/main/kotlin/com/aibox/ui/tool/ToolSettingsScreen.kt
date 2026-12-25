@@ -1,4 +1,5 @@
 package com.aibox.ui.tool
+import com.aibox.ui.theme.squircleShape
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -105,7 +106,7 @@ import com.aibox.ui.components.unified.AIBoxSheet
 @Composable
 fun ToolSettingsScreen(
     onBack: () -> Unit,
-    initialScope: ToolScope = ToolScope.SHARED,
+    initialScope: ToolScope? = null,
     onOpenImageGen: () -> Unit = {},
     vm: ToolSettingsViewModel = viewModel(
         factory = ToolSettingsViewModelFactory(
@@ -133,8 +134,20 @@ fun ToolSettingsScreen(
         ToolScope.LOCAL -> scopeState.localOverride != null
     }
 
+    // initialScope 为 null（从底部 Tab 默认进入）时，自动跟随当前聊天生效模型的作用域，避免在「共用」里改了开关模型却收不到。
+    val autoScope by androidx.compose.runtime.produceState<ToolScope?>(initialValue = null) {
+        val isCloud = runCatching { AIBoxApp.instance.container.inferenceEngine.isCloudActive() }.getOrDefault(false)
+        value = if (isCloud) ToolScope.CLOUD else ToolScope.LOCAL
+    }
+    var autoScopeApplied by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(initialScope) {
-        vm.setScope(initialScope)
+        if (initialScope != null) vm.setScope(initialScope)
+    }
+    androidx.compose.runtime.LaunchedEffect(autoScope, initialScope) {
+        if (initialScope == null && autoScope != null && !autoScopeApplied) {
+            vm.setScope(autoScope!!)
+            autoScopeApplied = true
+        }
     }
     val groups = remember(tools, query) { groupTools(tools, query) }
     val detailTool = detailToolId?.let { id -> tools.firstOrNull { it.id == id } }
@@ -184,12 +197,44 @@ fun ToolSettingsScreen(
                 Column {
                     val effectiveCount = tools.count { it.id in effectiveIds }
                     when (scope) {
-                        ToolScope.SHARED -> Text(
-                            text = "已启用 $effectiveCount / ${tools.size} 个工具 · 作为未单独定制模型的默认配置",
-                            fontFamily = FontFamily.SansSerif,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        ToolScope.SHARED -> {
+                            Text(
+                                text = "已启用 $effectiveCount / ${tools.size} 个工具 · 作为未单独定制模型的默认配置",
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (scopeState.cloudOverride != null || scopeState.localOverride != null) {
+                                val which = buildList {
+                                    if (scopeState.cloudOverride != null) add("云端模型")
+                                    if (scopeState.localOverride != null) add("本地模型")
+                                }.joinToString("、")
+                                Spacer(Modifier.heightIn(8.dp))
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = squircleShape(14.dp),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                ) {
+                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                        Text(
+                                            "注意：$which 当前使用独立工具列表，在「共用」页改动开关不会直接同步给它们。",
+                                            fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Row(Modifier.padding(top = 4.dp)) {
+                                            TextButton(onClick = { vm.syncSharedToOverrides() }) {
+                                                Text("把共用开关同步过去", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            TextButton(onClick = { vm.resetAllOverrides() }) {
+                                                Text("全部恢复跟随共用", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         ToolScope.CLOUD, ToolScope.LOCAL -> Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()

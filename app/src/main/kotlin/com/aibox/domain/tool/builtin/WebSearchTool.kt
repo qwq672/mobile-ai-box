@@ -1,5 +1,6 @@
 package com.aibox.domain.tool.builtin
 
+import com.aibox.data.repo.CloudModelRepository
 import com.aibox.data.repo.SettingsRepository
 import com.aibox.domain.tool.ParamSpec
 import com.aibox.domain.tool.ParamType
@@ -60,7 +61,8 @@ import java.util.concurrent.TimeUnit
  */
 class WebSearchTool(
     private val settingsRepository: SettingsRepository,
-    private val toolSettingsRepository: ToolSettingsRepository
+    private val toolSettingsRepository: ToolSettingsRepository,
+    private val cloudModelRepository: CloudModelRepository? = null
 ) : Tool {
     override val id: String = "web_search"
     override val displayName: String = "联网搜索"
@@ -78,6 +80,7 @@ class WebSearchTool(
             defaultValue = "auto",
             choices = listOf(
                 ToolOptionChoice("auto", "自动"),
+                ToolOptionChoice("deepseek", "DeepSeek 官方搜索"),
                 ToolOptionChoice("duckduckgo", "DuckDuckGo"),
                 ToolOptionChoice("tavily", "Tavily"),
                 ToolOptionChoice("exa", "Exa")
@@ -89,6 +92,20 @@ class WebSearchTool(
             description = "免费、无需 key；作为兜底服务商建议保持开启",
             type = ToolOptionType.BOOLEAN,
             defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "enable_deepseek",
+            title = "启用 DeepSeek 官方搜索",
+            description = "复用模型页 DeepSeek API Key 调官方 /v1/tools/search，按成功次数计费；自动模式优先于 DuckDuckGo",
+            type = ToolOptionType.BOOLEAN,
+            defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "deepseek_api_key",
+            title = "DeepSeek API Key",
+            description = "留空自动复用「模型」页已配置的 DeepSeek API Key（与 URL 阅读器互通）",
+            type = ToolOptionType.TEXT,
+            defaultValue = ""
         ),
         ToolOptionSpec(
             key = "enable_tavily",
@@ -147,8 +164,8 @@ class WebSearchTool(
             ParamSpec(
                 name = "search_engine",
                 type = ParamType.STRING,
-                description = "搜索引擎: auto / tavily / exa / duckduckgo；不传则用设置里的默认引擎",
-                enum = listOf("auto", "tavily", "exa", "duckduckgo")
+                description = "搜索引擎: auto / deepseek / tavily / exa / duckduckgo；不传则用设置里的默认引擎",
+                enum = listOf("auto", "deepseek", "tavily", "exa", "duckduckgo")
             )
         )
     )
@@ -180,6 +197,7 @@ class WebSearchTool(
             LogSystem.info(TAG, "WebSearch: query='$query', engine=$engine, max=$maxResults")
 
             val results = when (engine) {
+                "deepseek" -> searchWithDeepSeek(query, maxResults)
                 "tavily" -> searchWithTavily(query, maxResults)
                 "exa" -> searchWithExa(query, maxResults)
                 "duckduckgo" -> searchWithDuckDuckGo(query, maxResults)
@@ -228,6 +246,7 @@ class WebSearchTool(
         fun on(key: String) = opts[key]?.trim()?.lowercase() != "false"
         return buildSet {
             if (on("enable_duckduckgo")) add("duckduckgo")
+            if (on("enable_deepseek")) add("deepseek")
             if (on("enable_tavily")) add("tavily")
             if (on("enable_exa")) add("exa")
         }
@@ -240,14 +259,17 @@ class WebSearchTool(
     private suspend fun resolveEngine(requested: String, enabled: Set<String>): String? {
         val id = requested.trim().lowercase()
         if (id != "auto") {
+            if (id == "deepseek" && "deepseek" in enabled) return "deepseek"
             if (id in enabled) return id
             LogSystem.warn(TAG, "engine '$id' is disabled, fallback to auto")
         }
         val tavily = if ("tavily" in enabled) apiKeyFor("tavily") else ""
         val exa = if ("exa" in enabled) apiKeyFor("exa") else ""
+        val dsKey = if ("deepseek" in enabled) deepSeekKey() else ""
         return when {
             "tavily" in enabled && tavily.isNotBlank() -> "tavily"
             "exa" in enabled && exa.isNotBlank() -> "exa"
+            "deepseek" in enabled && dsKey.isNotBlank() -> "deepseek"
             "duckduckgo" in enabled -> "duckduckgo"
             // 只剩付费服务商：照用，缺 key 时会给出服务商自己的报错
             "tavily" in enabled -> "tavily"
@@ -435,6 +457,54 @@ class WebSearchTool(
         }
 
     /** 共享 OkHttp 客户端，10s connect / 10s read 超时（任务约束：URL 阅读器超时 10s 同源）。 */
+    /** 读取 DeepSeek Key：本工具选项 → url_reader 兄弟选项 → 模型页 DeepSeek profile。 */
+    private suspend fun deepSeekKey(): String {
+        val opts = runCatching { toolSettingsRepository.getOptions(id) }.getOrDefault(emptyMap())
+        val own = opts["deepseek_api_key"]?.trim().orEmpty()
+        if (own.isNotBlank()) return own
+        val sibling = runCatching { toolSettingsRepository.getOptions("url_reader")["deepseek_api_key"]?.trim() }.getOrNull().orEmpty()
+        if (sibling.isNotBlank()) return sibling
+        return runCatching {
+            cloudModelRepository?.list()?.firstOrNull { it.baseUrl.contains("api.deepseek.com") && it.apiKey.isNotBlank() }?.apiKey?.trim()
+        }.getOrNull().orEmpty()
+    }
+
+    /** DeepSeek 官方 Search API：POST https://api.deepseek.com/v1/tools/search（纯 HTTP，可与任意本地工具共存）。 */
+    private suspend fun searchWithDeepSeek(query: String, max: Int): List<SearchResultItem> =
+        withContext(Dispatchers.IO) {
+            val key = deepSeekKey()
+            if (key.isBlank()) {
+                throw IllegalStateException("已选用 DeepSeek 搜索引擎，但未找到 DeepSeek API Key。请在「工具 → 联网搜索」选项填 deepseek_api_key，或在「模型」页保存 DeepSeek 官方供应商 Key。")
+            }
+            val payload = JSONObject()
+                .put("query", query.take(128))
+                .put("count", max.coerceIn(1, 50))
+                .put("need_content", false)
+            val req = Request.Builder()
+                .url("https://api.deepseek.com/v1/tools/search")
+                .header("Authorization", "Bearer $key")
+                .header("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            buildClient().newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("DeepSeek 搜索失败 HTTP ${resp.code}：${msg.ifBlank { body.take(200) }}")
+                }
+                val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
+                val out = mutableListOf<SearchResultItem>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title").trim()
+                    val url = o.optString("url").trim()
+                    val snippet = o.optString("snippet").ifBlank { o.optString("summary") }.trim()
+                    if (url.isNotBlank()) out.add(SearchResultItem(title.ifBlank { url }, url, snippet))
+                }
+                out
+            }
+        }
+
     private fun buildClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)

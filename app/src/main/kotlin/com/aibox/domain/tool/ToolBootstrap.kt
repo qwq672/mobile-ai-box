@@ -78,11 +78,12 @@ class ToolBootstrap(
         // ===================================================
         okCount += safeRegister("DateTimeTool") { registry.register(DateTimeTool()) }
         okCount += safeRegister("CalculatorTool") { registry.register(CalculatorTool()) }
+        val cloudModelRepo = com.aibox.data.repo.CloudModelRepository(appContext)
         okCount += safeRegister("WebSearchTool") {
-            registry.register(WebSearchTool(settingsRepository, toolSettingsRepository))
+            registry.register(WebSearchTool(settingsRepository, toolSettingsRepository, cloudModelRepo))
         }
         okCount += safeRegister("UrlReaderTool") {
-            registry.register(UrlReaderTool(toolSettingsRepository, imageStore))
+            registry.register(UrlReaderTool(toolSettingsRepository, imageStore, cloudModelRepo))
         }
         okCount += safeRegister("ImageSearchTool") {
             registry.register(ImageSearchTool(toolSettingsRepository, imageStore))

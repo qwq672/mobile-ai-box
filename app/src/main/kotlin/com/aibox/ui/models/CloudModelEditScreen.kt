@@ -470,29 +470,84 @@ fun CloudModelEditScreen(
             Text("能力与内置工具", fontFamily = FontFamily.SansSerif, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             CapabilitySwitch("支持图片输入（多模态）", vision) { vision = it }
             Text("已接通真实图片输入链路；非视觉模型请勿开启。", fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            CapabilitySwitch("支持音频输入（暂未接入，仅记录）", audio) { audio = it }
+            Text(
+                "语音输入与朗读已由云端 ASR / TTS 引擎链路提供（在语音识别、语音合成页选引擎），此处不虚标未接入的原生音频开关。",
+                fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             val nativeKind = remember(baseUrl, modelIds, modelInput) {
                 com.aibox.domain.cloud.NativeWebSearch.detectAny(baseUrl, (modelIds + listOf(modelInput)).filter { it.isNotBlank() })
                     ?: com.aibox.domain.cloud.NativeWebSearch.detectForHostHint(baseUrl)
             }
+            val dsModelReady = (modelIds + listOf(modelInput)).any { it.trim().lowercase().startsWith("deepseek-flash") }
             if (nativeKind != null) {
-                CapabilitySwitch("模型自带联网（官方 API）", builtinWeb) { builtinWeb = it }
+                val dsHostButModelMismatch = nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK && !dsModelReady
+                CapabilitySwitch("模型自带联网（官方原生搜索）", builtinWeb, enabled = !dsHostButModelMismatch) {
+                    builtinWeb = it
+                    if (it && nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK) builtinUrl = true
+                    if (it) {
+                        // 保存时若同时关掉 App 搜索开关由下方提示说明，这里保持状态直观
+                    }
+                }
                 Text(
-                    if (builtinWeb) {
-                        "已接通：${nativeKind.detailLabel}。${nativeKind.billingNote}；开启后请求会自动关闭本地同名 web_search 工具防冲突（DeepSeek 等不支持模型会自动跳过）。"
-                    } else "已接通真实参数（${nativeKind.detailLabel}）。开启后走官方原生联网；也可在聊天页「联网」面板临时切换。",
+                    when {
+                        dsHostButModelMismatch ->
+                            "DeepSeek 官方原生联网/阅读工具当前指定模型为 deepseek-flash（你填写的模型未命中，故已禁用）。把模型 ID 改为 deepseek-flash 即可开启原生全家桶；或直接用下方已接通的 App 搜索工具通道（复用 DeepSeek Key 走官方 Search/Fetch）。"
+                        nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK ->
+                            if (builtinWeb || builtinUrl)
+                                "已接通 DeepSeek 官方原生工具（搜索声明 deepseek_web_search，阅读声明 deepseek_read_url）。注意 DeepSeek 官方硬限制：开启原生联网/阅读时不能混用本地自定义 function 工具（Amap/生图/ZChat 等本轮不随请求下发）；如需同时使用本地工具，请关闭原生开关，改用下方 App 搜索工具通道。"
+                            else
+                                "已接通真实参数（${nativeKind.detailLabel}）。开启后由 DeepSeek 服务端完成搜索与阅读；模型需为 deepseek-flash。"
+                        builtinWeb -> "已接通：${nativeKind.detailLabel}。${nativeKind.billingNote}；开启后请求会自动关闭本地同名 web_search 工具防冲突。"
+                        else -> "已接通真实参数（${nativeKind.detailLabel}）。开启后走官方原生联网；也可在聊天页「联网」面板临时切换。"
+                    },
                     fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
-                    color = if (builtinWeb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (dsHostButModelMismatch) MaterialTheme.colorScheme.error else if (builtinWeb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK && !dsHostButModelMismatch) {
+                    CapabilitySwitch("DeepSeek 原生阅读链接（deepseek_read_url，可与搜索分开单独开）", builtinUrl, enabled = true) {
+                        builtinUrl = it
+                        if (!it) builtinWeb = false
+                    }
+                    Text(
+                        if (builtinUrl && !builtinWeb) "当前为「仅原生阅读链接」模式：只声明 deepseek_read_url，模型只抓取你消息里的链接，不主动搜索网页。"
+                        else "开启后模型可自动识别并抓取你消息中的链接正文。",
+                        fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             } else {
-                CapabilitySwitch("模型自带联网（仅支持 Kimi / 通义 DashScope / 智谱）", checked = false, enabled = false) {}
+                CapabilitySwitch("模型自带联网（官方原生接口）", checked = false, enabled = false) {}
                 Text(
-                    "当前 Base URL 不属于已接通原生联网的三家官方接口（不支持厂商绝不虚标原生联网）。请用下方「联网搜索（App 搜索工具）」获取网页信息。",
+                    "当前 Base URL 不属于已接通原生联网的官方接口（支持 Kimi、DeepSeek deepseek-flash、通义 DashScope、智谱；不支持厂商绝不虚标原生联网）。可直接用下方「联网搜索（App 搜索工具）」获取网页信息。",
                     fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            CapabilitySwitch("供应商自带 URL 阅读（暂未接入，仅记录）", builtinUrl) { builtinUrl = it }
+            // 真实接通 App 本地 web_search + url_reader 工具开关（修复旧版文案提到该开关但页面没有的问题）
+            run {
+                val tRepo = AIBoxApp.instance.container.toolSettingsRepository
+                var appSearchOn by remember { mutableStateOf(true) }
+                LaunchedEffect(Unit) {
+                    appSearchOn = runCatching { tRepo.getEffectiveToolIds(true).contains("web_search") }.getOrDefault(true)
+                }
+                CapabilitySwitch("联网搜索与网页阅读（App 搜索工具通道）", appSearchOn) { on ->
+                    appSearchOn = on
+                    if (on) builtinWeb = false
+                    scope.launch {
+                        runCatching {
+                            val cur = tRepo.getEffectiveToolIds(true)
+                            val mode = if (on) com.aibox.domain.tool.NetworkMode.SEARCH else com.aibox.domain.tool.NetworkMode.OFF
+                            tRepo.setToolsEnabled(mode.applyTo(cur), com.aibox.domain.tool.ToolScope.CLOUD, onlyIfOverride = true)
+                        }
+                    }
+                }
+                Text(
+                    "开启后模型可通过 function calling 调用 web_search（联网搜索）与 url_reader（读取链接正文），与 Amap、生图、ZChat 等所有本地工具完全兼容共存。搜索后端默认「自动」：配置了 DeepSeek Key 时会自动优先用 DeepSeek 官方 Search / Fetch 接口（也可在工具选项手动选 DeepSeek 官方搜索）；保存上方原生开关与本开关二选一。",
+                    fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             // 折叠高级项：余额路径 / 低额提醒 / 上下文窗口与提醒
             Surface(

@@ -68,6 +68,7 @@ class ToolSettingsRepository(private val context: Context) {
     private val TOOL_AUTOCONFIRM_PREFIX = "tool_autoconfirm_"
 
     private val enabledToolsKey = stringSetPreferencesKey("enabled_tool_ids")
+    private val migratedV25ToolsKey = booleanPreferencesKey("tool_defaults_migrated_v25")
     private val autoConfirmToolsKey = stringSetPreferencesKey("autoconfirm_tool_ids")
     // 显式 active 布尔位区分「未覆写（跟随共用）」与「覆写为空集合（一个工具都不启用）」
     private val cloudOverrideActiveKey = booleanPreferencesKey("cloud_tool_ids_override_active")
@@ -114,6 +115,29 @@ class ToolSettingsRepository(private val context: Context) {
 
     /** 检查单个工具是否启用。 */
     suspend fun isToolEnabled(toolId: String): Boolean = toolId in getEnabledToolIds()
+
+    /**
+     * v25 一次性迁移：把 v24 新增的 9 个工具（生图2 + 高德3 + ZChat4）并入用户启用集，
+     * 包括已激活的云端/本地独立覆写集——防止「共用集加默认而独立覆写里没有，模型收不到工具」。
+     * 仅执行一次；之后用户手动关闭不会被重新打开。
+     */
+    suspend fun migrateNewToolsDefaultsV25() {
+        context.toolSettingsDataStore.edit { prefs ->
+            if (prefs[migratedV25ToolsKey] == true) return@edit
+            val newIds = NEW_V24_TOOLS
+            prefs[enabledToolsKey] = (prefs[enabledToolsKey] ?: defaultEnabledTools()) + newIds
+            if (prefs[cloudOverrideActiveKey] == true) {
+                val sharedNow = prefs[enabledToolsKey] ?: defaultEnabledTools()
+                prefs[cloudOverrideKey] = (prefs[cloudOverrideKey] ?: sharedNow) + newIds
+            }
+            if (prefs[localOverrideActiveKey] == true) {
+                val sharedNow = prefs[enabledToolsKey] ?: defaultEnabledTools()
+                prefs[localOverrideKey] = (prefs[localOverrideKey] ?: sharedNow) + newIds
+            }
+            prefs[migratedV25ToolsKey] = true
+        }
+        LogSystem.info(TAG, "v25 tool defaults migration applied (9 new tools merged)")
+    }
 
     /** 设置工具启用 / 禁用。 */
     suspend fun setToolEnabled(toolId: String, enabled: Boolean) {
@@ -289,7 +313,7 @@ class ToolSettingsRepository(private val context: Context) {
     /**
      * 默认启用的工具（基础工具默认开，高级工具默认关）。
      *
-     * 这 5 个工具对应 [ToolBootstrap.registerBuiltinTools] 中的基础工具占位注册顺序：
+     * 基础工具对应 [ToolBootstrap.registerBuiltinTools] 中的默认开启项：
      * - `datetime`：日期时间（DateTimeTool，B2 范畴）
      * - `calculator`：计算器（CalculatorTool，B2 范畴）
      * - `web_search`：联网搜索（WebSearchTool，B3）
@@ -310,11 +334,24 @@ class ToolSettingsRepository(private val context: Context) {
         "image_search",
         "map_search",
         "device_info_basic"
-    )
+    ) + NEW_V24_TOOLS
 
     companion object {
         private const val TAG = "aibox.tool.settings"
         private const val ENC_VALUE_PREFIX = "enc:"
+
+        /** v24 合并批新增工具：默认启用让模型「看得到」，凭据缺失时工具返回明确配置指引而非让模型说未实现。 */
+        private val NEW_V24_TOOLS = setOf(
+            "generate_image",
+            "edit_image",
+            "amap_weather",
+            "amap_search_poi",
+            "amap_geocode",
+            "zchat_query",
+            "zchat_send_message",
+            "zchat_jubo_publish",
+            "zchat_miniapp"
+        )
     }
 }
 

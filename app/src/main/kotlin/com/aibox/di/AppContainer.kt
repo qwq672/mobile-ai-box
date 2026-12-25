@@ -432,6 +432,10 @@ class AppContainer(context: Context) {
     }
 
     init {
+        // 一次性把 v24 新增的 9 个工具并入共用与已激活的独立启用集，保证模型能在 tools 列表里看到它们。
+        appScope.launch {
+            runCatching { toolSettingsRepository.migrateNewToolsDefaultsV25() }
+        }
         // 同步持久化的首选语音引擎到注册中心，保证聊天朗读 getDefaultTtsProvider() 直接拿到首选引擎。
         appScope.launch {
             runCatching {

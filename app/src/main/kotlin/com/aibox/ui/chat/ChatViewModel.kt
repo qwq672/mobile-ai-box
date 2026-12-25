@@ -199,7 +199,10 @@ class ChatViewModel : ViewModel() {
         val nativeEnabled: Boolean = false,
         val nativeLabel: String = "",
         val nativeBilling: String = "",
-        val appEngineLabel: String = "DuckDuckGo"
+        val appEngineLabel: String = "DuckDuckGo",
+        val nativeSearchEnabled: Boolean = false,
+        val nativeUrlEnabled: Boolean = false,
+        val nativeSupportsUrl: Boolean = false
     )
 
     val networkUiInfo: StateFlow<NetworkUiInfo> = kotlinx.coroutines.flow.combine(
@@ -211,15 +214,19 @@ class ChatViewModel : ViewModel() {
         val engineLabel = when (opts["default_engine"] ?: "auto") {
             "tavily" -> "Tavily"
             "exa" -> "Exa"
+            "deepseek" -> "DeepSeek 官方搜索"
             "duckduckgo" -> "DuckDuckGo"
-            else -> "自动（优先 DuckDuckGo，Tavily/Exa 备用）"
+            else -> "自动（优先已配 Key 引擎，兜底 DuckDuckGo）"
         }
         NetworkUiInfo(
             nativeSupported = kind != null,
-            nativeEnabled = kind != null && cfg.builtinWebSearch,
+            nativeEnabled = kind != null && (cfg.builtinWebSearch || (cfg.builtinUrlReader && kind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK)),
             nativeLabel = kind?.shortLabel ?: "",
             nativeBilling = kind?.billingNote.orEmpty(),
-            appEngineLabel = engineLabel
+            appEngineLabel = engineLabel,
+            nativeSearchEnabled = kind != null && cfg.builtinWebSearch,
+            nativeUrlEnabled = kind != null && cfg.builtinUrlReader,
+            nativeSupportsUrl = kind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, NetworkUiInfo())
 
@@ -235,14 +242,31 @@ class ChatViewModel : ViewModel() {
                         return@launch
                     }
                 }
-                settings.saveCloud(cur.copy(builtinWebSearch = on))
+                val urlToo = if (on) true else cur.builtinUrlReader
+                settings.saveCloud(cur.copy(builtinWebSearch = on, builtinUrlReader = urlToo))
                 val activeId = container.cloudModelRepository.activeId.first()
                 if (activeId > 0L) {
                     container.cloudModelRepository.get(activeId)?.let { p ->
-                        container.cloudModelRepository.upsert(p.copy(builtinWebSearch = on))
+                        container.cloudModelRepository.upsert(p.copy(builtinWebSearch = on, builtinUrlReader = urlToo))
                     }
                 }
             }.onFailure { LogSystem.warn("aibox.tool", "setNativeWebSearch failed: ${it.message}") }
+        }
+    }
+
+    /** DeepSeek 原生「仅阅读链接」模式：只声明 deepseek_read_url、不声明 deepseek_web_search。 */
+    fun setDeepSeekNativeReadOnly() {
+        viewModelScope.launch {
+            runCatching {
+                val cur = settings.cloudConfig.first()
+                settings.saveCloud(cur.copy(builtinWebSearch = false, builtinUrlReader = true))
+                val activeId = container.cloudModelRepository.activeId.first()
+                if (activeId > 0L) {
+                    container.cloudModelRepository.get(activeId)?.let { p ->
+                        container.cloudModelRepository.upsert(p.copy(builtinWebSearch = false, builtinUrlReader = true))
+                    }
+                }
+            }.onFailure { LogSystem.warn("aibox.tool", "setDeepSeekNativeReadOnly failed: ${it.message}") }
         }
     }
 

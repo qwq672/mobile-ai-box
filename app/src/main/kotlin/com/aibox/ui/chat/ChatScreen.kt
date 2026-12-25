@@ -980,6 +980,9 @@ fun ChatScreen(
                         nativeWebBilling = networkUiInfo.nativeBilling,
                         appEngineLabel = networkUiInfo.appEngineLabel,
                         onNativeWebChange = { vm.setNativeWebSearch(it) },
+                        nativeSupportsUrl = networkUiInfo.nativeSupportsUrl,
+                        nativeSearchOn = networkUiInfo.nativeSearchEnabled,
+                        onNativeReadOnlyChange = { vm.setDeepSeekNativeReadOnly() },
                         onOpenModels = onOpenModels,
                         modifier = Modifier.graphicsLayer {
                             alpha = composerProgress
@@ -1172,14 +1175,37 @@ fun ChatScreen(
                     fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
-                SheetRadioRow(
-                    label = "模型自带联网 · ${networkUiInfo.nativeLabel}",
-                    selected = networkUiInfo.nativeEnabled,
-                    onClick = {
-                        vm.setNativeWebSearch(true)
-                        networkDialog = false
-                    }
-                )
+                if (networkUiInfo.nativeSupportsUrl) {
+                    SheetRadioRow(
+                        label = "DeepSeek 原生 · 联网搜索 + 阅读链接",
+                        selected = networkUiInfo.nativeSearchEnabled,
+                        onClick = {
+                            vm.setNativeWebSearch(true)
+                            networkDialog = false
+                        }
+                    )
+                    SheetRadioRow(
+                        label = "DeepSeek 原生 · 仅阅读链接（不主动搜索）",
+                        selected = !networkUiInfo.nativeSearchEnabled && networkUiInfo.nativeUrlEnabled,
+                        onClick = {
+                            vm.setDeepSeekNativeReadOnly()
+                            networkDialog = false
+                        }
+                    )
+                    Text(
+                        "DeepSeek 官方限制：原生联网/阅读开启时本次对话不混用本地自定义工具（Amap/生图/ZChat 等不在本轮下发）。如需边用本地工具边联网，请选下方 App 搜索工具（引擎支持 DeepSeek 官方搜索）。",
+                        fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+                } else {
+                    SheetRadioRow(
+                        label = "模型自带联网 · ${networkUiInfo.nativeLabel}",
+                        selected = networkUiInfo.nativeEnabled,
+                        onClick = {
+                            vm.setNativeWebSearch(true)
+                            networkDialog = false
+                        }
+                    )
+                }
                 Text(networkUiInfo.nativeBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -2639,6 +2665,9 @@ private fun Composer(
     nativeWebBilling: String = "",
     appEngineLabel: String = "DuckDuckGo",
     onNativeWebChange: (Boolean) -> Unit = {},
+    nativeSupportsUrl: Boolean = false,
+    nativeSearchOn: Boolean = true,
+    onNativeReadOnlyChange: () -> Unit = {},
     onOpenModels: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -2836,14 +2865,37 @@ private fun Composer(
                     fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
-                SheetRadioRow(
-                    label = "模型自带联网 · $nativeWebLabel",
-                    selected = nativeWebActive,
-                    onClick = {
-                        onNativeWebChange(true)
-                        capsuleOpen = false
-                    }
-                )
+                if (nativeSupportsUrl) {
+                    SheetRadioRow(
+                        label = "DeepSeek 原生 · 联网搜索 + 阅读链接",
+                        selected = nativeSearchOn,
+                        onClick = {
+                            onNativeWebChange(true)
+                            capsuleOpen = false
+                        }
+                    )
+                    SheetRadioRow(
+                        label = "DeepSeek 原生 · 仅阅读链接（不主动搜索）",
+                        selected = !nativeSearchOn && nativeWebActive,
+                        onClick = {
+                            onNativeReadOnlyChange()
+                            capsuleOpen = false
+                        }
+                    )
+                    Text(
+                        "DeepSeek 官方限制：原生联网/阅读开启时不与本地自定义工具（Amap/生图/ZChat 等）混用；需同时使用本地工具请选下方 App 搜索工具。",
+                        fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    SheetRadioRow(
+                        label = "模型自带联网 · $nativeWebLabel",
+                        selected = nativeWebActive,
+                        onClick = {
+                            onNativeWebChange(true)
+                            capsuleOpen = false
+                        }
+                    )
+                }
                 if (nativeWebActive && nativeWebBilling.isNotBlank()) {
                     Text(nativeWebBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

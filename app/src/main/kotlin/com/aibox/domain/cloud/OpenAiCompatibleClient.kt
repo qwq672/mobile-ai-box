@@ -119,7 +119,7 @@ class OpenAiCompatibleClient {
                     putJsonObject("stream_options") { put("include_usage", true) }
                 }
                 // Kimi K3 / K2.x 官方模型固定 temperature（K3=1.0，k2.6=1.0/0.6），显式传非固定值会 400：官方要求「请勿显式传入」
-                if (!isMoonshotModel(config)) put("temperature", config.temperature.toDouble())
+                if (!isMoonshotModel(config) && nativeWebKind != NativeWebKind.DEEPSEEK) put("temperature", config.temperature.toDouble())
                 if (nativeWebKind == NativeWebKind.DASHSCOPE) {
                     put("enable_search", true)
                 }
@@ -160,9 +160,23 @@ class OpenAiCompatibleClient {
                     })
                     else -> emptyList()
                 }
-                if (tools.isNotEmpty() || kimiFormulaTools.isNotEmpty() || nativeExtraTools.isNotEmpty()) {
+                // DeepSeek 官方原生工具（deepseek_web_search / deepseek_read_url）禁止与自定义 function 工具混用（400）。
+                val isDeepSeekNative = nativeWebKind == NativeWebKind.DEEPSEEK
+                val localToolsToSend = if (isDeepSeekNative) emptyList() else tools
+                val dsNativeTools: List<JsonObject> = if (!isDeepSeekNative) emptyList() else {
+                    if (config.builtinWebSearch) {
+                        listOf(
+                            buildJsonObject { put("type", "deepseek_web_search") },
+                            buildJsonObject { put("type", "deepseek_read_url") }
+                        )
+                    } else {
+                        // 仅阅读链接模式：只声明 deepseek_read_url（官方明确写法）
+                        listOf(buildJsonObject { put("type", "deepseek_read_url") })
+                    }
+                }
+                if (localToolsToSend.isNotEmpty() || kimiFormulaTools.isNotEmpty() || nativeExtraTools.isNotEmpty() || dsNativeTools.isNotEmpty()) {
                     putJsonArray("tools") {
-                        tools.forEach { t ->
+                        localToolsToSend.forEach { t ->
                             addJsonObject {
                                 put("type", "function")
                                 putJsonObject("function") {
@@ -175,8 +189,10 @@ class OpenAiCompatibleClient {
                         }
                         kimiFormulaTools.forEach { add(it) }
                         nativeExtraTools.forEach { add(it) }
+                        dsNativeTools.forEach { add(it) }
                     }
-                    put("tool_choice", "auto")
+                    // DeepSeek 规定 tool_choice 不能强制指定原生联网工具；省略 tool_choice 走官方默认 auto
+                    if (!isDeepSeekNative) put("tool_choice", "auto")
                 }
             }
 
@@ -213,6 +229,8 @@ class OpenAiCompatibleClient {
                 val toolCalls = linkedMapOf<Int, ToolCallAccumulator>()
                 var finishReason = "stop"
                 var promptTokens = 0
+                val dsCards = mutableListOf<NativeToolCard>()
+                var dsServerToolCallsRaw: String? = null
 
                 while (true) {
                     val line = source.readUtf8Line() ?: break
@@ -273,6 +291,15 @@ class OpenAiCompatibleClient {
                         fn?.get("name")?.jsonPrimitive?.contentOrNull?.let { acc.name = it }
                         fn?.get("arguments")?.jsonPrimitive?.contentOrNull?.let { acc.args.append(it) }
                     }
+                    // DeepSeek 原生服务端工具：完整 server_tool_calls 只在最后一个带 finish_reason 的 chunk 的 delta 里发一次。
+                    // 注意它在 delta 内，与 delta.tool_calls 互不干扰，客户端不执行这些工具。
+                    delta["server_tool_calls"]?.let { rawStc ->
+                        if (rawStc is kotlinx.serialization.json.JsonArray) {
+                            dsServerToolCallsRaw = rawStc.toString()
+                            dsCards.clear()
+                            dsCards.addAll(parseDeepSeekServerToolCalls(rawStc))
+                        }
+                    }
                 }
 
                 if (reasoningOpen) {
@@ -288,7 +315,14 @@ class OpenAiCompatibleClient {
                     TAG,
                     "cloud turn done: content=${content.length} chars, toolCalls=${calls.map { it.name }}, finish=$finishReason"
                 )
-                CloudTurn(content.toString(), calls, finishReason, promptTokens)
+                CloudTurn(
+                    content = content.toString(),
+                    toolCalls = calls,
+                    finishReason = finishReason,
+                    promptTokens = promptTokens,
+                    nativeToolCards = dsCards.toList(),
+                    serverToolCallsJson = dsServerToolCallsRaw
+                )
             } finally {
                 // 异常/取消路径也会走到这里：若思考块还开着，先补一个闭合标记。
                 // 否则 ChatViewModel 的 parseTimeline 会把 <!--think--> 之后的所有正文
@@ -425,6 +459,60 @@ class OpenAiCompatibleClient {
                 }
             }
         }
+        if (!m.serverToolCallsJson.isNullOrBlank()) {
+            runCatching { put("server_tool_calls", Json.parseToJsonElement(m.serverToolCallsJson)) }
+        }
+    }
+
+    /** 把 DeepSeek 最后 chunk 下发的 server_tool_calls 解析为时间线展示卡片（提取搜索词、URL、来源列表）。 */
+    private fun parseDeepSeekServerToolCalls(arr: kotlinx.serialization.json.JsonArray): List<NativeToolCard> {
+        val out = mutableListOf<NativeToolCard>()
+        val str: (kotlinx.serialization.json.JsonElement?) -> String =
+            { it?.let { e -> runCatching { e.jsonPrimitive.contentOrNull }.getOrNull().orEmpty() } ?: "" }
+        arr.forEach { stepEl ->
+            val stepObj = stepEl as? JsonObject ?: return@forEach
+            val callsArr = stepObj["calls"] as? kotlinx.serialization.json.JsonArray ?: return@forEach
+            callsArr.forEach { callEl ->
+                val c = callEl as? JsonObject ?: return@forEach
+                val kind = str(c["kind"])
+                val type = str(c["type"])
+                val status = str(c["status"])
+                val ok = status != "failed"
+                val action = c["action"] as? JsonObject
+                val queries = (action?.get("queries") as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { str(it).ifBlank { null } } ?: emptyList()
+                val actionUrl = str(action?.get("url"))
+                val pageObj = c["page"] as? JsonObject
+                val pageTitle = str(pageObj?.get("title"))
+                val pageUrl = str(pageObj?.get("url"))
+                val links = LinkedHashMap<String, String>()
+                (c["sources"] as? kotlinx.serialization.json.JsonArray)?.forEach { sEl ->
+                    val s = sEl as? JsonObject ?: return@forEach
+                    val u = str(s["url"])
+                    if (u.isNotBlank()) links.putIfAbsent(u, str(s["title"]).ifBlank { u })
+                }
+                if (pageUrl.isNotBlank()) links.putIfAbsent(pageUrl, pageTitle.ifBlank { pageUrl })
+                val title = when {
+                    kind == "read_link" || type == "deepseek_read_url" -> "DeepSeek 阅读链接"
+                    kind.contains("image_search") -> "DeepSeek 图片搜索"
+                    kind == "deep_search" -> "DeepSeek 深度思考搜索"
+                    else -> "DeepSeek 联网搜索"
+                }
+                val preview = when {
+                    queries.isNotEmpty() -> queries.joinToString(" | ")
+                    actionUrl.isNotBlank() -> actionUrl
+                    pageUrl.isNotBlank() -> pageUrl
+                    else -> kind
+                }
+                val output = when {
+                    !ok -> "服务端执行未成功（status=${status.ifBlank { "unknown" }}）"
+                    kind == "read_link" || type == "deepseek_read_url" -> "已读取网页：${pageTitle.ifBlank { pageUrl }}（网页正文由 DeepSeek 服务端加密还原并纳入本轮上下文）"
+                    else -> "服务端返回 ${links.size} 条来源记录" + if (links.isNotEmpty()) "，示例：${links.values.take(3).joinToString("；")}" else ""
+                }
+                out.add(NativeToolCard(title, preview.take(200), ok, output, links.entries.take(10).map { (u, t) -> t to u }))
+            }
+        }
+        return out
     }
 
     /**

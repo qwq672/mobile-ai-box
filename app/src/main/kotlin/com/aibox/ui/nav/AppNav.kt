@@ -512,13 +512,14 @@ private fun MainNav() {
                     route = "tool_settings?scope={scope}",
                     arguments = listOf(navArgument("scope") {
                         type = NavType.StringType
-                        defaultValue = "shared"
+                        defaultValue = "auto"
                     })
                 ) { entry ->
                     val sc = when (entry.arguments?.getString("scope")) {
                         "cloud" -> com.aibox.domain.tool.ToolScope.CLOUD
                         "local" -> com.aibox.domain.tool.ToolScope.LOCAL
-                        else -> com.aibox.domain.tool.ToolScope.SHARED
+                        "shared" -> com.aibox.domain.tool.ToolScope.SHARED
+                        else -> null
                     }
                     ToolSettingsScreen(
                         onBack = { nav.popBackStack() },

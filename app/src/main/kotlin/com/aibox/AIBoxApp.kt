@@ -80,10 +80,7 @@ class AIBoxApp : Application(), Configuration.Provider {
         StartupGuard.phase("optimization-started")
 
         // ===================================================
-        // Phase 6: 注册内置工具（B1 工具调用抽象层）
-        // 当前为占位（B2-B5 / C1-C4 实现后取消注释注册逻辑）；
-        // ToolSettingsRepository 的默认启用列表已写入 DataStore，
-        // 等具体工具实现并 register 后即可被 ToolRegistry.getEnabledTools 命中。
+        // Phase 6: 注册全部内置工具（基础 + 高级 + 高德 + 生图 + ZChat，共 26 个）
         // ===================================================
         runCatching { container.toolBootstrap.registerBuiltinTools() }
             .onFailure { LogSystem.error(TAG, "ToolBootstrap registerBuiltinTools failed", it) }

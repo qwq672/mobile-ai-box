@@ -68,7 +68,9 @@ data class CloudMsg(
     val toolCalls: List<CloudToolCall> = emptyList(),
     val toolCallId: String? = null,
     /** data URL（data:image/png;base64,...）列表，供多模态模型使用。 */
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(),
+    /** DeepSeek 原生服务端工具调用块（server_tool_calls JSON 字符串），单次会话内原样回传以保留已读网页上下文。 */
+    val serverToolCallsJson: String? = null
 )
 
 /** 模型返回的一次工具调用（type 通常为 function；Moonshot 旧版内置工具可能为 builtin_function）。 */
@@ -85,7 +87,20 @@ data class CloudTurn(
     val toolCalls: List<CloudToolCall>,
     val finishReason: String,
     /** 上游返回的真实输入 token 数（stream_options.include_usage 或供应商默认下发）；未返回为 0。 */
-    val promptTokens: Int = 0
+    val promptTokens: Int = 0,
+    /** 原生服务端工具执行卡片（如 DeepSeek 搜索/阅读链接过程与来源），由上层渲染到时间线。 */
+    val nativeToolCards: List<NativeToolCard> = emptyList(),
+    /** DeepSeek 原生工具调用块原始 JSON（供多轮同会话回传）。 */
+    val serverToolCallsJson: String? = null
+)
+
+/** 供应商服务端原生联网步骤摘要（客户端不执行工具，仅展示过程与引用来源）。 */
+data class NativeToolCard(
+    val title: String,
+    val argsPreview: String,
+    val success: Boolean,
+    val output: String,
+    val links: List<Pair<String, String>> = emptyList() // (title, url)
 )
 
 /**

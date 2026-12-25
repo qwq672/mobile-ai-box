@@ -324,6 +324,7 @@ fun PresetProviderEditScreen(
     var visionOn by remember(preset.id) { mutableStateOf(preset.supportsVision) }
     var recToolsOn by remember(preset.id) { mutableStateOf(true) }
     var webSearchOn by remember(preset.id) { mutableStateOf(true) }
+    var nativeWebOn by remember(preset.id) { mutableStateOf(false) }
     var voiceOn by remember(preset.id) { mutableStateOf(true) }
     var contextAlertOn by remember(preset.id) { mutableStateOf(preset.contextWindowTokens > 0) }
     var balanceAlertOn by remember(preset.id) { mutableStateOf(supportsBalance) }
@@ -538,10 +539,21 @@ fun PresetProviderEditScreen(
                     }
 
                     FeatureSwitchRow(
-                        "联网搜索",
-                        "App 搜索工具 · 默认 DuckDuckGo 免 Key（开启后启用云端 web_search 并默认使用 DDG）",
+                        "联网搜索（App 搜索工具）",
+                        "App 工具通道（web_search + url_reader）· 可与所有本地工具共存；引擎自动优先已配 Key 的搜索源（含 DeepSeek 官方搜索），兜底 DuckDuckGo",
                         webSearchOn
                     ) { webSearchOn = it }
+
+                    val presetNativeCapable = listOf("moonshot", "dashscope", "bigmodel", "api.z.ai", "deepseek").any {
+                        preset.baseUrl.lowercase().contains(it) || baseUrl.lowercase().contains(it)
+                    }
+                    if (presetNativeCapable) {
+                        FeatureSwitchRow(
+                            "模型自带原生联网（可选）",
+                            "走厂商服务端原生搜索/阅读（DeepSeek 需模型 deepseek-flash）。开启后模型编辑页保存该配置；若开启会自动关闭上面的 App 搜索模式以避免通道互斥。",
+                            nativeWebOn
+                        ) { on -> nativeWebOn = on; if (on) webSearchOn = false }
+                    }
 
                     FeatureSwitchRow(
                         "语音输入与朗读",
@@ -696,12 +708,12 @@ fun PresetProviderEditScreen(
                                     val cur = st.effective(ToolScope.CLOUD)
                                     tRepo.setToolsEnabled(cur + setOf("web_search", "url_reader", "datetime", "calculator"), ToolScope.CLOUD)
                                 }
-                                tRepo.setToolEnabled("web_search", webSearchOn, ToolScope.CLOUD)
+                                tRepo.setToolEnabled("web_search", webSearchOn || nativeWebOn, ToolScope.CLOUD)
                                 if (webSearchOn) {
                                     val opts = tRepo.optionsFlow("web_search").first()
                                     val curEngine = opts["default_engine"]
                                     if (curEngine.isNullOrBlank() || curEngine == "auto") {
-                                        tRepo.setOption("web_search", "default_engine", "duckduckgo")
+                                        tRepo.setOption("web_search", "default_engine", "auto")
                                         tRepo.setOption("web_search", "enable_duckduckgo", "true")
                                     }
                                 }
@@ -718,8 +730,8 @@ fun PresetProviderEditScreen(
                                     protocol = CloudProtocol.OPENAI_CHAT.id,
                                     supportsVision = visionOn && preset.supportsVision,
                                     supportsAudio = false,
-                                    builtinWebSearch = false,
-                                    builtinUrlReader = false,
+                                    builtinWebSearch = nativeWebOn && com.aibox.domain.cloud.NativeWebSearch.detect(baseUrl.trim(), model.trim()) != null,
+                                    builtinUrlReader = nativeWebOn,
                                     providerId = preset.id,
                                     providerName = preset.label,
                                     visible = true,

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -78,6 +79,27 @@ class ToolSettingsViewModel(
         viewModelScope.launch {
             runCatching { toolSettingsRepository.customizeScope(scope) }
                 .onFailure { LogSystem.error(TAG, "customizeScope failed", it) }
+        }
+    }
+
+    /** 把当前共用集完整同步到已激活的云端/本地独立列表（解决共用开关改动不生效的困惑）。 */
+    fun syncSharedToOverrides() {
+        viewModelScope.launch {
+            runCatching {
+                val st = toolSettingsRepository.scopeStateFlow.first()
+                if (st.cloudOverride != null) toolSettingsRepository.setToolsEnabled(st.shared, ToolScope.CLOUD)
+                if (st.localOverride != null) toolSettingsRepository.setToolsEnabled(st.shared, ToolScope.LOCAL)
+            }.onFailure { LogSystem.error(TAG, "syncSharedToOverrides failed", it) }
+        }
+    }
+
+    /** 一键清除云端与本地独立覆写，全部恢复跟随共用。 */
+    fun resetAllOverrides() {
+        viewModelScope.launch {
+            runCatching {
+                toolSettingsRepository.resetOverride(ToolScope.CLOUD)
+                toolSettingsRepository.resetOverride(ToolScope.LOCAL)
+            }.onFailure { LogSystem.error(TAG, "resetAllOverrides failed", it) }
         }
     }
 

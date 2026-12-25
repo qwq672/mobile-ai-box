@@ -1,5 +1,6 @@
 package com.aibox.domain.tool.builtin
 
+import com.aibox.data.repo.CloudModelRepository
 import com.aibox.domain.tool.ParamSpec
 import com.aibox.domain.tool.ParamType
 import com.aibox.domain.tool.Tool
@@ -14,6 +15,8 @@ import com.aibox.util.log.LogSystem
 import com.aibox.util.outcome.Outcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
@@ -52,7 +55,8 @@ import org.jsoup.nodes.Document
  */
 class UrlReaderTool(
     private val toolSettingsRepository: ToolSettingsRepository? = null,
-    private val imageStore: ImageStore? = null
+    private val imageStore: ImageStore? = null,
+    private val cloudModelRepository: CloudModelRepository? = null
 ) : Tool {
     override val id: String = "url_reader"
     override val displayName: String = "URL 阅读器"
@@ -79,6 +83,20 @@ class UrlReaderTool(
             description = "是否把页面前 10 个链接附在结果里，便于模型继续探索",
             type = ToolOptionType.BOOLEAN,
             defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "prefer_deepseek_fetch",
+            title = "优先用 DeepSeek 官方网页抓取",
+            description = "检测到 DeepSeek API Key 时优先调官方 /v1/tools/fetch 获取干净 Markdown（5元/千次成功请求），失败自动回退本机抓取",
+            type = ToolOptionType.BOOLEAN,
+            defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "deepseek_api_key",
+            title = "DeepSeek API Key",
+            description = "留空自动复用「模型」页已配置的 DeepSeek Key（与联网搜索工具互通）",
+            type = ToolOptionType.TEXT,
+            defaultValue = ""
         ),
         ToolOptionSpec(
             key = "include_images",
@@ -144,6 +162,18 @@ class UrlReaderTool(
             return readDirectImage(url)
         }
 
+        // DeepSeek 官方 Fetch 通道优先（若已配置 DeepSeek Key 且选项开启）；失败自动回退本机抓取，绝不因此丢结果
+        var dsFetchNote = ""
+        val preferDs = opts["prefer_deepseek_fetch"]?.toBooleanStrictOrNull() ?: true
+        if (preferDs) {
+            val dsKey = deepSeekKey(opts)
+            if (dsKey.isNotBlank()) {
+                val dsResult = fetchWithDeepSeek(url, dsKey, maxLength)
+                if (dsResult != null) return dsResult
+                dsFetchNote = "（DeepSeek 官方 Fetch 未成功，已回退本机抓取）"
+            }
+        }
+
         return try {
             LogSystem.info(TAG, "UrlReader: url=$url, max=$maxLength, includeLinks=$includeLinks, includeImages=$includeImages")
 
@@ -173,6 +203,7 @@ class UrlReaderTool(
             val localImages = imageStore?.saveAll(images.map { it.url }, MAX_IMAGES).orEmpty()
 
             val output = buildString {
+                if (dsFetchNote.isNotBlank()) appendLine(dsFetchNote)
                 appendLine("标题: $title")
                 appendLine("URL: $url")
                 appendLine()
@@ -224,6 +255,57 @@ class UrlReaderTool(
             Outcome.Failure("UrlReaderTool error: ${e.message}", e)
         }
     }
+
+    private suspend fun deepSeekKey(opts: Map<String, String>): String {
+        val own = opts["deepseek_api_key"]?.trim().orEmpty()
+        if (own.isNotBlank()) return own
+        val repo = toolSettingsRepository ?: return ""
+        val sibling = runCatching { repo.getOptions("web_search")["deepseek_api_key"]?.trim() }.getOrNull().orEmpty()
+        if (sibling.isNotBlank()) return sibling
+        return runCatching {
+            cloudModelRepository?.list()?.firstOrNull { it.baseUrl.contains("api.deepseek.com") && it.apiKey.isNotBlank() }?.apiKey?.trim()
+        }.getOrNull().orEmpty()
+    }
+
+    private suspend fun fetchWithDeepSeek(url: String, key: String, maxLength: Int): Outcome<ToolResult>? =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = okhttp3.Request.Builder()
+                    .url("https://api.deepseek.com/v1/tools/fetch")
+                    .header("Authorization", "Bearer $key")
+                    .header("Content-Type", "application/json")
+                    .post(org.json.JSONObject().put("url", url).toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        LogSystem.warn(TAG, "DeepSeek Fetch HTTP ${resp.code}, fallback to Jsoup")
+                        return@withContext null
+                    }
+                    val obj = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return@withContext null
+                    val content = obj.optString("content").trim()
+                    if (content.isBlank()) return@withContext null
+                    val title = obj.optString("title").trim().ifBlank { url }
+                    val text = content.take(maxLength)
+                    LogSystem.info(TAG, "UrlReader DeepSeek Fetch ok: title='$title', len=${text.length}")
+                    Outcome.Success(
+                        ToolResult(
+                            success = true,
+                            output = "标题: $title\nURL: $url\n抓取通道: DeepSeek 官方 Fetch（Markdown）\n\n$text",
+                            structuredData = mapOf<String, Any>("title" to title, "url" to url, "text" to text),
+                            executionTimeMs = 0
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                LogSystem.warn(TAG, "DeepSeek Fetch error ${t.message}, fallback to Jsoup")
+                null
+            }
+        }
 
     /**
      * URL 是否指向图片本体（而非 HTML 页面）。

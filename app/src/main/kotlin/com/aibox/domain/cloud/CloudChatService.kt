@@ -166,19 +166,21 @@ class CloudChatService(
         val customMaxTokens = runCatching { settings.cloudMaxTokens.first() }.getOrDefault(0)
         val config = if (customMaxTokens > 0) baseConfig.copy(maxTokens = customMaxTokens) else baseConfig
 
-        // 原生联网（官方 API）仅在当前 Base URL + model 匹配已接通三家时生效；
-        // 生效时必须从下发工具里剔除本地同名 web_search（尤其 Kimi Formula 工具名也叫 web_search，重名必 400）。
-        val nativeKind: NativeWebKind? = if (config.builtinWebSearch) {
-            NativeWebSearch.detect(config.baseUrl, config.model).also { k ->
-                if (k != null) LogSystem.info(TAG, "native web search active: ${k.name} model=${config.model}")
-                else LogSystem.info(TAG, "builtinWebSearch=true but model=${config.model} not native-capable; fallback to App web_search")
-            }
-        } else null
+        // 原生联网（官方 API）按 NativeWebSearch.activeKind 判定（含 DeepSeek 仅阅读链接模式）。
+        // Kimi/DashScope/Zhipu 剔除本地同名 web_search 防冲突；DeepSeek 官方原生工具禁止与自定义 function 工具混用，整批本地工具不随请求下发。
+        val nativeKind: NativeWebKind? = NativeWebSearch.activeKind(config).also { k ->
+            if (k != null) LogSystem.info(TAG, "native web search active: ${k.name} model=${config.model}")
+            else if (config.builtinWebSearch) LogSystem.info(TAG, "builtinWebSearch=true but model=${config.model} not native-capable; fallback to App web_search")
+        }
 
         val rawTools = runCatching { toolRegistry.getActiveToolsForLLM(forCloud = true) }
             .onFailure { LogSystem.warn(TAG, "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
-        val tools = if (nativeKind != null) rawTools.filterNot { it.name == "web_search" } else rawTools
+        val tools = when (nativeKind) {
+            NativeWebKind.DEEPSEEK -> emptyList()
+            null -> rawTools
+            else -> rawTools.filterNot { it.name == "web_search" }
+        }
         // 交互式工具（user_choice）与需要确认的高级工具，必须能在前台弹面板。
         // domain 层拿不到 ViewModel，改从 UiInteractionBridge 取 UI 层注册的回调；
         // 未注册（后台执行）时保持默认失败，绝不挂起。
@@ -206,6 +208,8 @@ class CloudChatService(
         // 看图引导独立于"直观表达 Beta"：默认开启，让模型知道需要真实配图时能主动搜图。
         // 之前挂在 richAnswer 下（默认关），等于功能写了但模型不知道能用。
         if (IMAGE_AWARE_ENABLED) appendSystemHint(history, IMAGE_AWARE_HINT_CLOUD)
+        if (tools.isNotEmpty()) appendSystemHint(history, TOOL_CAPABILITY_HINT_CLOUD)
+        if (nativeKind == NativeWebKind.DEEPSEEK) appendSystemHint(history, DS_NATIVE_ONLY_HINT_CLOUD)
         // 中途看图的会话级去重：同一张图（按本地路径）只注入一次，避免多轮累积污染上下文。
         val injectedImages = mutableSetOf<String>()
         // vision 能力由模型配置声明：不支持看图的多模态注入只会被忽略还白耗 token，
@@ -236,8 +240,25 @@ class CloudChatService(
 
         while (rounds < roundLimit) {
             val turn = callTurn(tools) ?: return
+            // DeepSeek 官方原生搜索/阅读过程与来源以工具卡片展示在时间线上（客户端未执行本地工具）
+            turn.nativeToolCards.forEach { card ->
+                val cardPart = MsgPart.tool(
+                    toolId = "native_web_search",
+                    toolName = card.title,
+                    args = card.argsPreview.take(300),
+                    running = false,
+                    success = card.success,
+                    output = card.output.take(1500),
+                    hits = card.links.take(10).map { (t, u) -> ToolHit(t, u, "") }
+                )
+                onToken("\n\n" + encodeToolPartMarker(cardPart) + "\n\n")
+            }
 
             if (turn.toolCalls.isEmpty()) {
+                // 把服务端工具调用块（含阅读网页的 signature）写回本轮内存 history；跨轮即便上层不带该扩展字段，官方也允许正常执行
+                if (!turn.serverToolCallsJson.isNullOrBlank() && turn.content.isNotBlank()) {
+                    history.add(CloudMsg("assistant", turn.content, serverToolCallsJson = turn.serverToolCallsJson))
+                }
                 // finish_reason=length 表示输出（思考+正文）撞上上限被强制截断，
                 // 常见表现是“只看到思考、正文没写完/没出来”。明确告知用户，
                 // 而不是伪装成正常 eos——否则用户以为模型自己停了。
@@ -449,6 +470,18 @@ class CloudChatService(
             "数值比例写成 {{bar:70}}；层级关系优先用 ```mermaid 的 mindmap 语法，其它 mermaid 图本机不支持请改用结构卡或表格。"
 
     /** 看图引导（独立于 Beta，默认开）：需要真实配图时主动搜图；操作步骤类问题不必配图。 */
+    private val TOOL_CAPABILITY_HINT_CLOUD =
+        "（已接入工具说明）本次请求已随附 tools 数组里的 function 工具（可能包含联网搜索 web_search、网页阅读 url_reader、" +
+            "AI 生图 generate_image、AI 改图 edit_image、高德天气 amap_weather、高德 POI amap_search_poi、地理编码 amap_geocode、" +
+            "ZChat 消息/巨博/小程序 zchat_* 等，以实际下发的 tools 列表为准）。凡出现在 tools 列表里的工具都是 App 已实现的可用工具，" +
+            "用户问到相关能力时请直接发起 function 调用，或如实说明你可以调用它，绝不要回答「该功能未实现/我没有这个工具」。" +
+            "若用户指定的工具不在本次 tools 列表中，说明它未在当前模型作用域开启，请引导用户去「工具」页顶部切到当前模型作用域（云端/本地）打开开关（或关闭原生联网工具混用限制），不要说功能未开发。"
+
+    private val DS_NATIVE_ONLY_HINT_CLOUD =
+        "（DeepSeek 官方原生联网模式）本轮搜索与网页阅读由 DeepSeek 服务端工具直接完成（若用户未要求搜索，模型也会自行判断是否只阅读链接）。" +
+        "注意：按 DeepSeek 官方接口限制，开启原生联网/原生阅读链接时本次请求不能混用本地自定义 function 工具，因此本轮未附带 Amap/生图/ZChat 等本地工具（它们本身在 App 中已实现）。" +
+        "如果用户明确要求本轮同时执行本地工具（如发消息、生图、查高德），请如实说明当前处于原生联网通道，并指引用户在聊天输入栏「联网」面板切换到「联网搜索（App 搜索工具）」通道后即可同时使用这些本地工具。"
+
     private val IMAGE_AWARE_ENABLED = true
     private val IMAGE_AWARE_HINT_CLOUD =
         "（配图）当实体外观、场景示意等确实有助理解时，可调用「图片搜索」工具按关键词找公开图，" +
