@@ -215,6 +215,7 @@ class ChatViewModel : ViewModel() {
             "tavily" -> "Tavily"
             "exa" -> "Exa"
             "deepseek" -> "DeepSeek 官方搜索"
+            "brave" -> "Brave Search"
             "duckduckgo" -> "DuckDuckGo"
             else -> "自动（优先已配 Key 引擎，兜底 DuckDuckGo）"
         }

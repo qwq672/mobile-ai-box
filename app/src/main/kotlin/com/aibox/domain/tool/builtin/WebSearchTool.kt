@@ -18,6 +18,7 @@ import com.aibox.util.outcome.Outcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -75,7 +76,7 @@ class WebSearchTool(
         ToolOptionSpec(
             key = "default_engine",
             title = "默认搜索引擎",
-            description = "自动：优先用已启用且配置了 key 的服务商，最后回落到 DuckDuckGo",
+            description = "自动：优先用已启用且配置了 key 的服务商（Tavily → Exa → Brave → DeepSeek），最后回落到 DuckDuckGo",
             type = ToolOptionType.CHOICE,
             defaultValue = "auto",
             choices = listOf(
@@ -83,7 +84,8 @@ class WebSearchTool(
                 ToolOptionChoice("deepseek", "DeepSeek 官方搜索"),
                 ToolOptionChoice("duckduckgo", "DuckDuckGo"),
                 ToolOptionChoice("tavily", "Tavily"),
-                ToolOptionChoice("exa", "Exa")
+                ToolOptionChoice("exa", "Exa"),
+                ToolOptionChoice("brave", "Brave Search")
             )
         ),
         ToolOptionSpec(
@@ -113,6 +115,20 @@ class WebSearchTool(
             description = "关闭后自动模式不会再选它，模型显式指定时也会被忽略",
             type = ToolOptionType.BOOLEAN,
             defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "enable_brave",
+            title = "启用 Brave Search",
+            description = "Brave 官方独立索引搜索，需在 brave_api_key 配置 X-Subscription-Token；自动模式在有 Key 时优先于免费抓取通道",
+            type = ToolOptionType.BOOLEAN,
+            defaultValue = "true"
+        ),
+        ToolOptionSpec(
+            key = "brave_api_key",
+            title = "Brave Search API Key",
+            description = "在 https://brave.com/search/api/ 控制台获取的 Subscription Token；仅保存在本机工具选项中",
+            type = ToolOptionType.TEXT,
+            defaultValue = ""
         ),
         ToolOptionSpec(
             key = "enable_exa",
@@ -164,8 +180,8 @@ class WebSearchTool(
             ParamSpec(
                 name = "search_engine",
                 type = ParamType.STRING,
-                description = "搜索引擎: auto / deepseek / tavily / exa / duckduckgo；不传则用设置里的默认引擎",
-                enum = listOf("auto", "deepseek", "tavily", "exa", "duckduckgo")
+                description = "搜索引擎: auto / deepseek / tavily / exa / brave / duckduckgo；不传则用设置里的默认引擎",
+                enum = listOf("auto", "deepseek", "tavily", "exa", "brave", "duckduckgo")
             )
         )
     )
@@ -200,6 +216,7 @@ class WebSearchTool(
                 "deepseek" -> searchWithDeepSeek(query, maxResults)
                 "tavily" -> searchWithTavily(query, maxResults)
                 "exa" -> searchWithExa(query, maxResults)
+                "brave" -> searchWithBrave(query, maxResults)
                 "duckduckgo" -> searchWithDuckDuckGo(query, maxResults)
                 else -> {
                     LogSystem.warn(TAG, "Unknown engine '$engine', fallback to duckduckgo")
@@ -249,6 +266,7 @@ class WebSearchTool(
             if (on("enable_deepseek")) add("deepseek")
             if (on("enable_tavily")) add("tavily")
             if (on("enable_exa")) add("exa")
+            if (on("enable_brave")) add("brave")
         }
     }
 
@@ -265,15 +283,18 @@ class WebSearchTool(
         }
         val tavily = if ("tavily" in enabled) apiKeyFor("tavily") else ""
         val exa = if ("exa" in enabled) apiKeyFor("exa") else ""
+        val brave = if ("brave" in enabled) apiKeyFor("brave") else ""
         val dsKey = if ("deepseek" in enabled) deepSeekKey() else ""
         return when {
             "tavily" in enabled && tavily.isNotBlank() -> "tavily"
             "exa" in enabled && exa.isNotBlank() -> "exa"
+            "brave" in enabled && brave.isNotBlank() -> "brave"
             "deepseek" in enabled && dsKey.isNotBlank() -> "deepseek"
             "duckduckgo" in enabled -> "duckduckgo"
             // 只剩付费服务商：照用，缺 key 时会给出服务商自己的报错
             "tavily" in enabled -> "tavily"
             "exa" in enabled -> "exa"
+            "brave" in enabled -> "brave"
             else -> null
         }
     }
@@ -287,6 +308,7 @@ class WebSearchTool(
         val fromOption = when (engine) {
             "tavily" -> opts["tavily_api_key"].orEmpty()
             "exa" -> opts["exa_api_key"].orEmpty()
+            "brave" -> opts["brave_api_key"].orEmpty()
             else -> ""
         }
         if (fromOption.isNotBlank()) return fromOption.trim()
@@ -500,6 +522,58 @@ class WebSearchTool(
                     val url = o.optString("url").trim()
                     val snippet = o.optString("snippet").ifBlank { o.optString("summary") }.trim()
                     if (url.isNotBlank()) out.add(SearchResultItem(title.ifBlank { url }, url, snippet))
+                }
+                out
+            }
+        }
+
+    // ===================================================
+    // Brave Search（官方 Web Search API，X-Subscription-Token 鉴权）
+    // ===================================================
+    private suspend fun searchWithBrave(query: String, max: Int): List<SearchResultItem> =
+        withContext(Dispatchers.IO) {
+            val key = apiKeyFor("brave")
+            if (key.isBlank()) {
+                throw IllegalStateException("已选用 Brave Search，但未配置 Brave Search API Key。请在「工具 → 联网搜索」选项填写 brave_api_key。")
+            }
+            val url = "https://api.search.brave.com/res/v1/web/search".toHttpUrl()
+                .newBuilder()
+                .addQueryParameter("q", query.take(600))
+                .addQueryParameter("count", max.coerceIn(1, 20).toString())
+                .addQueryParameter("text_decorations", "false")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("X-Subscription-Token", key)
+                .header("Accept", "application/json")
+                .header("Accept-Encoding", "identity")
+                .get()
+                .build()
+            buildClient().newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching {
+                        val j = JSONObject(body)
+                        val err = j.optJSONObject("error")
+                        (err?.optString("detail")?.takeIf { it.isNotBlank() }
+                            ?: err?.optString("message")?.takeIf { it.isNotBlank() }
+                            ?: j.optString("detail").takeIf { it.isNotBlank() }
+                            ?: j.optString("message")).orEmpty()
+                    }.getOrDefault("")
+                    throw IllegalStateException("Brave Search 失败 HTTP ${resp.code}：${msg.ifBlank { body.take(200) }}")
+                }
+                val arr = JSONObject(body).optJSONObject("web")?.optJSONArray("results") ?: JSONArray()
+                val out = mutableListOf<SearchResultItem>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title").let { Jsoup.parse(it).text() }.trim()
+                    val urlStr = o.optString("url").trim()
+                    val rawSnippet = o.optString("description").ifBlank {
+                        val extra = o.optJSONArray("extra_snippets")
+                        if (extra != null && extra.length() > 0) extra.optString(0) else ""
+                    }
+                    val snippet = Jsoup.parse(rawSnippet).text().trim()
+                    if (urlStr.isNotBlank()) out.add(SearchResultItem(title.ifBlank { urlStr }, urlStr, snippet))
                 }
                 out
             }

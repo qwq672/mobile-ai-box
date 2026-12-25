@@ -90,7 +90,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import com.aibox.ui.ds.DsBottomBar
 import com.aibox.ui.ds.DsDivider
 import com.aibox.ui.ds.DsGroupCard
 import com.aibox.ui.ds.DsRadio
@@ -212,7 +211,6 @@ fun SettingsScreen(
                 }
             )
         },
-        bottomBar = { DsBottomBar(hazeState = hazeState) },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
         // UI 动效：首次进入与切换一级/二级设置页时轻淡入，并在切页时回到列表顶部

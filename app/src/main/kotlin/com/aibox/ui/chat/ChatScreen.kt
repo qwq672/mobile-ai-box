@@ -845,25 +845,30 @@ fun ChatScreen(
                 }
             }
 
-            // 底部悬浮层：IME padding 放在外层（避免撑大玻璃层高度导致渐变被键盘高度拉伸），
-            // 玻璃羽化只包裹底部按钮/状态/输入框本身与系统导航条区域。
+            // 底部悬浮层：玻璃背景铺满外层并延伸到屏幕底边（mask 渐隐上沿，底边无硬切）；
+            // 前景输入栈按 ime ∪ navigationBars 较大值抬升，键盘弹出时不再与导航栏 inset 叠加，
+            // 并保留 12dp 呼吸边距 + Composer 自身 10dp 底距，胶囊不再贴底。
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.ime)
             ) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .matchParentSize()
                         .dsProgressiveGlass(
                             hazeState,
                             MaterialTheme.colorScheme.background,
                             glassMode,
                             isTop = false
                         )
-                        .navigationBarsPadding()
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .onSizeChanged { if (it.height > 0) bottomBarHeightPx = it.height }
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(bottom = 12.dp)
                 ) {
                     if (showJumpDown && ui.hasModel) {
                         Box(

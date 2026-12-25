@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,7 +71,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.graphics.Color
-import com.aibox.ui.ds.DsBottomBar
 import com.aibox.ui.ds.dsProgressiveGlass
 import com.aibox.ui.theme.GLASS_OFF
 import com.aibox.ui.theme.LocalGlassMode
@@ -203,6 +203,7 @@ fun ModelsScreen(
             // P4-A：管理态底部批量操作栏
             if (manageMode) {
                 Surface(
+                    modifier = Modifier.navigationBarsPadding(),
                     tonalElevation = 3.dp,
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
@@ -237,7 +238,6 @@ fun ModelsScreen(
                     }
                 }
             }
-            DsBottomBar(hazeState = hazeState)
           }
         },
         snackbarHost = { SnackbarHost(snackbarHost) }

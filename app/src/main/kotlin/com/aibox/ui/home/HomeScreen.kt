@@ -59,7 +59,6 @@ import com.aibox.ui.components.unified.UnifiedCardTone
 import com.aibox.ui.shortcut.ShortcutRow
 import com.aibox.ui.thermal.ThermalMonitorCard
 import com.aibox.ui.theme.Colors
-import com.aibox.ui.ds.DsBottomBar
 import com.aibox.ui.ds.DsGroupCard
 import com.aibox.ui.ds.DsSignalDot
 import com.aibox.ui.ds.SignalKind
@@ -198,8 +197,7 @@ fun HomeScreen(
                     }
                 }
             )
-        },
-        bottomBar = { DsBottomBar(hazeState = hazeState) }
+        }
     ) { inner ->
         // 单一模糊源修复（Haze 1.1.1 的 HazeState 只有一个共享 contentLayer）：
         // 壁纸 + LazyColumn 放在同一个 glassSource 容器里只录制一次；顶栏在 Scaffold topBar 槽位，

@@ -33,7 +33,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.graphics.Color
-import com.aibox.ui.ds.DsBottomBar
 import com.aibox.ui.ds.dsProgressiveGlass
 import com.aibox.ui.theme.GLASS_OFF
 import com.aibox.ui.theme.LocalGlassMode
@@ -137,7 +136,6 @@ fun BenchmarkScreen(
                 }
             )
         },
-        bottomBar = { DsBottomBar(hazeState = hazeState) },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->
         LazyColumn(

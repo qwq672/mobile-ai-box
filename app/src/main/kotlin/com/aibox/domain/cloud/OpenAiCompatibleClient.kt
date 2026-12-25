@@ -112,10 +112,14 @@ class OpenAiCompatibleClient {
             val kimiFormulaTools: List<JsonObject> = if (nativeWebKind == NativeWebKind.KIMI_FORMULA) {
                 fetchKimiFormulaTools(config)
             } else emptyList()
+            val internLmOfficial = isInternLmOfficial(config)
+            // 书生·浦语官方 ChatAPI 明确「使用 tools 功能时不支持流式」：有本地工具时强制非流式
+            val internLmNonStream = internLmOfficial && tools.isNotEmpty()
             val body = buildJsonObject {
                 put("model", config.model)
-                put("stream", true)
-                if (includeUsage) {
+                put("stream", !internLmNonStream)
+                // 官方 ChatAPI 参数白名单不含 stream_options（传 include_usage 会 400）
+                if (includeUsage && !internLmOfficial) {
                     putJsonObject("stream_options") { put("include_usage", true) }
                 }
                 // Kimi K3 / K2.x 官方模型固定 temperature（K3=1.0，k2.6=1.0/0.6），显式传非固定值会 400：官方要求「请勿显式传入」
@@ -145,7 +149,7 @@ class OpenAiCompatibleClient {
                 val mLower = config.model.lowercase()
                 val modelCap = if (mLower.contains("agnes") || mLower.startsWith("step-")) 65536 else API_MAX_TOKENS
                 if (effectiveMaxTokens > 0) put("max_tokens", effectiveMaxTokens.coerceAtMost(modelCap))
-                reasoningEffort?.lowercase()?.let { applyThinkingParams(config.model, it) }
+                reasoningEffort?.lowercase()?.let { applyThinkingParams(config.model, it, internLmOfficial) }
                 putJsonArray("messages") {
                     messages.forEach { m -> add(msgToJson(m)) }
                 }
@@ -199,7 +203,7 @@ class OpenAiCompatibleClient {
             val reqBuilder = Request.Builder()
                 .url(url)
                 .post(body.toString().toRequestBody(JSON_MEDIA))
-                .header("Accept", "text/event-stream")
+                .header("Accept", if (internLmNonStream) "application/json" else "text/event-stream")
             if (config.apiKey.isNotBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${config.apiKey}")
             }
@@ -220,6 +224,78 @@ class OpenAiCompatibleClient {
                         CloudErrorParser.fromHttpError(response.code, err, response.headers, url, config.model, config.apiKey)
                     )
                 }
+                if (internLmNonStream) {
+                    try {
+                        response.use { resp ->
+                            val raw = resp.body?.string().orEmpty()
+                            if (raw.isBlank()) throw CloudRequestException(
+                                CloudErrorParser.fromThrowable(java.io.IOException("Empty response body"), url, config.model, config.apiKey)
+                            )
+                            val root = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                                ?: throw CloudRequestException(
+                                    CloudErrorParser.fromThrowable(java.io.IOException("非流式响应不是合法 JSON：${raw.take(160)}"), url, config.model, config.apiKey)
+                                )
+                            val errEl = root["error"]
+                            if (errEl != null && (errEl !is JsonObject || errEl.isNotEmpty())) {
+                                LogSystem.error(TAG, "internlm non-stream error: ${errEl.toString().take(400)}")
+                                throw CloudRequestException(
+                                    CloudErrorParser.fromStreamError(root, url, config.model, config.apiKey, response.code)
+                                )
+                            }
+                            val promptTokens = (((root["usage"] as? JsonObject)?.get("prompt_tokens") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).coerceAtLeast(0)
+                            val choice = (root["choices"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject
+                                ?: throw CloudRequestException(
+                                    CloudErrorParser.fromThrowable(java.io.IOException("非流式响应缺少 choices：${raw.take(160)}"), url, config.model, config.apiKey)
+                                )
+                            val finishReason = (choice["finish_reason"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: "stop"
+                            val msg = choice["message"] as? JsonObject
+                            val reasoningText = (msg?.get("reasoning_content") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                                ?: (msg?.get("reasoning") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                            val textContent = when (val c = msg?.get("content")) {
+                                is kotlinx.serialization.json.JsonPrimitive -> c.contentOrNull.orEmpty()
+                                is kotlinx.serialization.json.JsonArray -> c.mapNotNull {
+                                    ((it as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                                }.joinToString("")
+                                else -> ""
+                            }
+                            // 思考与正文成对闭合后立即回调，避免污染后续时间线解析
+                            if (!reasoningText.isNullOrEmpty()) {
+                                onToken("<!--think-->")
+                                onToken(reasoningText)
+                                onToken("<!--/think-->\n\n")
+                            }
+                            if (textContent.isNotEmpty()) onToken(textContent)
+                            val calls = mutableListOf<CloudToolCall>()
+                            (msg?.get("tool_calls") as? kotlinx.serialization.json.JsonArray)?.forEachIndexed { idx, el ->
+                                val tc = el as? JsonObject ?: return@forEachIndexed
+                                val fn = tc["function"] as? JsonObject
+                                val name = (fn?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                                if (name.isNotBlank()) {
+                                    val id = (tc["id"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "call_${name}_$idx" }
+                                    val args = fn?.get("arguments")?.let { a ->
+                                        if (a is JsonObject || a is kotlinx.serialization.json.JsonArray) a.toString()
+                                        else (a as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                                    }.orEmpty()
+                                    val type = (tc["type"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.ifBlank { null } ?: "function"
+                                    calls.add(CloudToolCall(id, name, args, type))
+                                }
+                            }
+                            LogSystem.info(
+                                TAG,
+                                "internlm non-stream done: content=${textContent.length} chars, toolCalls=${calls.map { it.name }}, finish=$finishReason"
+                            )
+                            return@runCatching CloudTurn(
+                                content = textContent,
+                                toolCalls = calls,
+                                finishReason = finishReason,
+                                promptTokens = promptTokens
+                            )
+                        }
+                    } finally {
+                        activeCall = null
+                    }
+                }
+
                 val source = response.body?.source() ?: throw CloudRequestException(
                     CloudErrorParser.fromThrowable(java.io.IOException("Empty response body"), url, config.model, config.apiKey)
                 )
@@ -522,9 +598,19 @@ class OpenAiCompatibleClient {
      * - OpenAI o 系列 / gpt-5：`reasoning_effort`
      * 其他模型不下发，避免第三方网关因未知字段报 400；此时只剩 system 提示词兜底。
      */
-    private fun JsonObjectBuilder.applyThinkingParams(model: String, level: String) {
+    private fun JsonObjectBuilder.applyThinkingParams(model: String, level: String, internLmOfficial: Boolean = false) {
         val m = model.lowercase()
         val on = level != "off"
+        if (internLmOfficial) {
+            // 官方 ChatAPI 用布尔 thinking_mode，且仅以下型号明确生效；intern-latest 等不盲目下发
+            if (m.startsWith("intern-s2-preview") || m.startsWith("intern-s1")) {
+                put("thinking_mode", on)
+                LogSystem.info(TAG, "thinking(internlm): level=$level thinking_mode=$on")
+            } else {
+                LogSystem.info(TAG, "thinking(internlm): model=$model 不在 thinking_mode 官方生效名单，仅提示词兜底")
+            }
+            return
+        }
         when {
             m.startsWith("kimi-") || m.startsWith("moonshot-") -> {
                 when {
@@ -609,6 +695,10 @@ class OpenAiCompatibleClient {
             m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") ||
             m.contains("gpt-5")
     }
+
+    /** 书生·浦语官方 ChatAPI 平台（与第三方聚合平台托管的同名模型区分，避免误改第三方流式行为）。 */
+    private fun isInternLmOfficial(config: CloudConfig): Boolean =
+        config.baseUrl.contains("intern-ai.org.cn", ignoreCase = true)
 
     private fun isMoonshotModel(config: CloudConfig): Boolean {
         val m = config.model.lowercase()

@@ -899,6 +899,8 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                                         "duckduckgo" -> "duckduckgo"
                                         "tavily" -> "tavily"
                                         "exa" -> "exa"
+                                        "brave" -> "brave"
+                                        "deepseek" -> "deepseek"
                                         else -> null
                                     }
                                 } else null

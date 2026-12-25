@@ -114,7 +114,7 @@ fun ProviderAddScreen(
     var moreExpanded by remember { mutableStateOf(false) }
 
     val primaryIds = listOf("deepseek", "moonshot", "openai", "siliconflow", "agnes", "dashscope")
-    val moreIds = listOf("zhipu", "openrouter", "ollama", "stepfun")
+    val moreIds = listOf("zhipu", "openrouter", "ollama", "stepfun", "internlm")
     val primary = primaryIds.mapNotNull { CloudPresets.byId(it) }
     val more = moreIds.mapNotNull { CloudPresets.byId(it) }
 

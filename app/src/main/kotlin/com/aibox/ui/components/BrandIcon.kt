@@ -46,7 +46,11 @@ object BrandIconResolver {
         "together" to "Together AI",
         "lmstudio" to "LM Studio",
         "cerebras" to "Cerebras",
-        "fireworks" to "Fireworks AI"
+        "fireworks" to "Fireworks AI",
+        "internlm" to "书生·浦语 InternLM",
+        "moonshot" to "Moonshot 圆球标（Kimi 备选）",
+        "xai" to "xAI 公司标（Grok 备选）",
+        "zhipu" to "智谱星点球标（GLM 备选）"
     )
 
     fun isKnown(key: String): Boolean = resId(key) != null
@@ -124,7 +128,8 @@ object BrandIconResolver {
         "together" to "together",
         "lmstudio" to "lmstudio",
         "cerebras" to "cerebras",
-        "fireworks" to "fireworks"
+        "fireworks" to "fireworks",
+        "internlm" to "internlm"
     )
 
     private val hostMap = listOf(
@@ -155,7 +160,8 @@ object BrandIconResolver {
         "fireworks.ai" to "fireworks",
         "modelscope.cn" to "modelscope",
         "xf-yun.com" to "spark",
-        "baidubce.com" to "baidu"
+        "baidubce.com" to "baidu",
+        "intern-ai.org.cn" to "internlm"
     )
 
     private val keywordRules = listOf(
@@ -201,7 +207,14 @@ object BrandIconResolver {
         "o3-" to "openai",
         "duckduckgo" to "duckduckgo",
         "tavily" to "tavily",
-        "exa" to "exa"
+        "exa" to "exa",
+        "brave" to "brave",
+        "internlm" to "internlm",
+        "internvl" to "internlm",
+        "intern-s" to "internlm",
+        "intern-latest" to "internlm",
+        "书生" to "internlm",
+        "浦语" to "internlm"
     )
 
     @DrawableRes
@@ -233,6 +246,11 @@ object BrandIconResolver {
         "duckduckgo" -> R.drawable.ic_brand_duckduckgo
         "tavily" -> R.drawable.ic_brand_tavily
         "exa" -> R.drawable.ic_brand_exa
+        "brave" -> R.drawable.ic_brand_brave
+        "internlm" -> R.drawable.ic_brand_internlm
+        "moonshot" -> R.drawable.ic_brand_moonshot
+        "xai" -> R.drawable.ic_brand_xai
+        "zhipu" -> R.drawable.ic_brand_zhipu
         else -> null
     }
 }

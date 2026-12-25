@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
@@ -144,8 +145,9 @@ fun AppDrawerSheet(
                 )
             }
 
-            // 2. 紧凑跨模块导航（4 个轻行，替代 6 个 M3 大胶囊）
+            // 2. 紧凑跨模块导航（对话 + 4 个跨模块入口，替代常驻底部导航栏）
             val navEntries = listOf(
+                DrawerNavEntry(Dest.Chat.route, "对话", Icons.Outlined.ChatBubbleOutline),
                 DrawerNavEntry(Dest.Home.route, "工作台", Icons.Outlined.Home),
                 DrawerNavEntry(Dest.Models.route, "模型", Icons.Outlined.Memory),
                 DrawerNavEntry(Dest.Benchmark.route, "实验室", Icons.Outlined.Analytics),

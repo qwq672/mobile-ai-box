@@ -182,7 +182,12 @@ object CloudPresets {
             supportsVision = true,
             contextWindowTokens = 262144,
             summary = "原生多模态推理 · 工具调用 · 256K 上下文",
-            keyPortalUrl = "https://platform.stepfun.com/")
+            keyPortalUrl = "https://platform.stepfun.com/"),
+        CloudPreset("internlm", "书生·浦语 InternLM", "https://chat.intern-ai.org.cn/api/v1", "intern-latest",
+            supportsVision = false,
+            contextWindowTokens = 0,
+            summary = "官方 ChatAPI · thinking_mode 思考（限定型号）· 工具模式自动切非流式兼容",
+            keyPortalUrl = "https://internlm.intern-ai.org.cn/api/tokens")
     )
 
     fun byId(id: String): CloudPreset? = all.firstOrNull { it.id == id }
