@@ -526,6 +526,20 @@ class QnnModelBundle(private val appContext: Context) {
                 if (uri != null) {
                     val pfd = appContext.contentResolver.openFileDescriptor(uri, "r")
                         ?: throw IOException("无法打开 SAF 文件句柄: ${model.relNames.getOrNull(i) ?: uri}")
+                    // 免复制挂载在 mmap 之后若文件被截断/替换，访问尾页会直接 SIGBUS（native 崩溃，无法提示用户）。
+                    // 这里在进 native 之前用 fd 的真实长度对一遍导入时记录的 size，异常时降级为可读报错。
+                    val expected = model.safSizes.getOrElse(i) { -1L }
+                    if (expected > 0) {
+                        val actual = runCatching { pfd.statSize }.getOrDefault(-1L)
+                        if (actual > 0 && actual != expected) {
+                            runCatching { pfd.close() }
+                            throw IOException(
+                                "模型分片大小不一致：${model.relNames.getOrNull(i) ?: uri} " +
+                                    "应为 $expected 字节，实际 $actual 字节。" +
+                                    "可能是原文件被修改、截断或替换，请重新「导入模型目录」。"
+                            )
+                        }
+                    }
                     pfds.add(pfd)
                     paths.add("/proc/self/fd/${pfd.fd}")
                 } else {

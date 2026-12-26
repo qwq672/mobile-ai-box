@@ -193,16 +193,42 @@ object StartupGuard {
                 }
                 // 附上应用自己写的 native 崩溃报告（含符号化栈），启动日志里直接可读
                 val nativeCrash = findRecentNativeCrash(context)
+                var nativeText: String? = null
                 if (nativeCrash != null) {
+                    nativeText = runCatching { nativeCrash.readText() }.getOrNull()
                     sb.appendLine("---- native crash report: ${nativeCrash.name} ----")
-                    sb.appendLine(runCatching { nativeCrash.readText().take(20_000) }.getOrDefault("(读取失败)"))
+                    sb.appendLine(nativeText?.take(20_000) ?: "(读取失败)")
                 }
                 val file = File(context.filesDir, "startup_last_abnormal_exit.txt")
                 file.writeText(sb.toString())
+
+                // logcat 单条消息约 4KB 就被截断，整段 sb 塞进去只会像之前那样断在 x28 中途。
+                // 因此：完整内容留在文件里，logcat 只发「结构化头 + 崩溃要害」。
+                // 结构化头 = sb 里 ---- trace ---- 之前的几行（timestamp/reason/description/importance pss rss）
+                val header = sb.lineSequence()
+                    .takeWhile { !it.startsWith("---- trace") }
+                    .joinToString("\n")
+                    .take(1_200)
                 LogSystem.error(
                     TAG,
-                    "上一次异常退出已落盘：${file.absolutePath}\n${sb.take(10_000)}"
+                    "上一次异常退出已落盘：${file.absolutePath}\n$header"
                 )
+                val nativeBody = nativeText
+                if (nativeBody != null) {
+                    val brief = nativeBody.lineSequence()
+                        .filter { l ->
+                            val t = l.trimStart()
+                            t.startsWith("Signal") || t.startsWith("Code:") ||
+                                t.startsWith("Fault Address") || t.startsWith("TID") ||
+                                t.startsWith("PC ") || t.startsWith("LR ") || t.startsWith("SP ") ||
+                                t.startsWith("X0 ") || t.startsWith("X1 ")
+                        }
+                        .take(12)
+                        .joinToString("\n")
+                    if (brief.isNotBlank()) {
+                        LogSystem.error(TAG, "上一次 native 崩溃要害（${nativeCrash?.name}）:\n$brief")
+                    }
+                }
             }
         }
     }

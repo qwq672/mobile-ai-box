@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include <android/log.h>
 #include <unwind.h>  // 替代 execinfo.h,Android NDK 26+ 默认未暴露 execinfo
+#include <ucontext.h>
 
 #define TAG "AIBox-Crash"
 
@@ -57,6 +58,13 @@ static void safe_write_int(int fd, int v) {
 static void safe_write_hex(int fd, uintptr_t ptr) {
     char buf[32];
     snprintf(buf, sizeof(buf), "0x%lx", (unsigned long)ptr);
+    safe_write(fd, buf);
+}
+
+// 不带 0x 前缀的十六进制（拼 "lib.so+0x1234" 时用，避免出现 "+0x0x"）
+static void safe_write_hex_bare(int fd, uintptr_t v) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%lx", (unsigned long)v);
     safe_write(fd, buf);
 }
 
@@ -201,7 +209,7 @@ static void write_symbolized(int fd, const char* prefix, uintptr_t pc) {
             if (base && base[0]) {
                 safe_write(fd, base);
                 safe_write(fd, "+0x");
-                safe_write_hex(fd, g_maps[i].offset + (pc - g_maps[i].start));
+                safe_write_hex_bare(fd, g_maps[i].offset + (pc - g_maps[i].start));
             } else {
                 safe_write(fd, "[anonymous]");
             }
@@ -209,6 +217,46 @@ static void write_symbolized(int fd, const char* prefix, uintptr_t pc) {
         }
     }
     safe_write(fd, " [unmapped]");
+}
+
+// ---------------------------------------------------------------------------
+// 崩溃点寄存器：来自 signal handler 的 ucontext（这是唯一可信的崩溃现场）
+// 之前 (void)context 把 ucontext 丢掉，只能靠 _Unwind_Backtrace 从 handler 自己的栈
+// 往上走，结果永远只看到 epoll_pwait / ioctl / LockSupport.park 之类等待帧。
+// ---------------------------------------------------------------------------
+static void write_crash_site(int fd, void* context) {
+#if defined(__aarch64__)
+    if (!context) { safe_write(fd, "(no ucontext)\n"); return; }
+    const ucontext_t* uc = (const ucontext_t*)context;
+    uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+    uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
+    uintptr_t lr = (uintptr_t)uc->uc_mcontext.regs[30];
+    write_symbolized(fd, "  PC  ", pc);
+    safe_write(fd, "\n");
+    write_symbolized(fd, "  LR  ", lr);
+    safe_write(fd, "\n");
+    safe_write(fd, "  SP  "); safe_write_hex(fd, sp); safe_write(fd, "\n");
+    // x0-x3：ARM64 C 调用约定下的前 4 个参数，常常就是出错的指针/长度。
+    // 这里只打裸地址，不做符号化——长度值（如 0x14000000）可能恰好落在某个映射里，
+    // 符号化会误报成 "seg0.bin+0x..."，反而误导判断。
+    static const char* names[4] = {"  X0  ", "  X1  ", "  X2  ", "  X3  "};
+    for (int i = 0; i < 4; i++) {
+        safe_write(fd, names[i]);
+        safe_write_hex(fd, (uintptr_t)uc->uc_mcontext.regs[i]);
+        safe_write(fd, "\n");
+    }
+#elif defined(__arm__)
+    if (!context) { safe_write(fd, "(no ucontext)\n"); return; }
+    const ucontext_t* uc = (const ucontext_t*)context;
+    write_symbolized(fd, "  PC  ", (uintptr_t)uc->uc_mcontext.arm_pc);
+    safe_write(fd, "\n");
+    write_symbolized(fd, "  LR  ", (uintptr_t)uc->uc_mcontext.arm_lr);
+    safe_write(fd, "\n");
+    write_symbolized(fd, "  SP  ", (uintptr_t)uc->uc_mcontext.arm_sp);
+    safe_write(fd, "\n");
+#else
+    (void)fd; (void)context;
+#endif
 }
 
 // ============ unwind callback 必须在函数外定义(C 不支持嵌套函数) ============
@@ -228,7 +276,6 @@ static _Unwind_Reason_Code aibox_unwind_callback(struct _Unwind_Context* ctx, vo
 
 // 写崩溃信息到文件（async-signal-safe）
 static void write_native_crash(int sig, siginfo_t* info, void* context) {
-    (void)context;
     if (g_crash_dir[0] == 0) return;
 
     time_t now = time(NULL);
@@ -265,9 +312,13 @@ static void write_native_crash(int sig, siginfo_t* info, void* context) {
     safe_write(fd, si_code_name(sig, code)); safe_write(fd, ")\n");
     safe_write(fd, "Fault Address: ");
     write_symbolized(fd, "", (uintptr_t)(info ? info->si_addr : NULL));
+    safe_write(fd, "\n");
+
+    safe_write(fd, "=== Crash Site (from ucontext: the ACTUAL faulting instruction) ===\n");
+    write_crash_site(fd, context);
     safe_write(fd, "\n\n");
 
-    safe_write(fd, "=== Native Stack Trace (symbolized via /proc/self/maps) ===\n");
+    safe_write(fd, "=== Handler-side Backtrace (unreliable: starts in the signal handler, NOT the crash site) ===\n");
     BacktraceContext btCtx = {{0}, 0};
     _Unwind_Backtrace(aibox_unwind_callback, &btCtx);
     if (btCtx.count == 0) {
@@ -289,8 +340,19 @@ static void write_native_crash(int sig, siginfo_t* info, void* context) {
 static void aibox_signal_handler(int sig, siginfo_t* info, void* context) {
     write_native_crash(sig, info, context);
 
-    // 恢复默认处理
+    // 恢复默认处理（Android 上通常是 debuggerd 的 handler）
     sigaction(sig, &g_old_handlers[sig], NULL);
+
+    // 关键修复：不要无条件 raise(sig)。
+    // raise() 会把 siginfo 换成 si_code=SI_TKILL、si_addr=0，系统写出的 tombstone
+    // 只剩「二次信号」的信息，原始 si_code / si_addr 永久丢失（用户日志正是如此）。
+    //  - si_code > 0：内核产生的同步信号（SEGV_MAPERR / BUS_ADRERR ...）。
+    //    直接 return 会重新执行那条指令，内核用【原始 si_code/si_addr】再投递一次，
+    //    debuggerd 于是能写出真实的崩溃现场。
+    //  - si_code <= 0：raise()/kill 发来的异步信号，无从重放，只能照旧重发。
+    if (info && info->si_code > 0) {
+        return;  // 重新执行 fault 指令 → 内核重投原始 SIGBUS/SIGSEGV
+    }
     raise(sig);
 }
 

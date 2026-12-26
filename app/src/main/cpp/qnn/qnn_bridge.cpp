@@ -200,6 +200,8 @@ struct MappedFile {
     void* addr = nullptr;
     size_t size = 0;
     int fd = -1;
+    // 用于崩溃诊断：当前映射的文件名（signal handler 里可读）
+    std::string name;
     bool map(const std::string& path, std::string& err) {
         closeAll();
         bool dupOk = false;
@@ -220,8 +222,34 @@ struct MappedFile {
         struct stat st {};
         if (fstat(fd, &st) != 0 || st.st_size <= 0) { err = "文件大小异常: " + path; closeAll(); return false; }
         size = (size_t)st.st_size;
+        name = path;
+
+        // ---- 崩溃诊断：SIGBUS 最常见的来源是 mmap 之后文件尾部（最后一页）不可读 ----
+        // 这里只做记录 + 提前告警，不改动原有映射行为（保持向后兼容）。
+        {
+            const size_t pageSize = 4096;
+            const size_t tail = size % pageSize;
+            AQ_LOGI("mmap: %s size=%zu (%.2f MiB) mod4k=%zu fd=%d",
+                    path.c_str(), size, (double)size / (1024.0 * 1024.0), tail, fd);
+            if (tail != 0) {
+                AQ_LOGW("mmap: %s 长度 %zu 不是 4K 对齐（尾页仅 %zu 字节有效），"
+                        "若 SDK/QNN 按页读取尾部，会触发 SIGBUS(BUS_ADRERR)", path.c_str(), size, tail);
+            }
+        }
+
         addr = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
         if (addr == MAP_FAILED) { addr = nullptr; err = "mmap 失败: " + path; closeAll(); return false; }
+
+        // ---- 映射后复核：mmap 期间文件是否被截断/替换（SAF 免复制挂载最怕这个）----
+        // FUSE/SAF provider 的内存映射如果跟不上真实文件尾部，访问尾页就是 SIGBUS。
+        struct stat st2 {};
+        if (fstat(fd, &st2) == 0 && (size_t)st2.st_size != size) {
+            AQ_LOGW("mmap: %s 映射期间文件大小发生变化 %zu -> %zu，卸载以避免 SIGBUS",
+                    path.c_str(), size, (size_t)st2.st_size);
+            err = "模型分片在映射期间被修改/截断: " + path;
+            closeAll();
+            return false;
+        }
         return true;
     }
     void closeAll() {
