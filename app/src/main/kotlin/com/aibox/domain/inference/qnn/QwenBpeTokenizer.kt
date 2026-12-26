@@ -59,7 +59,14 @@ class QwenBpeTokenizer private constructor(jsonFile: File) {
     private val idToStr = ArrayList<String>()
     private val addedById = HashMap<Int, Pair<String, Boolean>>() // id -> (content, special)
     private val addedPattern: Pattern
-    private val prePattern: Pattern = Pattern.compile(PRE_TOKENIZER_REGEX, Pattern.UNICODE_CHARACTER_CLASS)
+    // 注意：Android 的 java.util.regex.Pattern 不支持 UNICODE_CHARACTER_CLASS flag（会抛
+    // IllegalArgumentException: UNICODE_CHARACTER_CLASS flag not supported）。
+    // 模式中的 \p{L}/\p{N}/\p{M} 在 Android(ICU) 与 JVM 上默认就是 Unicode 类别匹配。
+    private val prePattern: Pattern = runCatching {
+        Pattern.compile(PRE_TOKENIZER_REGEX)
+    }.getOrElse {
+        Pattern.compile("""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+""")
+    }
     private val maxId: Int
 
     init {

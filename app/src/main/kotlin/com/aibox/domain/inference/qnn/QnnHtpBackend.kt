@@ -40,6 +40,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
     private var lastTokensPerSec: Float = 0f
     private var lastContextUsed: Int = 0
     private var maxNewTokensDefault: Int = 1024
+    private var activeBinHandle: QnnModelBundle.BinPathHandle? = null
 
     companion object {
         const val PREFS_NAME = "qnn_settings"
@@ -61,7 +62,11 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
             if (fromJson == "genie" || fromJson == "graph") return fromJson
             return when (val p = mode(context)) {
                 "genie", "graph" -> p
-                else -> "genie" // auto 默认优先官方 Genie 运行时
+                else -> {
+                    // 无 genie_config.json 且为 seg/lm_head/embed_gather 分段产物时直接走原生 Graph 流水线，
+                    // 避免在自定义分段 context 上白跑一次 Genie 反序列化
+                    if (bundle.genieConfigFile == null && bundle.isPipelineLayout) "graph" else "genie"
+                }
             }
         }
     }
@@ -88,7 +93,8 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                     lastError = "QNN 运行时未就绪（HTP v$arch）。请到「模型」页顶部 QNN 面板一键在线下载（按需约 31MB）或从本地 QAIRT ${QnnRuntimeManager.VERSION} ZIP/目录导入。"
                     return@withContext false
                 }
-                val bundle = QnnModelBundle(ctx).resolve(modelPath)
+                val bundleMgr = QnnModelBundle(ctx)
+                val bundle = bundleMgr.resolve(modelPath)
                 if (bundle.bins.isEmpty()) {
                     lastError = "模型包内没有 context binary (.bin) 分片"
                     return@withContext false
@@ -103,13 +109,19 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 maxNewTokensDefault = modelJson?.optInt("maxNewTokens", 1024)?.coerceIn(16, 32768) ?: 1024
                 val contextLength = config.contextLength.coerceIn(256, 131072)
 
-                val binAbsPaths = bundle.bins.map { it.absolutePath }
-                val binPathsJson = JSONArray(binAbsPaths).toString()
+                val binHandle = bundleMgr.openBinPaths(bundle)
+                activeBinHandle?.close()
+                activeBinHandle = binHandle
+                val binPathsJson = JSONArray(binHandle.paths).toString()
                 val effectiveMode = resolveEffectiveMode(ctx, bundle)
 
                 suspend fun tryLoad(m: String): Long {
-                    val genieJson = if (m == "genie") buildGenieConfigJson(ctx, bundle, tokFile, config, contextLength) else ""
-                    val graphJson = modelJson?.toString() ?: "{}"
+                    val genieJson = if (m == "genie") buildGenieConfigJson(ctx, bundle, tokFile, config, contextLength, binHandle.paths) else ""
+                    val gJson = modelJson?.let { JSONObject(it.toString()) } ?: JSONObject()
+                    if (!gJson.has("contextMax")) gJson.put("contextMax", estimateContextSize(bundle, contextLength))
+                    if (!gJson.has("padToken")) gJson.put("padToken", 248044)
+                    if (!gJson.has("pipeline") && bundle.isPipelineLayout) gJson.put("pipeline", true)
+                    val graphJson = gJson.toString()
                     val embedPath = resolveEmbeddingPath(bundle, modelJson)
                     return QnnNativeBridge.safeLoad(
                         m,
@@ -128,9 +140,8 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 var firstErr = ""
                 if (h == 0L) {
                     firstErr = QnnNativeBridge.safeLastError()
-                    // 单分片且 auto 模式下，Genie 不吃该产物时给原生 Graph 一次尝试机会
                     if (mode(ctx) == "auto" && modelJson?.optString("mode").isNullOrBlank() &&
-                        bundle.bins.size == 1 && chosenMode == "genie"
+                        chosenMode == "genie"
                     ) {
                         chosenMode = "graph"
                         h = tryLoad("graph")
@@ -138,6 +149,8 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 }
                 if (h == 0L) {
                     val secondErr = if (chosenMode != effectiveMode) QnnNativeBridge.safeLastError() else ""
+                    activeBinHandle?.close()
+                    activeBinHandle = null
                     lastError = buildString {
                         append("QNN 模型加载失败：\n").append(firstErr.ifBlank { "未知原因" })
                         if (secondErr.isNotBlank()) append("\nGraph 模式重试也失败：\n").append(secondErr)
@@ -193,7 +206,8 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
         bundle: QnnModelBundle.ResolvedModel,
         tokFile: File,
         config: InferenceConfig,
-        contextLength: Int
+        contextLength: Int,
+        binPaths: List<String>
     ): String {
         val root = bundle.genieConfigFile
             ?.let { f -> runCatching { JSONObject(f.readText()) }.getOrNull() }
@@ -272,7 +286,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
         val binary = ensureObj(model, "binary")
         binary.put("version", 1)
         binary.remove("fcb")
-        binary.put("ctx-bins", JSONArray(bundle.bins.map { it.absolutePath }))
+        binary.put("ctx-bins", JSONArray(binPaths))
 
         if (!model.has("linear-attention")) model.put("linear-attention", true)
         if (!model.has("positional-encoding")) {
@@ -429,6 +443,8 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
         handle = 0L
         loaded = false
         if (h != 0L) runCatching { QnnNativeBridge.nativeClose(h) }
+        runCatching { activeBinHandle?.close() }
+        activeBinHandle = null
     }
 
     override fun stats(): BackendStats = BackendStats(

@@ -1,7 +1,9 @@
 package com.aibox.domain.inference.qnn
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.aibox.data.model.ModelInfo
 import com.aibox.data.repo.ModelRepository
 import kotlinx.coroutines.Dispatchers
@@ -9,42 +11,52 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
- * QNN AOT 模型包管理。
- *
- * 把 context binary 分片（可能多个 `*_of_*_htp.bin`）+ 配置文件收拢到私有目录
- * `filesDir/qnn_models/<name>/` 下，打上 `.aibox-qnn-bundle` 标记，并注册进本地模型表，
- * 使用户在「本地 LLM」列表里直接点击「加载」即可走 QNN Backend。
+ * QNN 模型包（context binary .bin 分片 + tokenizer/配置/README）。
+ * - 目录导入采用「SAF 免复制挂载」：只把小 JSON/README/tokenizer 拷入私有目录，
+ *   数 GB 的 .bin 直接记录 SAF Uri，加载/inspect 时通过 ParcelFileDescriptor 传给 native（零额外磁盘占用、秒导入）。
+ * - ZIP / 单 .bin 导入仍复制到私有目录。
  */
 class QnnModelBundle(private val appContext: Context) {
 
     data class ResolvedModel(
         val dir: File,
         val bins: List<File>,
+        val relNames: List<String>,
+        val safUris: List<Uri?>,
+        val safSizes: List<Long>,
         val tokenizerFile: File?,
         val genieConfigFile: File?,
         val graphConfigFile: File?,
-        val embeddingFile: File?
+        val embeddingFile: File?,
+        val isPipelineLayout: Boolean
     ) {
         val mainPath: String get() = bins.first().absolutePath
+        val isSafLinked: Boolean get() = safUris.any { it != null }
+    }
+
+    class BinPathHandle(
+        val paths: List<String>,
+        private val pfds: List<ParcelFileDescriptor>
+    ) : AutoCloseable {
+        override fun close() {
+            for (p in pfds) runCatching { p.close() }
+        }
     }
 
     companion object {
         const val MARKER = ".aibox-qnn-bundle"
         const val META_JSON = "aibox_bundle.json"
+        const val SAF_MANIFEST = "aibox_saf_manifest.json"
         const val QUANT_TAG = "qnn-w8a16"
         const val ARCH_TAG = "qwen3.5-qnn"
 
-        private val CONFIG_NAMES = setOf(
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "config.json",
-            "generation_config.json",
-            "special_tokens_map.json",
-            "genie_config.json",
-            "qnn_model.json",
-            "htp_backend_ext_config.json"
+        private val CORE_CONFIG_NAMES = setOf(
+            "tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
+            "special_tokens_map.json", "genie_config.json", "qnn_model.json",
+            "htp_backend_ext_config.json", "model-info.json", "metadata.json"
         )
 
         fun bundleRoot(context: Context): File = File(context.filesDir, "qnn_models")
@@ -52,28 +64,40 @@ class QnnModelBundle(private val appContext: Context) {
         fun isQnnBundleModel(path: String?): Boolean {
             if (path.isNullOrBlank()) return false
             if (path.contains("/qnn_models/") && path.endsWith(".bin")) return true
-            val f = File(path)
-            val parent = f.parentFile ?: return false
-            return File(parent, MARKER).exists()
+            var dir: File? = File(path).parentFile
+            var hops = 0
+            while (dir != null && hops < 4) {
+                if (File(dir, MARKER).exists()) return true
+                dir = dir.parentFile
+                hops++
+            }
+            return false
         }
 
         /** 自然排序比较器（保证 _2_of_3 排在 _10_of_... 前、分片号正确递增）。 */
         private fun naturalCompare(a: String, b: String): Int {
-            var i = 0; var j = 0
+            var i = 0
+            var j = 0
             while (i < a.length && j < b.length) {
-                val ca = a[i]; val cb = b[j]
+                val ca = a[i]
+                val cb = b[j]
                 if (ca.isDigit() && cb.isDigit()) {
-                    var ei = i; while (ei < a.length && a[ei].isDigit()) ei++
-                    var ej = j; while (ej < b.length && b[ej].isDigit()) ej++
+                    var ei = i
+                    while (ei < a.length && a[ei].isDigit()) ei++
+                    var ej = j
+                    while (ej < b.length && b[ej].isDigit()) ej++
                     val na = a.substring(i, ei).trimStart('0').ifEmpty { "0" }
                     val nb = b.substring(j, ej).trimStart('0').ifEmpty { "0" }
                     if (na.length != nb.length) return na.length - nb.length
-                    val c = na.compareTo(nb)
-                    if (c != 0) return c
-                    i = ei; j = ej
+                    val cmp = na.compareTo(nb)
+                    if (cmp != 0) return cmp
+                    i = ei
+                    j = ej
                 } else {
-                    if (ca != cb) return ca.code - cb.code
-                    i++; j++
+                    val cmp = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                    if (cmp != 0) return cmp
+                    i++
+                    j++
                 }
             }
             return (a.length - i) - (b.length - j)
@@ -90,6 +114,30 @@ class QnnModelBundle(private val appContext: Context) {
             return "embed" in lower && (lower.endsWith(".bin") || lower.endsWith(".f16") || lower.endsWith(".raw") || lower.endsWith(".fp16"))
         }
 
+        /** 判断是否为 seg0_w8 / lm_head / embed_gather 这类按部件拆分的多 context 流水线导出。 */
+        fun looksLikeSegmentedPipeline(names: List<String>): Boolean {
+            return names.any { n ->
+                val l = n.lowercase()
+                l.contains("lm_head") || l.contains("lmhead") || l.contains("embed_gather") ||
+                    Regex("(^|_)seg\\d+").containsMatchIn(l)
+            }
+        }
+
+        /** 模型包内 bin 的执行顺序：embed -> seg0, seg1... -> 其他段 -> lm_head；Genie 分片则自然排序。 */
+        fun orderBinsForPipeline(rels: List<String>): List<String> {
+            val unique = rels.distinct()
+            if (!looksLikeSegmentedPipeline(unique.map { File(it).name })) return naturalSortNames(unique)
+            val embed = unique.filter { it.lowercase().contains("embed") }
+                .sortedWith { a, b -> naturalCompare(a, b) }
+            val head = unique.filter { val l = it.lowercase(); !l.contains("embed") && (l.contains("lm_head") || l.contains("lmhead")) }
+                .sortedWith { a, b -> naturalCompare(a, b) }
+            val embedSet = embed.toSet()
+            val headSet = head.toSet()
+            val mid = unique.filter { r -> r !in embedSet && r !in headSet }
+                .sortedWith { a, b -> naturalCompare(File(a).name, File(b).name) }
+            return embed + mid + head
+        }
+
         fun readBinNamesFromGenieConfig(genieFile: File): List<String> {
             return runCatching {
                 val root = JSONObject(genieFile.readText())
@@ -97,19 +145,31 @@ class QnnModelBundle(private val appContext: Context) {
                     .getJSONObject("engine")
                     .getJSONObject("model")
                     .getJSONObject("binary")
-                val arr = if (binary.has("ctx-bins")) binary.getJSONArray("ctx-bins")
-                    else if (binary.has("fcb")) binary.getJSONArray("fcb")
-                    else return emptyList()
+                val arr = when {
+                    binary.has("ctx-bins") -> binary.getJSONArray("ctx-bins")
+                    binary.has("fcb") -> binary.getJSONArray("fcb")
+                    else -> return emptyList()
+                }
                 (0 until arr.length()).map { File(arr.getString(it).trim()).name }
             }.getOrDefault(emptyList())
         }
 
         fun naturalSortNames(names: Collection<String>): List<String> =
             names.toMutableList().apply { sortWith { x, y -> naturalCompare(x, y) } }
+
+        private fun isSmallBundleFile(name: String, size: Long): Boolean {
+            if (name.endsWith(".bin", ignoreCase = true)) return false
+            if (size < 0 || size > 32L * 1024 * 1024) return false
+            val lower = name.lowercase()
+            if (lower in CORE_CONFIG_NAMES) return true
+            if (lower.endsWith(".json")) return true
+            if (lower == "readme.md" || (lower.startsWith("readme") && size < 2L * 1024 * 1024)) return true
+            return false
+        }
     }
 
     private fun newBundleDir(displayName: String): File {
-        val clean = displayName.replace(Regex("[/\\\\:*?\"<>|\\n\\r]"), "_").trim().ifEmpty { "qnn_model" }
+        val clean = displayName.replace(Regex("[/\\\\:*?\"<>|\n\r]"), "_").trim().ifEmpty { "qnn_model" }
         val root = bundleRoot(appContext).apply { mkdirs() }
         var dir = File(root, clean)
         var n = 1
@@ -125,36 +185,25 @@ class QnnModelBundle(private val appContext: Context) {
         return dir
     }
 
-    private suspend fun finalizeBundle(
-        dir: File,
-        copiedBinsByName: Map<String, File>,
-        orderedPreferredNames: List<String>,
-        displayName: String,
-        repo: ModelRepository
-    ): ModelInfo {
-        if (copiedBinsByName.isEmpty()) {
-            dir.deleteRecursively()
-            throw IllegalArgumentException("目录/ZIP 中没有找到 context binary (.bin) 文件")
-        }
-        val contextBins = copiedBinsByName.values
-        val names = if (orderedPreferredNames.isNotEmpty()) {
-            val ordered = orderedPreferredNames.filter { copiedBinsByName.containsKey(it) }.distinct().toMutableList()
-            val rest = naturalSortNames(contextBins.map { it.name }.filter { it !in ordered.toSet() })
-            ordered + rest
-        } else {
-            naturalSortNames(contextBins.map { it.name })
-        }
-
+    private fun writeBundleMeta(dir: File, displayName: String, orderedRels: List<String>, layout: String) {
         File(dir, MARKER).writeText("aibox-qnn-bundle v1\n")
         val meta = JSONObject()
-            .put("version", 1)
+            .put("version", 2)
             .put("name", displayName)
-            .put("binFiles", JSONArray(names))
+            .put("layout", layout)
+            .put("binFiles", JSONArray(orderedRels))
             .put("createdAt", System.currentTimeMillis())
         File(dir, META_JSON).writeText(meta.toString(2))
+    }
 
-        val main = File(dir, names.first())
-        val totalBytes = contextBins.sumOf { it.length() }
+    private suspend fun registerBundle(
+        dir: File,
+        firstBinRel: String,
+        displayName: String,
+        totalBytes: Long,
+        repo: ModelRepository
+    ): ModelInfo {
+        val main = File(dir, File(firstBinRel).name)
         val totalMb = (totalBytes + 512L * 1024) / (1024 * 1024)
         return repo.registerDownloaded(
             filePath = main.absolutePath,
@@ -171,45 +220,71 @@ class QnnModelBundle(private val appContext: Context) {
         onProgress: (percent: Int, stage: String) -> Unit
     ): ModelInfo = withContext(Dispatchers.IO) {
         onProgress(2, "正在扫描模型目录…")
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
         val files = SafUtils.listFiles(appContext, treeUri, maxDepth = 8)
         val rawRootName = treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')?.ifBlank { "qnn_model" } ?: "qnn_model"
         val dir = newBundleDir("qnn_$rawRootName")
 
         try {
-            val contextCandidates = files.filter { isContextBinName(it.name) }
-            val otherBins = if (contextCandidates.isEmpty()) files.filter { it.name.lowercase().endsWith(".bin") && "embed" !in it.name.lowercase() } else emptyList()
-            val binSources = (contextCandidates + otherBins).distinctBy { it.name }
-            if (binSources.isEmpty()) throw IllegalArgumentException("所选目录中未找到 context .bin 文件。请选择编译输出目录（含 *_htp.bin 或分片 .bin）。")
-
-            // 计算总大小（含配置/词表），用于进度估算
-            val configPicks = LinkedHashMap<String, SafUtils.SafFile>()
-            for (f in files.sortedBy { it.relativePath.length }) {
-                if (f.name in CONFIG_NAMES && f.name !in configPicks) configPicks[f.name] = f
+            val binFiles = files.filter { it.name.endsWith(".bin", ignoreCase = true) }
+                .distinctBy { it.relativePath }
+            if (binFiles.isEmpty()) {
+                throw IllegalArgumentException("所选目录中未找到任何 .bin 文件（支持 context binary 或 seg/embed/lm_head 分段产物）")
             }
-            val embedPicks = files.filter { isEmbeddingFileName(it.name) }.distinctBy { it.name }
 
-            val allToCopy = binSources.map { it to true } + (configPicks.values + embedPicks).map { it to false }
-            val totalBytes = allToCopy.sumOf { it.first.size.coerceAtLeast(1L) }.coerceAtLeast(1L)
-            var copiedBytes = 0L
-            val copiedBins = LinkedHashMap<String, File>()
-
-            for ((sf, isBin) in allToCopy) {
-                val dest = File(dir, sf.name)
-                val base = copiedBytes
-                SafUtils.copyUriToFile(appContext, sf.uri, dest, sf.size) { copied ->
-                    val now = (base + copied).coerceAtMost(base + sf.size.coerceAtLeast(1L))
-                    val pct = (3 + 92.0 * now / totalBytes).toInt().coerceIn(3, 97)
-                    onProgress(pct, "导入 ${sf.name}（${pct}%）…")
-                }
-                copiedBytes += sf.size.coerceAtLeast(1L)
-                if (isBin) copiedBins[sf.name] = dest
+            onProgress(5, "正在复制 tokenizer 与配置小文件…")
+            val smallByName = LinkedHashMap<String, SafUtils.SafFile>()
+            for (sf in files.sortedBy { it.relativePath.length }) {
+                if (isSmallBundleFile(sf.name, sf.size) && sf.name !in smallByName) smallByName[sf.name] = sf
+            }
+            var doneSmall = 0
+            for ((_, sf) in smallByName) {
+                SafUtils.copyUriToFile(appContext, sf.uri, File(dir, sf.name), sf.size)
+                doneSmall++
+                onProgress(5 + (doneSmall * 10 / maxOf(1, smallByName.size)).coerceAtMost(10), "复制配置 ${sf.name}…")
             }
 
             val genieFile = File(dir, "genie_config.json")
-            val preferred = if (genieFile.exists()) readBinNamesFromGenieConfig(genieFile) else emptyList()
-            onProgress(98, "正在登记到本地模型库…")
-            val model = finalizeBundle(dir, copiedBins, preferred, rawRootName, repo)
-            onProgress(100, "QNN 模型包导入完成（${copiedBins.size} 个 .bin 分片）")
+            val layout = if (genieFile.exists()) "genie" else if (looksLikeSegmentedPipeline(binFiles.map { it.name })) "pipeline" else "context"
+
+            val prefNames = if (genieFile.exists()) readBinNamesFromGenieConfig(genieFile) else emptyList()
+            val rels = binFiles.map { it.relativePath }
+            val orderedRels = mutableListOf<String>()
+            for (pn in prefNames) {
+                val match = rels.firstOrNull { File(it).name == pn }
+                if (match != null && match !in orderedRels) orderedRels.add(match)
+            }
+            for (r in orderBinsForPipeline(rels)) if (r !in orderedRels) orderedRels.add(r)
+
+            onProgress(18, "正在写入免复制挂载清单…")
+            val manifest = JSONObject()
+                .put("version", 1)
+                .put("treeUri", treeUri.toString())
+                .put("createdAt", System.currentTimeMillis())
+            val arr = JSONArray()
+            val relOrder: Map<String, Int> = orderedRels.withIndex().associate { (i, r) -> r to i }
+            for (sf in binFiles.sortedWith { a, b ->
+                (relOrder[a.relativePath] ?: Int.MAX_VALUE).compareTo(relOrder[b.relativePath] ?: Int.MAX_VALUE)
+            }) {
+                arr.put(
+                    JSONObject()
+                        .put("rel", sf.relativePath)
+                        .put("uri", sf.uri.toString())
+                        .put("size", sf.size)
+                )
+            }
+            manifest.put("bins", arr)
+            File(dir, SAF_MANIFEST).writeText(manifest.toString(2))
+
+            writeBundleMeta(dir, rawRootName, orderedRels, layout)
+            val totalBytes = binFiles.sumOf { it.size.coerceAtLeast(0L) }
+            onProgress(95, "正在登记到本地模型库…")
+            val model = registerBundle(dir, orderedRels.first(), rawRootName, totalBytes, repo)
+            onProgress(100, "模型目录已挂载（免复制，共 ${binFiles.size} 个 .bin，总计约 ${totalBytes / 1024 / 1024}MB）")
             model
         } catch (t: Throwable) {
             dir.deleteRecursively()
@@ -231,24 +306,20 @@ class QnnModelBundle(private val appContext: Context) {
 
             try {
                 val entries = zr.entries.filter { !it.name.endsWith('/') }
-                val contextBins = entries.filter { isContextBinName(it.simpleName) }
-                val binEntries = if (contextBins.isNotEmpty()) contextBins else entries.filter { it.simpleName.lowercase().endsWith(".bin") && "embed" !in it.simpleName.lowercase() }
-                if (binEntries.isEmpty()) throw IllegalArgumentException("ZIP 内未找到 context .bin 文件")
+                val binEntries = entries.filter { it.simpleName.endsWith(".bin", ignoreCase = true) }
+                if (binEntries.isEmpty()) throw IllegalArgumentException("ZIP 内未找到 .bin 文件")
 
-                // 同名条目取路径最短者
                 val binsByName = binEntries.groupBy { it.simpleName }.values.map { list -> list.minBy { it.name.length } }
-                val configEntries = entries.filter { it.simpleName in CONFIG_NAMES }
-                    .groupBy { it.simpleName }.values.map { list -> list.minBy { it.name.length } }
-                val embedEntries = entries.filter { isEmbeddingFileName(it.simpleName) }
+                val smallEntries = entries.filter { isSmallBundleFile(it.simpleName, it.uncompressedSize) }
                     .groupBy { it.simpleName }.values.map { list -> list.minBy { it.name.length } }
 
-                val all = binsByName.map { it to true } + (configEntries + embedEntries).map { it to false }
+                val all = binsByName.map { it to true } + smallEntries.map { it to false }
                 val totalBytes = all.sumOf { it.first.uncompressedSize.coerceAtLeast(1L) }.coerceAtLeast(1L)
                 var copiedBytes = 0L
                 val copiedBins = LinkedHashMap<String, File>()
 
                 for ((entry, isBin) in all) {
-                    val safeBase = File(entry.simpleName).name // 防路径穿越
+                    val safeBase = File(entry.simpleName).name
                     val dest = File(dir, safeBase)
                     val base = copiedBytes
                     zr.extractToFile(entry, dest) { delta ->
@@ -261,10 +332,16 @@ class QnnModelBundle(private val appContext: Context) {
                 }
 
                 val genieFile = File(dir, "genie_config.json")
-                val preferred = if (genieFile.exists()) readBinNamesFromGenieConfig(genieFile) else emptyList()
+                val pref = if (genieFile.exists()) readBinNamesFromGenieConfig(genieFile) else emptyList()
+                val orderedNames = mutableListOf<String>()
+                for (p in pref) if (p in copiedBins && p !in orderedNames) orderedNames.add(p)
+                for (n in orderBinsForPipeline(copiedBins.keys.toList())) if (n !in orderedNames) orderedNames.add(n)
+                val layout = if (genieFile.exists()) "genie" else if (looksLikeSegmentedPipeline(orderedNames)) "pipeline" else "context"
+                writeBundleMeta(dir, nameGuess, orderedNames, layout)
+                val sumBinBytes = copiedBins.values.sumOf { it.length() }
                 onProgress(98, "正在登记到本地模型库…")
-                val model = finalizeBundle(dir, copiedBins, preferred, nameGuess, repo)
-                onProgress(100, "QNN 模型包 ZIP 导入完成（${copiedBins.size} 个 .bin）")
+                val model = registerBundle(dir, orderedNames.first(), nameGuess, sumBinBytes, repo)
+                onProgress(100, "QNN 模型 ZIP 导入完成（${copiedBins.size} 个 .bin）")
                 model
             } catch (t: Throwable) {
                 dir.deleteRecursively()
@@ -290,10 +367,10 @@ class QnnModelBundle(private val appContext: Context) {
                 val mb = copied / 1024 / 1024
                 onProgress(50, "正在复制 $cleanName（已复制 ${mb}MB）…")
             }
-            val copiedMap = mapOf(cleanName to dest)
+            writeBundleMeta(dir, baseName, listOf(cleanName), "context")
             onProgress(95, "正在登记到本地模型库…")
-            val model = finalizeBundle(dir, copiedMap, listOf(cleanName), baseName, repo)
-            onProgress(100, "已导入单个 .bin（当前使用内置 Qwen3.5 tokenizer；若有专用 tokenizer.json 可点「补充分词器」）")
+            val model = registerBundle(dir, cleanName, baseName, dest.length(), repo)
+            onProgress(100, "已导入单个 .bin（默认使用内置 Qwen3.5 分词器；若有专用 tokenizer.json 可点「补充分词器」）")
             model
         } catch (t: Throwable) {
             dir.deleteRecursively()
@@ -303,59 +380,166 @@ class QnnModelBundle(private val appContext: Context) {
 
     /** 给已导入的模型包补充 / 替换 tokenizer.json。 */
     suspend fun attachTokenizer(modelPath: String, uri: Uri): File = withContext(Dispatchers.IO) {
-        val dir = File(modelPath).parentFile ?: throw IllegalArgumentException("模型目录无效")
+        val dir = findBundleDir(modelPath) ?: (File(modelPath).parentFile ?: throw IllegalArgumentException("模型目录无效"))
         val dest = File(dir, "tokenizer.json")
         SafUtils.copyUriToFile(appContext, uri, dest)
         dest
     }
 
+    private fun findBundleDir(modelPath: String): File? {
+        var d: File? = File(modelPath).parentFile
+        var hops = 0
+        while (d != null && hops < 5) {
+            if (File(d, META_JSON).exists() || File(d, SAF_MANIFEST).exists() || File(d, MARKER).exists()) return d
+            d = d.parentFile
+            hops++
+        }
+        return File(modelPath).parentFile
+    }
+
     fun resolve(modelPath: String): ResolvedModel {
         val f = File(modelPath)
-        val dir = f.parentFile ?: appContext.filesDir
-        val allBins = (dir.listFiles { file -> file.isFile && isContextBinName(file.name) } ?: emptyArray())
-            .associateBy { it.name }
-
+        val dir = findBundleDir(modelPath) ?: appContext.filesDir
         val metaFile = File(dir, META_JSON)
-        val fromMeta = mutableListOf<File>()
+        val metaOrdered = mutableListOf<String>()
+        var layout = ""
         if (metaFile.exists()) {
             runCatching {
-                val arr = JSONObject(metaFile.readText()).optJSONArray("binFiles")
+                val root = JSONObject(metaFile.readText())
+                layout = root.optString("layout", "")
+                val arr = root.optJSONArray("binFiles")
+                if (arr != null) for (i in 0 until arr.length()) metaOrdered.add(arr.getString(i))
+            }
+        }
+
+        val bins = ArrayList<File>()
+        val relNames = ArrayList<String>()
+        val safUris = ArrayList<Uri?>()
+        val safSizes = ArrayList<Long>()
+        val genieCfg = File(dir, "genie_config.json")
+
+        val safManifest = File(dir, SAF_MANIFEST)
+        if (safManifest.exists()) {
+            val safItems = LinkedHashMap<String, Triple<Uri, Long, String>>()
+            val byBase = HashMap<String, MutableList<String>>()
+            runCatching {
+                val arr = JSONObject(safManifest.readText()).optJSONArray("bins")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
-                        val n = File(arr.getString(i)).name
-                        allBins[n]?.let { if (it !in fromMeta) fromMeta.add(it) }
+                        val o = arr.optJSONObject(i) ?: continue
+                        val rel = o.optString("rel").ifBlank { o.optString("uri") }
+                        val uri = Uri.parse(o.optString("uri"))
+                        val sz = o.optLong("size", 0L)
+                        safItems[rel] = Triple(uri, sz, rel)
+                        byBase.getOrPut(File(rel).name) { ArrayList() }.add(rel)
                     }
                 }
             }
-        }
+            val used = HashSet<String>()
+            fun addRel(rel: String) {
+                if (rel in used) return
+                val t = safItems[rel] ?: return
+                used.add(rel)
+                val localCandidate = File(dir, rel)
+                val localFlat = File(dir, File(rel).name)
+                val realLocal = when {
+                    localCandidate.isFile -> localCandidate
+                    localFlat.isFile -> localFlat
+                    else -> null
+                }
+                if (realLocal != null) {
+                    bins.add(realLocal)
+                    safUris.add(null)
+                    safSizes.add(realLocal.length())
+                } else {
+                    bins.add(File(dir, File(rel).name))
+                    safUris.add(t.first)
+                    safSizes.add(t.second)
+                }
+                relNames.add(rel)
+            }
+            for (m in metaOrdered) {
+                if (m in safItems) addRel(m)
+                else byBase[File(m).name]?.forEach { addRel(it) }
+            }
+            val restRels = safItems.keys.filter { it !in used }.toList()
+            val orderedRest = if (layout == "genie" || layout == "context") naturalSortNames(restRels) else orderBinsForPipeline(restRels)
+            for (r in orderedRest) addRel(r)
+        } else {
+            val localBins = LinkedHashMap<String, File>()
+            fun walkDir(d: File, depth: Int) {
+                if (depth > 3) return
+                for (child in d.listFiles().orEmpty()) {
+                    if (child.isDirectory) walkDir(child, depth + 1)
+                    else if (child.name.endsWith(".bin", ignoreCase = true) && child.name !in localBins) {
+                        localBins[child.name] = child
+                    }
+                }
+            }
+            walkDir(dir, 0)
 
-        val ordered = mutableListOf<File>()
-        ordered.addAll(fromMeta)
-        val genieCfg = File(dir, "genie_config.json")
-        if (genieCfg.exists()) {
-            val pref = readBinNamesFromGenieConfig(genieCfg)
-            for (name in pref) {
-                allBins[File(name).name]?.let { bf -> if (bf !in ordered) ordered.add(bf) }
+            val orderedNames = ArrayList<String>()
+            for (m in metaOrdered) {
+                val n = File(m).name
+                if (n in localBins && n !in orderedNames) orderedNames.add(n)
+            }
+            if (genieCfg.exists()) {
+                for (n in readBinNamesFromGenieConfig(genieCfg)) if (n in localBins && n !in orderedNames) orderedNames.add(n)
+            }
+            for (n in orderBinsForPipeline(localBins.keys.toList())) if (n !in orderedNames) orderedNames.add(n)
+            if (orderedNames.isEmpty() && f.exists()) orderedNames.add(f.name)
+            for (n in orderedNames) {
+                val bf = localBins[n] ?: File(dir, n)
+                bins.add(bf)
+                relNames.add(n)
+                safUris.add(null)
+                safSizes.add(bf.length())
             }
         }
-        // 若模型文件本身不在列表（如指向某个特定分片），放最前
-        if (f.exists() && f.extension == "bin" && f !in ordered) ordered.add(0, f)
-        for (bf in allBins.values.sortedWith { a, b -> naturalCompare(a.name, b.name) }) {
-            if (bf !in ordered) ordered.add(bf)
-        }
-        if (ordered.isEmpty() && f.exists()) ordered.add(f)
 
         val localTok = File(dir, "tokenizer.json").takeIf { it.exists() && it.length() > 1000 }
-        val embed = (dir.listFiles { file -> file.isFile && isEmbeddingFileName(file.name) } ?: emptyArray()).firstOrNull()
+        val rawEmbedFile = (dir.listFiles { file -> file.isFile && isEmbeddingFileName(file.name) && !file.name.endsWith(".bin") } ?: emptyArray()).firstOrNull()
+        val namesNow = bins.map { it.name }
+        val isPipeLayout = if (layout.isNotBlank()) layout == "pipeline" else (!genieCfg.exists() && looksLikeSegmentedPipeline(namesNow))
 
         return ResolvedModel(
             dir = dir,
-            bins = ordered,
+            bins = bins,
+            relNames = relNames,
+            safUris = safUris,
+            safSizes = safSizes,
             tokenizerFile = localTok,
             genieConfigFile = genieCfg.takeIf { it.exists() },
             graphConfigFile = File(dir, "qnn_model.json").takeIf { it.exists() },
-            embeddingFile = embed
+            embeddingFile = rawEmbedFile,
+            isPipelineLayout = isPipeLayout
         )
+    }
+
+    /** 打开模型包内所有 .bin 的只读 fd，返回 /proc/self/fd/<n> 路径；调用方用完必须 close()。 */
+    fun openBinPaths(model: ResolvedModel): BinPathHandle {
+        val paths = ArrayList<String>(model.bins.size)
+        val pfds = ArrayList<ParcelFileDescriptor>()
+        try {
+            for (i in model.bins.indices) {
+                val uri = model.safUris.getOrNull(i)
+                if (uri != null) {
+                    val pfd = appContext.contentResolver.openFileDescriptor(uri, "r")
+                        ?: throw IOException("无法打开 SAF 文件句柄: ${model.relNames.getOrNull(i) ?: uri}")
+                    pfds.add(pfd)
+                    paths.add("/proc/self/fd/${pfd.fd}")
+                } else {
+                    paths.add(model.bins[i].absolutePath)
+                }
+            }
+        } catch (t: Throwable) {
+            for (p in pfds) runCatching { p.close() }
+            throw IOException(
+                "打开模型分片失败：${t.message}。若原文件夹被移动或删除，免复制挂载会失效，请重新「导入模型目录」。",
+                t
+            )
+        }
+        return BinPathHandle(paths, pfds)
     }
 
     fun bundleDirSizeMb(dir: File): Long {

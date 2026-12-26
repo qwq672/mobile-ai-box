@@ -193,7 +193,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
 
             Text("导入已编译模型包", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             Text(
-                "推荐选模型输出目录：自动收拢所有 context .bin 分片（按分片序号排序）+ tokenizer.json / genie_config.json。",
+                "推荐直接导入模型输出目录：免复制挂载所有 .bin（含 embed / lm_head / seg 分段），自动复制 tokenizer.json 与各段 JSON/README 配置。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -230,7 +230,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    "auto" to "模式: 自动(Genie优先)",
+                    "auto" to "模式: 自动(智能识别)",
                     "genie" to "模式: Genie",
                     "graph" to "模式: 原生Graph"
                 ).forEach { (id, label) ->
@@ -288,9 +288,9 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     buildString {
-                        append("已导入 ").append(qnnModelCount).append(" 个 QNN 模型包。")
-                        append("在下方「本地 LLM」列表点「加载」即自动使用 QNN 后端（首次反序列化较慢，超时上限 300s）。")
-                        append("若对话报错，把报错文本或「图签名 JSON」发回即可精确适配。")
+                        append("已导入 ").append(qnnModelCount).append(" 个 QNN 模型包。点下方列表「加载」即走 QNN。")
+                        append("若是从 v35 导入的旧包（曾漏拷 embed 分片和 JSON），请先删除下方该旧模型，再重新「导入模型目录」（新版免复制、秒完成）。")
+                        append("若报错，点「已导入模型签名」→「复制完整报告」把文本发回即可精确适配。")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -302,7 +302,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
     if (qnn.inspectDialogVisible) {
         AlertDialog(
             onDismissRequest = { vm.dismissQnnInspect() },
-            title = { Text("QNN 图签名诊断") },
+            title = { Text("QNN 诊断报告（含配置与图签名）") },
             text = {
                 Column(
                     modifier = Modifier
@@ -319,8 +319,13 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { clipboard.setText(AnnotatedString(qnn.inspectRaw)) }) {
-                    Text("复制 JSON")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { clipboard.setText(AnnotatedString(qnn.inspectReport.ifBlank { qnn.inspectRaw })) }) {
+                        Text("复制完整报告")
+                    }
+                    TextButton(onClick = { clipboard.setText(AnnotatedString(qnn.inspectRaw)) }) {
+                        Text("复制 JSON")
+                    }
                 }
             },
             dismissButton = {

@@ -202,8 +202,21 @@ struct MappedFile {
     int fd = -1;
     bool map(const std::string& path, std::string& err) {
         closeAll();
-        fd = open(path.c_str(), O_RDONLY);
-        if (fd < 0) { err = "无法打开文件: " + path; return false; }
+        bool dupOk = false;
+        if (path.rfind("fd:", 0) == 0) {
+            int rawFd = atoi(path.c_str() + 3);
+            fd = dup(rawFd);
+            dupOk = (fd >= 0);
+        } else if (path.rfind("/proc/self/fd/", 0) == 0) {
+            int rawFd = atoi(path.c_str() + 14);
+            fd = dup(rawFd);
+            dupOk = (fd >= 0);
+        }
+        if (!dupOk) {
+            if (fd >= 0) { close(fd); fd = -1; }
+            fd = open(path.c_str(), O_RDONLY);
+            if (fd < 0) { err = "无法打开文件: " + path; return false; }
+        }
         struct stat st {};
         if (fstat(fd, &st) != 0 || st.st_size <= 0) { err = "文件大小异常: " + path; closeAll(); return false; }
         size = (size_t)st.st_size;
@@ -559,6 +572,38 @@ struct TensorMeta {
         return (size_t)((n * bpe + 7ULL) / 8ULL);
     }
 };
+
+bool tensorHasQuant(const TensorMeta& m) {
+    return m.encDef == aq::kDefinitionDefined && m.scale > 0.0f && !isFloatDtype(m.dataType);
+}
+
+float readTensorElem(const uint8_t* p, const TensorMeta& m) {
+    return readElemAsFloat(p, m.dataType, m.scale, m.offset, tensorHasQuant(m));
+}
+
+void writeQuantElem(uint8_t* p, const TensorMeta& m, float v) {
+    if (!tensorHasQuant(m)) { writeFloatAsElem(p, m.dataType, v); return; }
+    int64_t q = (int64_t)llroundf(v / m.scale) - (int64_t)m.offset;
+    switch (m.dataType) {
+        case aq::kDataTypeInt8: case aq::kDataTypeSFixed8:
+            q = std::max<int64_t>(-128, std::min<int64_t>(127, q)); break;
+        case aq::kDataTypeUint8: case aq::kDataTypeUFixed8: case aq::kDataTypeBool8:
+            q = std::max<int64_t>(0, std::min<int64_t>(255, q)); break;
+        case aq::kDataTypeInt16: case aq::kDataTypeSFixed16:
+            q = std::max<int64_t>(-32768, std::min<int64_t>(32767, q)); break;
+        case aq::kDataTypeUint16: case aq::kDataTypeUFixed16:
+            q = std::max<int64_t>(0, std::min<int64_t>(65535, q)); break;
+        default:
+            q = std::max<int64_t>(-2147483648LL, std::min<int64_t>(2147483647LL, q)); break;
+    }
+    switch (m.dataType) {
+        case aq::kDataTypeInt8: case aq::kDataTypeSFixed8: { int8_t x = (int8_t)q; memcpy(p, &x, 1); break; }
+        case aq::kDataTypeUint8: case aq::kDataTypeUFixed8: case aq::kDataTypeBool8: { uint8_t x = (uint8_t)q; memcpy(p, &x, 1); break; }
+        case aq::kDataTypeInt16: case aq::kDataTypeSFixed16: { int16_t x = (int16_t)q; memcpy(p, &x, 2); break; }
+        case aq::kDataTypeUint16: case aq::kDataTypeUFixed16: { uint16_t x = (uint16_t)q; memcpy(p, &x, 2); break; }
+        default: { int32_t x = (int32_t)q; memcpy(p, &x, 4); break; }
+    }
+}
 
 TensorMeta copyTensor(const aq::Tensor* t) {
     TensorMeta m;
@@ -1521,6 +1566,808 @@ struct GraphRunner : EngineBase {
     }
 };
 
+
+// ---------------------------------------------------------------------------
+// Multi-context pipeline runner: separate context binaries per model part
+// (embed_gather -> seg0_w8 -> seg1_w8 ... -> lm_head), optional roles via config.
+// ---------------------------------------------------------------------------
+struct PWorkGraph {
+    GraphInst* g = nullptr;
+    std::vector<std::vector<uint8_t>> inBuf, outBuf;
+    std::vector<aq::Tensor> inT, outT;
+};
+
+struct PStage {
+    std::string binName;
+    std::string role = "seg";  // embed | seg | head
+    aq::ContextHandle context = nullptr;
+    std::vector<std::unique_ptr<GraphInst>> graphs;
+    std::vector<std::unique_ptr<PWorkGraph>> works;
+    int prefillIdx = 0, decodeIdx = 0;
+    std::unordered_map<std::string, std::vector<uint8_t>> states;
+    std::unique_ptr<MappedFile> mapped;
+};
+
+struct PipelineRunner : EngineBase {
+    std::shared_ptr<RuntimeApi> rt;
+    aq::BackendHandle backend = nullptr;
+    aq::SignalHandle signalH = nullptr;
+    std::vector<std::unique_ptr<PStage>> stages;
+    uint32_t powerConfigId = 0;
+    bool hasPowerConfigId = false;
+
+    std::string cfgTokenInput, cfgEmbedInput, cfgHiddenInput, cfgHiddenOutput, cfgLogitsOutput;
+    std::map<std::string, std::string> cfgStatePairs;
+    std::map<std::string, std::string> cfgRoles;
+    std::vector<int> stopIds{248044, 248046};
+    int padToken = 248044;
+    bool maskAdditive = true;
+    float maskNegFp16 = -65504.0f, maskNegFp32 = -1e9f;
+    int maskActiveInt = 1, maskInactiveInt = 0;
+    float ropeTheta = 10000000.0f;
+    int ropeDim = 64;
+    int hiddenSize = 0;
+    std::vector<float> samplerScratch;
+    std::deque<int> recentTokens;
+    std::mt19937 rng{42};
+    size_t lastValidRow = 0;
+    float lastTemp = 0.6f, lastTopP = 0.95f, lastRepeatPenalty = 1.05f;
+    int lastTopK = 20;
+
+    ~PipelineRunner() override { shutdown(); }
+
+    static std::string baseNameOf(const std::string& p) {
+        auto pos = p.find_last_of('/');
+        return pos == std::string::npos ? p : p.substr(pos + 1);
+    }
+
+    static std::string lowerStr(std::string s) {
+        for (auto& c : s) c = (char)tolower((unsigned char)c);
+        return s;
+    }
+
+    static int seqDimOf(const TensorMeta& m) {
+        if (m.dims.empty()) return 1;
+        if (m.dims.size() >= 2) return (int)(m.dims[0] == 1 ? m.dims[1] : m.dims[0]);
+        return (int)m.dims[0];
+    }
+
+    static size_t lastDimOf(const TensorMeta& m) {
+        return m.dims.empty() ? 1 : m.dims.back();
+    }
+
+    static std::string stateKey(const std::string& n) {
+        std::vector<std::string> words;
+        std::string cur;
+        for (unsigned char c : n) {
+            if (isalnum(c)) cur.push_back((char)tolower(c));
+            else if (!cur.empty()) { words.push_back(cur); cur.clear(); }
+        }
+        if (!cur.empty()) words.push_back(cur);
+        static const std::set<std::string> drop = {
+            "past", "present", "prev", "next", "input", "output", "in", "out", "new", "cur", "old"
+        };
+        std::string out = "c:";
+        for (const auto& w : words) if (drop.find(w) == drop.end()) out += w + "_";
+        return out;
+    }
+
+    void destroySignal() {
+        if (signalH && rt && rt->signalFree) { rt->signalFree(signalH); signalH = nullptr; }
+    }
+
+    void releaseResources() override {
+        destroySignal();
+        for (auto& s : stages) {
+            for (auto& g : s->graphs) g->handle = nullptr;
+            if (s->context && rt && rt->contextFree) rt->contextFree(s->context, nullptr);
+            s->context = nullptr;
+            s->mapped.reset();
+        }
+        stages.clear();
+        if (hasPowerConfigId && rt && rt->deviceGetInfrastructure) {
+            aq::HtpDeviceInfrastructure infra{};
+            infra.infraType = aq::kHtpInfraPerf;
+            if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
+                auto destroyFn = reinterpret_cast<DestroyPowerIdFn>(infra.perfInfra.destroyPowerConfigId);
+                if (destroyFn) destroyFn(powerConfigId);
+            }
+            hasPowerConfigId = false;
+        }
+        if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
+    }
+
+    void interruptImpl() override {
+        if (signalH && rt && rt->signalTrigger) rt->signalTrigger(signalH);
+    }
+
+    void setupPower() {
+        if (!rt->deviceGetInfrastructure) return;
+        aq::HtpDeviceInfrastructure infra{};
+        infra.infraType = aq::kHtpInfraPerf;
+        if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
+            auto createFn = reinterpret_cast<CreatePowerIdFn>(infra.perfInfra.createPowerConfigId);
+            auto setFn = reinterpret_cast<SetPowerConfigFn>(infra.perfInfra.setPowerConfig);
+            if (createFn && setFn && createFn(0, 0, &powerConfigId) == aq::kSuccess) {
+                hasPowerConfigId = true;
+                aq::HtpPowerConfig pc{};
+                pc.option = aq::kPowerOptionDcvsV3;
+                pc.dcvsV3Config.powerMode = aq::kPowerModePerformance;
+                pc.dcvsV3Config.setBusParams = 1;
+                pc.dcvsV3Config.busVoltageCornerMin = aq::kVoltageCornerNom;
+                pc.dcvsV3Config.busVoltageCornerTarget = aq::kVoltageCornerNom;
+                pc.dcvsV3Config.busVoltageCornerMax = aq::kVoltageCornerNom;
+                pc.dcvsV3Config.setCoreParams = 1;
+                pc.dcvsV3Config.coreVoltageCornerMin = aq::kVoltageCornerNom;
+                pc.dcvsV3Config.coreVoltageCornerTarget = aq::kVoltageCornerNom;
+                pc.dcvsV3Config.coreVoltageCornerMax = aq::kVoltageCornerNom;
+                const aq::HtpPowerConfig* arr[2] = {&pc, nullptr};
+                setFn(powerConfigId, arr);
+            }
+        }
+    }
+
+    void makeWorkGraphs(PStage& st) {
+        st.works.clear();
+        for (auto& gp : st.graphs) {
+            auto w = std::make_unique<PWorkGraph>();
+            w->g = gp.get();
+            for (size_t i = 0; i < gp->ins.size(); ++i) w->inBuf.emplace_back(gp->ins[i].bytes(), 0);
+            for (size_t i = 0; i < gp->outs.size(); ++i) w->outBuf.emplace_back(gp->outs[i].bytes(), 0);
+            w->inT.resize(gp->ins.size());
+            w->outT.resize(gp->outs.size());
+            st.works.push_back(std::move(w));
+        }
+    }
+
+    void prepareTensors(PWorkGraph& w) {
+        auto fill = [](const TensorMeta& m, std::vector<uint8_t>& buf, aq::Tensor& t) {
+            memset(&t, 0, sizeof(t));
+            t.version = aq::kTensorVersion1;
+            t.v1.id = m.id; t.v1.name = m.name.c_str(); t.v1.type = m.type;
+            t.v1.dataFormat = m.dataFormat; t.v1.dataType = m.dataType;
+            t.v1.quantizeParams.encodingDefinition = m.encDef;
+            t.v1.quantizeParams.quantizationEncoding = m.quantEnc;
+            t.v1.quantizeParams.scaleOffsetEncoding.scale = m.scale;
+            t.v1.quantizeParams.scaleOffsetEncoding.offset = m.offset;
+            t.v1.rank = (uint32_t)m.dims.size();
+            t.v1.dimensions = m.dims.empty() ? nullptr : m.dims.data();
+            t.v1.memType = aq::kMemTypeRaw;
+            t.v1.clientBuf.data = buf.empty() ? nullptr : buf.data();
+            t.v1.clientBuf.dataSize = (uint32_t)buf.size();
+        };
+        for (size_t i = 0; i < w.g->ins.size(); ++i) fill(w.g->ins[i], w.inBuf[i], w.inT[i]);
+        for (size_t i = 0; i < w.g->outs.size(); ++i) fill(w.g->outs[i], w.outBuf[i], w.outT[i]);
+    }
+
+    int findHiddenInput(const GraphInst* g, int hs) const {
+        if (!cfgHiddenInput.empty()) {
+            for (size_t i = 0; i < g->ins.size(); ++i) if (g->ins[i].name == cfgHiddenInput) return (int)i;
+        }
+        for (size_t i = 0; i < g->ins.size(); ++i) {
+            const std::string ln = lowerStr(g->ins[i].name);
+            if (ln.find("input_embeds") != std::string::npos || ln.find("inputs_embeds") != std::string::npos ||
+                ln.find("hidden") != std::string::npos) {
+                if (ln.find("mask") == std::string::npos) return (int)i;
+            }
+        }
+        if (g->embedIdx >= 0) return g->embedIdx;
+        for (size_t i = 0; i < g->ins.size(); ++i) {
+            const auto& m = g->ins[i];
+            std::string ln = lowerStr(m.name);
+            if (ln.find("mask") != std::string::npos || ln.find("pos") != std::string::npos ||
+                ln.find("key") != std::string::npos || ln.find("cache") != std::string::npos ||
+                ln.find("state") != std::string::npos || isIntDtype(m.dataType)) continue;
+            if (hs <= 0 || (int)lastDimOf(m) == hs) return (int)i;
+        }
+        return -1;
+    }
+
+    int findHiddenOutput(const GraphInst* g, int hs, int refInIdx) const {
+        if (!cfgHiddenOutput.empty()) {
+            for (size_t i = 0; i < g->outs.size(); ++i) if (g->outs[i].name == cfgHiddenOutput) return (int)i;
+        }
+        // Prefer exact shape match with hidden input (residual stream)
+        if (refInIdx >= 0) {
+            const auto& inM = g->ins[refInIdx];
+            for (size_t o = 0; o < g->outs.size(); ++o) {
+                if (g->outs[o].dims == inM.dims && !inM.dims.empty()) return (int)o;
+            }
+        }
+        for (size_t o = 0; o < g->outs.size(); ++o) {
+            const std::string ln = lowerStr(g->outs[o].name);
+            if (ln.find("hidden") != std::string::npos && ln.find("past") == std::string::npos &&
+                ln.find("cache") == std::string::npos) return (int)o;
+        }
+        if (hs > 0) {
+            for (size_t o = 0; o < g->outs.size(); ++o)
+                if ((int)lastDimOf(g->outs[o]) == hs) return (int)o;
+        }
+        return -1;
+    }
+
+    int pickEmbedOutput(const GraphInst* g) const {
+        for (size_t o = 0; o < g->outs.size(); ++o) {
+            const std::string ln = lowerStr(g->outs[o].name);
+            if (ln.find("embed") != std::string::npos || ln.find("hidden") != std::string::npos) return (int)o;
+        }
+        if (hiddenSize > 0) {
+            for (size_t o = 0; o < g->outs.size(); ++o)
+                if ((int)lastDimOf(g->outs[o]) == hiddenSize) return (int)o;
+        }
+        size_t best = 0; int idx = 0;
+        for (size_t o = 0; o < g->outs.size(); ++o) {
+            if (g->outs[o].bytes() > best) { best = g->outs[o].bytes(); idx = (int)o; }
+        }
+        return idx;
+    }
+
+    bool open(const std::shared_ptr<RuntimeApi>& rtIn, const std::vector<std::string>& binPaths,
+              const std::string& cfgJson, const std::string& embedPathOverride, std::string& err) {
+        rt = rtIn;
+        Json cfg = JsonParser(cfgJson).parse(0);
+        cfgTokenInput = cfg["tokenInput"].str();
+        cfgEmbedInput = cfg["embedsInput"].str(cfg["embedInput"].str());
+        cfgHiddenInput = cfg["hiddenInput"].str();
+        cfgHiddenOutput = cfg["hiddenOutput"].str();
+        cfgLogitsOutput = cfg["logitsOutput"].str();
+        maskAdditive = cfg["maskAdditive"].boolean(true);
+        maskNegFp16 = (float)cfg["maskNegValue"].number(-65504.0);
+        padToken = cfg["padToken"].integer(248044);
+        ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
+        ropeDim = cfg["ropeDim"].integer(64);
+        hiddenSize = cfg["hiddenSize"].integer(0);
+        contextMax = cfg["contextMax"].integer(cfg["contextLength"].integer(4096));
+        if (cfg["stopIds"].type == Json::ARR) {
+            stopIds.clear();
+            for (const auto& x : cfg["stopIds"].arr) if (x.type == Json::NUM) stopIds.push_back((int)x.num);
+        }
+        if (cfg["statePairs"].type == Json::OBJ)
+            for (const auto& kv : cfg["statePairs"].obj) cfgStatePairs[kv.first] = kv.second.str();
+        if (cfg["roles"].type == Json::OBJ)
+            for (const auto& kv : cfg["roles"].obj) cfgRoles[kv.first] = lowerStr(kv.second.str());
+
+        if (rt->backendCreate(nullptr, nullptr, &backend) != aq::kSuccess || !backend) {
+            err = "QnnBackend_create 失败（HTP 后端初始化失败，请检查 libQnnHtpVXXStub 与 ADSP_LIBRARY_PATH）";
+            return false;
+        }
+        setupPower();
+
+        for (const auto& binPath : binPaths) {
+            auto st = std::make_unique<PStage>();
+            st->binName = baseNameOf(binPath);
+            const std::string lb = lowerStr(st->binName);
+            if (cfgRoles.count(st->binName)) st->role = cfgRoles[st->binName];
+            else if (lb.find("lm_head") != std::string::npos || lb.find("lmhead") != std::string::npos) st->role = "head";
+            else if (lb.find("embed") != std::string::npos) st->role = "embed";
+            else st->role = "seg";
+
+            st->mapped = std::make_unique<MappedFile>();
+            if (!st->mapped->map(binPath, err)) { releaseResources(); return false; }
+            std::vector<RawGraphInfo> infos;
+            if (!readBinaryMetadata(rt.get(), *st->mapped, infos, err)) { releaseResources(); return false; }
+            if (infos.empty()) { err = st->binName + " 中没有图"; releaseResources(); return false; }
+
+            aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
+            aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
+            ws.weightSharingEnabled = cfg["weightSharing"].boolean(false) ? 1 : 0;
+            const void* cfgArr[3] = {nullptr, nullptr, nullptr};
+            cfgArr[0] = &prio;
+            int nCfg = 1;
+            if (ws.weightSharingEnabled) cfgArr[nCfg++] = &ws;
+            cfgArr[nCfg] = nullptr;
+
+            aq::ErrorHandle e = rt->contextCreateFromBinary(backend, nullptr, cfgArr, st->mapped->addr,
+                                                            (aq::ContextBinarySize)st->mapped->size,
+                                                            &st->context, nullptr);
+            if (e != aq::kSuccess || !st->context) {
+                err = st->binName + " contextCreateFromBinary 失败: " + qnnErrText(rt.get(), e);
+                releaseResources();
+                return false;
+            }
+
+            for (const auto& rg : infos) {
+                auto gi = std::make_unique<GraphInst>();
+                gi->name = rg.name;
+                aq::ErrorHandle ge = rt->graphRetrieve(st->context, rg.name.c_str(), &gi->handle);
+                if (ge != aq::kSuccess || !gi->handle) {
+                    err = st->binName + " graphRetrieve(" + rg.name + ") 失败: " + qnnErrText(rt.get(), ge);
+                    releaseResources();
+                    return false;
+                }
+                gi->ins = rg.ins; gi->outs = rg.outs;
+                for (size_t i = 0; i < gi->ins.size(); ++i) {
+                    const auto& m = gi->ins[i];
+                    std::string ln = lowerStr(m.name);
+                    if (!cfgTokenInput.empty() && m.name == cfgTokenInput) { gi->tokenIdx = (int)i; continue; }
+                    if (!cfgEmbedInput.empty() && m.name == cfgEmbedInput) { gi->embedIdx = (int)i; continue; }
+                    if ((ln.find("input_ids") != std::string::npos || ln.find("token_ids") != std::string::npos ||
+                         ln == "tokens" || ln == "token" || ln.find("input_ids_") != std::string::npos) && isIntDtype(m.dataType))
+                        gi->tokenIdx = (int)i;
+                    if (ln.find("inputs_embeds") != std::string::npos || ln.find("input_embeds") != std::string::npos)
+                        gi->embedIdx = (int)i;
+                }
+                if (gi->tokenIdx < 0) {
+                    for (size_t i = 0; i < gi->ins.size(); ++i) {
+                        if (isIntDtype(gi->ins[i].dataType) && gi->ins[i].dims.size() <= 2) { gi->tokenIdx = (int)i; break; }
+                    }
+                }
+                for (size_t i = 0; i < gi->outs.size(); ++i) {
+                    const auto& m = gi->outs[i];
+                    std::string ln = lowerStr(m.name);
+                    if (!cfgLogitsOutput.empty() && m.name == cfgLogitsOutput) { gi->logitsIdx = (int)i; continue; }
+                    if (ln.find("logits") != std::string::npos) gi->logitsIdx = (int)i;
+                }
+                if (gi->logitsIdx < 0 && st->role == "head" && !gi->outs.empty()) {
+                    size_t best = 0;
+                    for (size_t i = 0; i < gi->outs.size(); ++i) {
+                        size_t ld = lastDimOf(gi->outs[i]);
+                        if (ld > best) { best = ld; gi->logitsIdx = (int)i; }
+                    }
+                }
+                int seqRef = gi->tokenIdx >= 0 ? gi->tokenIdx : gi->embedIdx;
+                if (seqRef >= 0) gi->blockLen = std::max(1, seqDimOf(gi->ins[seqRef]));
+                else if (!gi->ins.empty()) gi->blockLen = std::max(1, seqDimOf(gi->ins[0]));
+                if (gi->logitsIdx >= 0) gi->vocabSize = (int)lastDimOf(gi->outs[gi->logitsIdx]);
+                st->graphs.push_back(std::move(gi));
+            }
+
+            st->prefillIdx = 0; st->decodeIdx = 0;
+            for (size_t i = 0; i < st->graphs.size(); ++i) {
+                if (st->graphs[i]->blockLen > st->graphs[st->prefillIdx]->blockLen) st->prefillIdx = (int)i;
+                if (st->graphs[i]->blockLen < st->graphs[st->decodeIdx]->blockLen) st->decodeIdx = (int)i;
+            }
+            makeWorkGraphs(*st);
+            stages.push_back(std::move(st));
+        }
+
+        // Stable order: embed stages -> seg stages (input order preserved) -> head stages
+        std::vector<std::unique_ptr<PStage>> ordered;
+        for (const char* roleName : {"embed", "seg", "head"}) {
+            for (auto& s : stages) if (s->role == roleName) ordered.push_back(std::move(s));
+        }
+        stages = std::move(ordered);
+
+        if (hiddenSize <= 0) {
+            for (const auto& s : stages) {
+                if (s->role != "seg" || s->graphs.empty()) continue;
+                int hi = findHiddenInput(s->graphs[s->prefillIdx].get(), 0);
+                if (hi >= 0) { hiddenSize = (int)lastDimOf(s->graphs[s->prefillIdx]->ins[hi]); break; }
+            }
+        }
+        if (contextMax <= 0) contextMax = 4096;
+        if (stages.empty()) { err = "没有可加载的 QNN context binary"; return false; }
+
+        aq::SignalConfig sc{}; sc.option = aq::kSignalOptionAbort;
+        const void* scArr[2] = {&sc, nullptr};
+        if (rt->signalCreate) rt->signalCreate(backend, scArr, &signalH);
+        return true;
+    }
+
+    void writeIntVal(uint8_t* dst, uint32_t dtype, int64_t val) {
+        switch (dtype) {
+            case aq::kDataTypeInt64: case aq::kDataTypeUint64: { int64_t v = val; memcpy(dst, &v, 8); break; }
+            case aq::kDataTypeInt16: case aq::kDataTypeUint16: { int16_t v = (int16_t)val; memcpy(dst, &v, 2); break; }
+            case aq::kDataTypeInt8: case aq::kDataTypeUint8: case aq::kDataTypeBool8: { int8_t v = (int8_t)val; memcpy(dst, &v, 1); break; }
+            default: { int32_t v = (int32_t)val; memcpy(dst, &v, 4); break; }
+        }
+    }
+
+    void fillCommonInputs(PStage& st, PWorkGraph& w, const std::vector<int32_t>& toks, int startPos, int validCount, bool skipTokenAndHidden) {
+        for (auto& b : w.inBuf) std::fill(b.begin(), b.end(), 0);
+        GraphInst* g = w.g;
+        for (size_t i = 0; i < g->ins.size(); ++i) {
+            const auto& m = g->ins[i];
+            std::string ln = lowerStr(m.name);
+            size_t es = elemByteSize(m.dataType);
+            size_t total = es ? w.inBuf[i].size() / es : 0;
+            uint8_t* base = w.inBuf[i].data();
+
+            if (ln.find("cache_index") != std::string::npos || ln.find("write_index") != std::string::npos ||
+                ln.find("cache_pos") != std::string::npos) {
+                for (size_t k = 0; k < total; ++k) writeIntVal(base + k * es, m.dataType, startPos);
+                continue;
+            }
+            if (ln.find("mask") != std::string::npos) {
+                size_t dK = m.dims.empty() ? 1 : m.dims.back();
+                if (dK == 0) dK = 1;
+                bool addMask = maskAdditive && isFloatDtype(m.dataType);
+                float negV = m.dataType == aq::kDataTypeFloat16 ? maskNegFp16 : maskNegFp32;
+                for (size_t k = 0; k < total; ++k) {
+                    size_t qIdx = (k / dK);
+                    size_t kIdx = k % dK;
+                    bool ok;
+                    if (m.dims.size() >= 4 || (m.dims.size() == 3) || (m.dims.size() == 2 && m.dims[0] != 1)) {
+                        size_t qDim = (m.dims.size() >= 2) ? m.dims[m.dims.size() - 2] : 1;
+                        size_t qq = qIdx % std::max<size_t>(1, qDim);
+                        ok = (qq < (size_t)std::max(validCount, 0)) &&
+                             (kIdx <= (size_t)std::max(0, startPos + (int)qq)) &&
+                             (kIdx < (size_t)std::max(1, contextMax));
+                    } else {
+                        ok = kIdx < (size_t)std::max(0, startPos + validCount);
+                    }
+                    uint8_t* p = base + k * es;
+                    if (isFloatDtype(m.dataType)) writeFloatAsElem(p, m.dataType, addMask ? (ok ? 0.0f : negV) : (ok ? 1.0f : 0.0f));
+                    else writeIntVal(p, m.dataType, ok ? maskActiveInt : maskInactiveInt);
+                }
+                continue;
+            }
+            if (ln.find("cos") != std::string::npos || ln.find("sin") != std::string::npos) {
+                bool isCos = ln.find("cos") != std::string::npos;
+                size_t dRot = m.dims.size() >= 1 ? m.dims.back() : (size_t)ropeDim;
+                if (dRot == 0) dRot = (size_t)ropeDim;
+                size_t slotDim = (m.dims.size() >= 2) ? m.dims[m.dims.size() - 2] : dRot;
+                if (slotDim == 0) slotDim = 1;
+                size_t halfD = std::max<size_t>(1, dRot / 2);
+                for (size_t k = 0; k < total; ++k) {
+                    size_t slot = (k / dRot) % slotDim;
+                    int channel = (int)(k % dRot) % (int)halfD;
+                    double freq = pow(ropeTheta, -(2.0 * channel) / std::max(1, (int)(2 * halfD)));
+                    float v = isCos ? (float)cos((startPos + (long long)slot) * freq) : (float)sin((startPos + (long long)slot) * freq);
+                    writeQuantElem(base + k * es, m, v);
+                }
+                continue;
+            }
+            if (ln.find("position") != std::string::npos || ln.find("pos_id") != std::string::npos || ln.find("posids") != std::string::npos) {
+                size_t slotMod = m.dims.size() >= 2 ? m.dims.back() : (size_t)std::max(1, seqDimOf(m));
+                if (slotMod == 0) slotMod = 1;
+                for (size_t k = 0; k < total; ++k) {
+                    size_t slot = k % slotMod;
+                    long long pv = startPos + (long long)std::min(slot, (size_t)std::max(validCount, 1) - 1);
+                    writeIntVal(base + k * es, m.dataType, pv);
+                }
+                continue;
+            }
+            if (!skipTokenAndHidden && (int)i == g->tokenIdx) {
+                size_t seqDim = (size_t)std::max(1, seqDimOf(m));
+                size_t inner = m.dims.size() >= 2 ? m.dims.size() - 1 : 0;
+                size_t stride = 1;
+                for (size_t d = inner + 1; d < m.dims.size(); ++d) stride *= m.dims[d];
+                for (size_t k = 0; k < total; ++k) {
+                    size_t coord = seqDim ? (k / std::max<size_t>(1, stride)) % seqDim : 0;
+                    int64_t val = ((int)coord < validCount && (size_t)coord < toks.size()) ? toks[coord] : padToken;
+                    writeIntVal(base + k * es, m.dataType, val);
+                }
+                continue;
+            }
+            // Persistent state input (KV / recurrent / conv state), scoped to this stage
+            std::string ck = stateKey(m.name);
+            auto it = st.states.find(ck);
+            if (it != st.states.end() && it->second.size() == w.inBuf[i].size()) {
+                memcpy(base, it->second.data(), w.inBuf[i].size());
+            }
+        }
+    }
+
+    void collectOutputs(PStage& st, PWorkGraph& w) {
+        for (size_t o = 0; o < w.g->outs.size(); ++o) {
+            st.states[stateKey(w.g->outs[o].name)] = w.outBuf[o];
+        }
+        for (const auto& kv : cfgStatePairs) {
+            for (size_t o = 0; o < w.g->outs.size(); ++o) {
+                if (w.g->outs[o].name == kv.first)
+                    st.states[stateKey(kv.second)] = w.outBuf[o];
+            }
+        }
+    }
+
+    bool execOne(PWorkGraph& w, std::string& err) {
+        prepareTensors(w);
+        aq::ErrorHandle e = rt->graphExecute(w.g->handle,
+                                             w.inT.empty() ? nullptr : w.inT.data(), (uint32_t)w.inT.size(),
+                                             w.outT.empty() ? nullptr : w.outT.data(), (uint32_t)w.outT.size(),
+                                             nullptr, signalH);
+        if (e != aq::kSuccess) {
+            if (abortFlag.load() || e == aq::kGraphErrorAborted) { err.clear(); return false; }
+            err = "graphExecute(" + w.g->name + ") 失败: " + qnnErrText(rt.get(), e);
+            return false;
+        }
+        return true;
+    }
+
+    void writeHiddenToInput(uint8_t* dst, const TensorMeta& inMeta, const std::vector<float>& hidden,
+                            int curRows, int hDim, bool lastRowBroadcast) {
+        size_t outLD = lastDimOf(inMeta);
+        if (outLD == 0) return;
+        size_t seqMod = (inMeta.dims.size() >= 2) ? inMeta.dims[inMeta.dims.size() - 2] : (inMeta.dims.empty() ? 1 : inMeta.dims[0]);
+        if (seqMod == 0) seqMod = 1;
+        size_t total = outLD ? (inMeta.bytes() / elemByteSize(inMeta.dataType)) : 0;
+        size_t srcLD = (size_t)std::max(1, hDim);
+        for (size_t k = 0; k < total; ++k) {
+            size_t r = (k / outLD) % seqMod;
+            size_t c = k % outLD;
+            long long srcRow = 0;
+            if (!curRows || hidden.empty()) {
+                writeQuantElem(dst + k * elemByteSize(inMeta.dataType), inMeta, 0.0f);
+                continue;
+            }
+            if (lastRowBroadcast) {
+                srcRow = std::min((size_t)(curRows - 1), hidden.size() / srcLD ? (hidden.size() / srcLD) - 1 : 0);
+            } else {
+                if ((int)r >= curRows) { writeQuantElem(dst + k * elemByteSize(inMeta.dataType), inMeta, 0.0f); continue; }
+                srcRow = r;
+            }
+            float v = 0.0f;
+            size_t flat = srcRow * srcLD + std::min(c, srcLD - 1);
+            if (c < srcLD && flat < hidden.size()) v = hidden[flat];
+            writeQuantElem(dst + k * elemByteSize(inMeta.dataType), inMeta, v);
+        }
+    }
+
+    void readOutAsFloat(const PWorkGraph& w, int outIdx, std::vector<float>& outVec) {
+        const auto& m = w.g->outs[outIdx];
+        size_t es = elemByteSize(m.dataType);
+        size_t n = es ? w.outBuf[outIdx].size() / es : 0;
+        outVec.resize(n);
+        const uint8_t* p = w.outBuf[outIdx].data();
+        for (size_t i = 0; i < n; ++i) outVec[i] = readTensorElem(p + i * es, m);
+    }
+
+    int runPipeline(const std::vector<int32_t>& toks, int startPos, int validCount,
+                    bool isPrefill, bool needLogits, std::string& err) {
+        std::vector<float> curHidden;
+        int curRows = 0;
+        int curHDim = hiddenSize > 0 ? hiddenSize : 0;
+
+        // 1. Embedding stages
+        for (auto& stp : stages) {
+            if (stp->role != "embed") continue;
+            int gi = isPrefill ? stp->prefillIdx : stp->decodeIdx;
+            PWorkGraph& w = *stp->works[gi];
+            int Bemb = std::max(1, w.g->blockLen);
+            int outIdx = pickEmbedOutput(w.g);
+            const auto& om = w.g->outs[outIdx];
+            int hDim = (int)lastDimOf(om);
+            if (curHDim <= 0) curHDim = hDim;
+            curHidden.clear(); curRows = 0;
+            int got = 0;
+            int totalWant = std::max(validCount, 1);
+            while (got < totalWant && !abortFlag.load()) {
+                int n = std::min(Bemb, totalWant - got);
+                std::vector<int32_t> sub((size_t)std::max(1, Bemb), padToken);
+                for (int j = 0; j < n; ++j) sub[j] = toks[std::min(toks.size() - 1, (size_t)(got + j))];
+                fillCommonInputs(*stp, w, sub, startPos + got, n, false);
+                if (!execOne(w, err)) {
+                    if (!abortFlag.load() && err.empty()) err = stp->binName + " embed 执行失败";
+                    return -1;
+                }
+                collectOutputs(*stp, w);
+                std::vector<float> all;
+                readOutAsFloat(w, outIdx, all);
+                size_t srcLD = (size_t)std::max(1, hDim);
+                size_t availRows = all.size() / srcLD;
+                size_t takeRows = std::min((size_t)n, availRows);
+                for (size_t r = 0; r < takeRows; ++r) {
+                    curHidden.insert(curHidden.end(), all.begin() + r * srcLD, all.begin() + (r + 1) * srcLD);
+                }
+                curRows += (int)takeRows;
+                got += (int)takeRows;
+                if (takeRows == 0) { err = stp->binName + " embed 输出为空"; return -1; }
+            }
+            break;
+        }
+
+        // 2. Decoder segments in order
+        for (auto& stp : stages) {
+            if (stp->role != "seg") continue;
+            int gi = isPrefill ? stp->prefillIdx : stp->decodeIdx;
+            PWorkGraph& w = *stp->works[gi];
+            int hi = findHiddenInput(w.g, curHDim);
+            fillCommonInputs(*stp, w, toks, startPos, validCount, hi >= 0);
+            if (hi >= 0 && !curHidden.empty()) {
+                writeHiddenToInput(w.inBuf[hi].data(), w.g->ins[hi], curHidden, curRows, curHDim, false);
+            }
+            if (!execOne(w, err)) {
+                if (!abortFlag.load()) err = stp->binName + ": " + (err.empty() ? "segment 执行失败" : err);
+                return -1;
+            }
+            collectOutputs(*stp, w);
+            int ho = findHiddenOutput(w.g, curHDim, hi);
+            if (ho >= 0) {
+                std::vector<float> nextHidden;
+                readOutAsFloat(w, ho, nextHidden);
+                size_t hDim2 = lastDimOf(w.g->outs[ho]);
+                if (hDim2 > 0 && !nextHidden.empty()) {
+                    curHDim = (int)hDim2;
+                    curRows = (int)(nextHidden.size() / hDim2);
+                    curHidden.swap(nextHidden);
+                }
+            } else if (hi >= 0) {
+                // fallback: reuse input hidden buffer if no distinct hidden output matched
+            }
+        }
+
+        contextUsed = std::max(contextUsed, startPos + validCount);
+        if (!needLogits) return -1;
+
+        // 3. LM head stage
+        for (auto& stp : stages) {
+            if (stp->role != "head") continue;
+            int gi = isPrefill ? stp->prefillIdx : stp->decodeIdx;
+            // For lm_head prefer decode (seq=1) graph when available
+            if (stp->decodeIdx >= 0) gi = stp->decodeIdx;
+            PWorkGraph& w = *stp->works[gi];
+            int hi = findHiddenInput(w.g, curHDim);
+            fillCommonInputs(*stp, w, toks, startPos, validCount, hi >= 0);
+            if (hi >= 0 && !curHidden.empty()) {
+                writeHiddenToInput(w.inBuf[hi].data(), w.g->ins[hi], curHidden, curRows, curHDim, true);
+            }
+            if (!execOne(w, err)) {
+                if (!abortFlag.load()) err = stp->binName + ": " + (err.empty() ? "lm_head 执行失败" : err);
+                return -1;
+            }
+            collectOutputs(*stp, w);
+            int li = w.g->logitsIdx;
+            if (li < 0) {
+                size_t best = 0;
+                for (size_t o = 0; o < w.g->outs.size(); ++o)
+                    if (w.g->outs[o].bytes() > best) { best = w.g->outs[o].bytes(); li = (int)o; }
+            }
+            if (li < 0) { err = stp->binName + " 找不到 logits 输出"; return -1; }
+            const auto& m = w.g->outs[li];
+            size_t vocab = lastDimOf(m);
+            if (vocab == 0) vocab = 1;
+            size_t es = elemByteSize(m.dataType);
+            const uint8_t* base = w.outBuf[li].data();
+            samplerScratch.resize(vocab);
+            for (size_t i = 0; i < vocab; ++i) samplerScratch[i] = readTensorElem(base + i * es, m);
+
+            if (lastRepeatPenalty != 1.0f && !recentTokens.empty()) {
+                std::set<int> seen;
+                for (int t : recentTokens) if (t >= 0 && (size_t)t < vocab) seen.insert(t);
+                for (int t : seen) {
+                    float& v = samplerScratch[t];
+                    v = v > 0 ? v / lastRepeatPenalty : v * lastRepeatPenalty;
+                }
+            }
+            if (lastTemp <= 0.001f) {
+                int best = 0; float bv = samplerScratch[0];
+                for (size_t i = 1; i < vocab; ++i) if (samplerScratch[i] > bv) { bv = samplerScratch[i]; best = (int)i; }
+                return best;
+            }
+            return sampleProbs(samplerScratch, lastTemp, lastTopK, lastTopP);
+        }
+        // No separate head stage: check logits on seg stages
+        for (auto& stp : stages) {
+            if (stp->role != "seg" || stp->graphs.empty()) continue;
+            PWorkGraph& w = *stp->works[stp->prefillIdx];
+            if (w.g->logitsIdx >= 0) return sampleFromWork(w, w.g->logitsIdx);
+        }
+        err = "模型包中没有 lm_head 阶段或 logits 输出";
+        return -1;
+    }
+
+    int sampleFromWork(PWorkGraph& w, int li) {
+        const auto& m = w.g->outs[li];
+        size_t vocab = std::max<size_t>(1, lastDimOf(m));
+        size_t es = elemByteSize(m.dataType);
+        const uint8_t* base = w.outBuf[li].data();
+        samplerScratch.resize(vocab);
+        for (size_t i = 0; i < vocab; ++i) samplerScratch[i] = readTensorElem(base + i * es, m);
+        if (lastTemp <= 0.001f) {
+            int best = 0; float bv = samplerScratch[0];
+            for (size_t i = 1; i < vocab; ++i) if (samplerScratch[i] > bv) { bv = samplerScratch[i]; best = (int)i; }
+            return best;
+        }
+        return sampleProbs(samplerScratch, lastTemp, lastTopK, lastTopP);
+    }
+
+    int sampleProbs(std::vector<float>& logits, float temp, int topK, float topP) {
+        size_t n = logits.size();
+        std::vector<int> idx(n);
+        std::iota(idx.begin(), idx.end(), 0);
+        size_t k = topK > 0 ? std::min((size_t)topK, n) : std::min((size_t)256, n);
+        if (k == 0) return 0;
+        std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return logits[a] > logits[b]; });
+        float maxL = logits[idx[0]];
+        std::vector<float> probs(k);
+        double sum = 0.0;
+        for (size_t i = 0; i < k; ++i) {
+            float l = (logits[idx[i]] - maxL) / std::max(0.05f, temp);
+            probs[i] = expf(std::max(-60.0f, l));
+            sum += probs[i];
+        }
+        if (sum <= 0.0) return idx[0];
+        for (size_t i = 0; i < k; ++i) probs[i] = (float)(probs[i] / sum);
+        std::vector<double> cdf(k, 0.0);
+        double c = 0.0, cutoff = k;
+        for (size_t i = 0; i < k; ++i) { c += probs[i]; cdf[i] = c; if (c >= (double)topP) { cutoff = i + 1; break; } }
+        double subSum = cdf[cutoff - 1];
+        double r = std::uniform_real_distribution<double>(0.0, subSum)(rng);
+        double acc = 0.0;
+        for (size_t i = 0; i < cutoff; ++i) { acc += probs[i]; if (acc >= r) return idx[i]; }
+        return idx[cutoff - 1];
+    }
+
+    bool isStopToken(int tok) {
+        return std::find(stopIds.begin(), stopIds.end(), tok) != stopIds.end();
+    }
+
+    void resetState() {
+        for (auto& st : stages) {
+            st->states.clear();
+            for (auto& w : st->works) {
+                for (auto& b : w->inBuf) std::fill(b.begin(), b.end(), 0);
+                for (auto& b : w->outBuf) std::fill(b.begin(), b.end(), 0);
+            }
+        }
+        contextUsed = 0; totalGen = 0;
+        recentTokens.clear();
+    }
+
+    bool startGeneration(const std::vector<int32_t>& tokens, int maxTokens,
+                         float temp, int topK, float topP, float repeatPenalty,
+                         std::string& err) override {
+        std::lock_guard<std::mutex> lk(opM);
+        if (stages.empty()) { err = "pipeline 未初始化"; return false; }
+        if (worker.joinable()) worker.join();
+        {
+            std::lock_guard<std::mutex> slk(stateM);
+            queue.clear(); done = false; errMsg.clear(); lastStatus = 0;
+            startMs = nowMs(); firstTokMs = 0; lastTokMs = startMs;
+            promptTokens = (int)tokens.size(); genTokens = 0;
+        }
+        abortFlag.store(false);
+        recentTokens.clear();
+        lastTemp = temp; lastTopK = topK; lastTopP = topP; lastRepeatPenalty = repeatPenalty;
+        int mt = std::max(1, maxTokens);
+        int prefillB = 1;
+        for (const auto& s : stages) {
+            if (s->role == "seg" && !s->graphs.empty()) { prefillB = std::max(1, s->graphs[s->prefillIdx]->blockLen); break; }
+        }
+        worker = std::thread([this, tokens, mt, prefillB]() {
+            std::string runErr;
+            int pos = 0, nextTok = -1;
+            if (!tokens.empty()) {
+                while (pos < (int)tokens.size() && !abortFlag.load()) {
+                    int n = std::min(prefillB, (int)tokens.size() - pos);
+                    std::vector<int32_t> chunk(tokens.begin() + pos, tokens.begin() + pos + n);
+                    bool lastChunk = (pos + n >= (int)tokens.size());
+                    int r = runPipeline(chunk, pos, n, true, lastChunk, runErr);
+                    if (r < 0) {
+                        if (abortFlag.load()) { finishWith(1, ""); return; }
+                        finishWith(-10, runErr.empty() ? "prefill 失败" : runErr); return;
+                    }
+                    if (lastChunk) nextTok = r;
+                    for (int t : chunk) { recentTokens.push_back(t); if (recentTokens.size() > 64) recentTokens.pop_front(); }
+                    pos += n;
+                }
+            } else {
+                std::vector<int32_t> dummy{(int32_t)padToken};
+                int r = runPipeline(dummy, 0, 1, false, true, runErr);
+                if (r < 0) { finishWith(abortFlag.load() ? 1 : -10, runErr); return; }
+                nextTok = r; pos = 1;
+            }
+            int emitted = 0;
+            if (nextTok >= 0 && !isStopToken(nextTok) && !abortFlag.load()) {
+                int32_t t = nextTok;
+                pushTokens(&t, 1); ++emitted;
+            } else if (isStopToken(nextTok)) {
+                finishWith(0, ""); return;
+            }
+            while (emitted < mt && !abortFlag.load()) {
+                if (contextMax > 0 && pos >= contextMax) { finishWith(4, ""); return; }
+                std::vector<int32_t> stepInput{nextTok};
+                int sampled = runPipeline(stepInput, pos, 1, false, true, runErr);
+                if (sampled < 0) {
+                    if (abortFlag.load()) { finishWith(1, ""); return; }
+                    finishWith(-11, runErr.empty() ? "decode 失败" : runErr); return;
+                }
+                pos += 1;
+                nextTok = sampled;
+                if (isStopToken(nextTok)) break;
+                int32_t t = nextTok;
+                pushTokens(&t, 1);
+                ++emitted;
+                recentTokens.push_back(nextTok);
+                if (recentTokens.size() > 64) recentTokens.pop_front();
+            }
+            finishWith(abortFlag.load() ? 1 : 0, "");
+        });
+        return true;
+    }
+};
+
 std::mutex g_regMutex;
 std::map<int64_t, std::shared_ptr<EngineBase>> g_registry;
 int64_t g_nextHandle = 1;
@@ -1635,13 +2482,30 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeLoad(
         } else {
             auto rt = ensureRuntime(runtimeDir, skelDir, archVer, false, true, err);
             if (!rt) { setLastError(err); return 0; }
-            auto eng = std::make_shared<GraphRunner>();
             std::string graphCfg = jstrToStd(env, jGraphCfgJson);
             std::string embedPath = jstrToStd(env, jEmbedPath);
-            if (!eng->open(rt, bins[0], graphCfg, embedPath, err)) { setLastError(err); return 0; }
+            bool isPipe = bins.size() > 1;
+            Json cfgProbe = JsonParser(graphCfg).parse(0);
+            if (cfgProbe["pipeline"].boolean(false)) isPipe = true;
+            for (const auto& b : bins) {
+                std::string lb = b;
+                for (auto& c : lb) c = (char)tolower((unsigned char)c);
+                if (lb.find("embed_gather") != std::string::npos || lb.find("lm_head") != std::string::npos) isPipe = true;
+            }
+            std::shared_ptr<EngineBase> engBase;
+            if (isPipe) {
+                auto eng = std::make_shared<PipelineRunner>();
+                if (!eng->open(rt, bins, graphCfg, embedPath, err)) { setLastError(err); return 0; }
+                engBase = eng;
+            } else {
+                auto eng = std::make_shared<GraphRunner>();
+                if (!eng->open(rt, bins[0], graphCfg, embedPath, err)) { setLastError(err); return 0; }
+                engBase = eng;
+            }
+            std::shared_ptr<EngineBase> engShared = engBase;
             std::lock_guard<std::mutex> lk(g_regMutex);
             int64_t h = g_nextHandle++;
-            g_registry[h] = eng;
+            g_registry[h] = engShared;
             setLastError("");
             return h;
         }
@@ -1724,6 +2588,7 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeReset(JNIEnv*, jobject
     eng->stopWorker();
     if (auto gr = std::dynamic_pointer_cast<GenieRunner>(eng)) return gr->resetDialog() ? JNI_TRUE : JNI_FALSE;
     if (auto qr = std::dynamic_pointer_cast<GraphRunner>(eng)) { qr->resetState(); return JNI_TRUE; }
+    if (auto pr = std::dynamic_pointer_cast<PipelineRunner>(eng)) { pr->resetState(); return JNI_TRUE; }
     return JNI_FALSE;
 }
 

@@ -447,7 +447,8 @@ class ModelsViewModel : ViewModel() {
         val inspectDialogVisible: Boolean = false,
         val inspectTitle: String = "",
         val inspectPretty: String = "",
-        val inspectRaw: String = ""
+        val inspectRaw: String = "",
+        val inspectReport: String = ""
     )
 
     private val _qnn = MutableStateFlow(QnnUiState())
@@ -574,8 +575,24 @@ class ModelsViewModel : ViewModel() {
     fun qnnInspectBundle(modelPath: String) {
         launchQnnTask("图签名读取完成") { mgr, bundle, arch ->
             val info = bundle.resolve(modelPath)
-            val paths = info.bins.map { it.absolutePath }.toTypedArray()
-            runInspect(mgr, arch, paths, info.bins.first().parentFile?.name ?: "QNN 模型")
+            if (!mgr.isInspectRuntimeReady(arch)) {
+                throw IllegalStateException("读取图签名需要运行时的 libQnnSystem.so。请先点上方「在线下载运行时」或「本地 ZIP / 目录导入」。")
+            }
+            val labels = info.relNames
+            val pathsHandle = bundle.openBinPaths(info)
+            try {
+                val perBinResults = ArrayList<Pair<String, String>>()
+                val runtimeDir = mgr.runtimeDir(arch).absolutePath
+                for (i in pathsHandle.paths.indices) {
+                    updateQnnProgress(10 + 80 * i / maxOf(1, pathsHandle.paths.size), "解析 ${labels.getOrElse(i) { "bin$i" }} …")
+                    val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(pathsHandle.paths[i]))
+                    perBinResults.add(labels.getOrElse(i) { "bin_$i.bin" } to raw)
+                }
+                val reportExtras = buildBundleTextExtras(info)
+                emitInspectResult(labels.firstOrNull() ?: "QNN 模型包", perBinResults, reportExtras)
+            } finally {
+                pathsHandle.close()
+            }
         }
     }
 
@@ -586,66 +603,136 @@ class ModelsViewModel : ViewModel() {
             if (!mgr.isInspectRuntimeReady(arch)) {
                 throw IllegalStateException("查看图签名需要运行时的 libQnnSystem.so。请先点上方「在线下载运行时」或「本地 ZIP / 目录导入」。")
             }
-            val cacheDir = File(AIBoxApp.instance.cacheDir, "qnn_inspect").apply { mkdirs() }
-            cacheDir.listFiles()?.forEach { it.delete() }
-            val localPaths = ArrayList<String>()
+            val runtimeDir = mgr.runtimeDir(arch).absolutePath
+            val perBinResults = ArrayList<Pair<String, String>>()
+            val usedNames = ArrayList<String>()
             uris.take(32).forEachIndexed { idx, uri ->
-                val name = com.aibox.domain.inference.qnn.SafUtils.queryDisplayName(app, uri, "model_$idx.bin")
-                val clean = if (name.endsWith(".bin")) name else "$name.bin"
-                val dest = File(cacheDir, "${idx}_$clean")
-                com.aibox.domain.inference.qnn.SafUtils.copyUriToFile(app, uri, dest)
-                localPaths.add(dest.absolutePath)
+                val label = com.aibox.domain.inference.qnn.SafUtils.queryDisplayName(app, uri, "model_$idx.bin")
+                usedNames.add(label)
+                updateQnnProgress(10 + 80 * idx / uris.take(32).size, "解析 $label …")
+                val pfd = app.contentResolver.openFileDescriptor(uri, "r")
+                if (pfd == null) {
+                    perBinResults.add(label to "{\"ok\":false,\"error\":\"无法打开文件描述符\"}")
+                } else {
+                    try {
+                        val fdPath = "/proc/self/fd/${pfd.fd}"
+                        val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(fdPath))
+                        perBinResults.add(label to raw)
+                    } finally {
+                        pfd.close()
+                    }
+                }
             }
-            runInspect(mgr, arch, localPaths.toTypedArray(), localPaths.first().let { File(it).name })
+            emitInspectResult(usedNames.firstOrNull() ?: "选中文件", perBinResults, "")
         }
     }
 
-    private fun runInspect(mgr: QnnRuntimeManager, arch: Int, binPaths: Array<String>, label: String) {
-        val raw = QnnNativeBridge.safeInspect(mgr.runtimeDir(arch).absolutePath, binPaths)
-        val obj = org.json.JSONObject(raw)
-        val ok = obj.optBoolean("ok", false)
-        val prettyRaw = obj.toString(2)
-        val prettyText = if (!ok) {
-            "读取失败：${obj.optString("error")}"
-        } else {
-            buildString {
-                val graphs = obj.optJSONArray("graphs")
-                val n = graphs?.length() ?: 0
-                append("文件：").append(label).append("\n")
-                append("共 ").append(n).append(" 个 graph\n\n")
-                if (graphs != null) {
-                    val limit = minOf(n, 16)
-                    for (i in 0 until limit) {
-                        val g = graphs.optJSONObject(i) ?: continue
-                        append("【").append(g.optString("name")).append("】\n")
-                        val ins = g.optJSONArray("inputs")
-                        val outs = g.optJSONArray("outputs")
-                        append("  输入(").append(ins?.length() ?: 0).append("):\n")
-                        if (ins != null) {
-                            for (j in 0 until minOf(ins.length(), 40)) {
-                                append("    - ").append(ins.optJSONObject(j)?.optString("name")).append("\n")
-                            }
-                            if (ins.length() > 40) append("    …（其余 ").append(ins.length() - 40).append(" 个见完整 JSON）\n")
-                        }
-                        append("  输出(").append(outs?.length() ?: 0).append("):\n")
-                        if (outs != null) {
-                            for (j in 0 until minOf(outs.length(), 20)) {
-                                append("    - ").append(outs.optJSONObject(j)?.optString("name")).append("\n")
-                            }
-                            if (outs.length() > 20) append("    …\n")
-                        }
-                        append("\n")
-                    }
-                    if (n > limit) append("（其余 ").append(n - limit).append(" 个 graph 请点击「复制 JSON」查看）\n")
-                }
+    private fun buildBundleTextExtras(info: com.aibox.domain.inference.qnn.QnnModelBundle.ResolvedModel): String {
+        val sb = StringBuilder()
+        sb.append("== 文件清单（流水线执行顺序）==\n")
+        for (i in info.bins.indices) {
+            val szMb = info.safSizes.getOrElse(i) { info.bins[i].length() } / (1024.0 * 1024.0)
+            sb.append(String.format(java.util.Locale.US, "%2d. %s  (%.2f MiB)\n", i, info.relNames.getOrElse(i) { info.bins[i].name }, szMb))
+        }
+        sb.append("模式识别：").append(if (info.isPipelineLayout) "分段多 context 流水线 (graph pipeline)" else if (info.genieConfigFile != null) "Genie (genie_config.json)" else "单/多 context (.bin)")
+        sb.append("，挂载方式：").append(if (info.isSafLinked) "SAF 免复制直接引用" else "私有目录本地文件").append("\n\n")
+
+        val readme = File(info.dir, "README.md")
+        if (readme.exists()) {
+            sb.append("== README.md 原文 ==\n")
+            sb.append(readme.readText(Charsets.UTF_8).take(60000)).append("\n\n")
+        }
+
+        val auxJsons = (info.dir.listFiles { f -> f.isFile && (f.name.endsWith("_htp.json") || f.name.endsWith("_cb.json")) } ?: emptyArray())
+            .sortedBy { it.name }
+        if (auxJsons.isNotEmpty()) {
+            sb.append("== 各段 _htp.json / _cb.json 配置原文 ==\n")
+            for (f in auxJsons.take(60)) {
+                sb.append("-- ").append(f.name).append(" --\n")
+                sb.append(f.readText(Charsets.UTF_8).take(12000)).append("\n")
+            }
+            sb.append("\n")
+        }
+
+        val otherJsonNames = listOf("qnn_model.json", "genie_config.json", "htp_backend_ext_config.json")
+        for (jn in otherJsonNames) {
+            val f = File(info.dir, jn)
+            if (f.exists()) {
+                sb.append("== ").append(jn).append(" ==\n")
+                sb.append(f.readText(Charsets.UTF_8).take(30000)).append("\n\n")
             }
         }
+        val cfgJson = File(info.dir, "config.json")
+        if (cfgJson.exists()) {
+            sb.append("== config.json 关键字段 ==\n").append(cfgJson.readText(Charsets.UTF_8).take(12000)).append("\n\n")
+        }
+        return sb.toString()
+    }
+
+    private fun emitInspectResult(title: String, perBin: List<Pair<String, String>>, extras: String) {
+        val combinedBins = org.json.JSONArray()
+        val pretty = StringBuilder()
+        pretty.append("对象：").append(title).append("\n\n")
+
+        for ((binName, raw) in perBin) {
+            val obj = org.json.JSONObject(raw)
+            val wrapped = org.json.JSONObject()
+                .put("bin", binName)
+                .put("result", obj)
+            combinedBins.put(wrapped)
+
+            val ok = obj.optBoolean("ok", false)
+            pretty.append("【文件】").append(binName).append("\n")
+            if (!ok) {
+                pretty.append("  读取失败：").append(obj.optString("error")).append("\n\n")
+                continue
+            }
+            val graphs = obj.optJSONArray("graphs")
+            val n = graphs?.length() ?: 0
+            pretty.append("  图数量：").append(n).append("\n")
+            if (graphs != null) {
+                for (i in 0 until minOf(n, 20)) {
+                    val g = graphs.optJSONObject(i) ?: continue
+                    pretty.append("  · 图名：").append(g.optString("name")).append("\n")
+                    appendTensorList(pretty, "输入", g.optJSONArray("inputs"))
+                    appendTensorList(pretty, "输出", g.optJSONArray("outputs"))
+                }
+                if (n > 20) pretty.append("  …（其余 ").append(n - 20).append(" 个图见完整 JSON）\n")
+            }
+            pretty.append("\n")
+        }
+
+        val outRoot = org.json.JSONObject()
+            .put("ok", true)
+            .put("note", "每个 bin 独立读取 metadata（含 name/dims/dataType/scale/offset）")
+            .put("bins", combinedBins)
+        val rawJson = outRoot.toString(2)
+
         _qnn.value = _qnn.value.copy(
             inspectDialogVisible = true,
-            inspectTitle = label,
-            inspectPretty = prettyText,
-            inspectRaw = prettyRaw
+            inspectTitle = title,
+            inspectPretty = (pretty.toString() + "\n" + extras).take(180000),
+            inspectRaw = rawJson,
+            inspectReport = (extras + "\n== 图签名（含维度/类型/量化参数）==\n" + pretty.toString() + "\n完整 JSON:\n" + rawJson).take(400000)
         )
+    }
+
+    private fun appendTensorList(sb: StringBuilder, label: String, arr: org.json.JSONArray?) {
+        val cnt = arr?.length() ?: 0
+        sb.append("    ").append(label).append("(").append(cnt).append("):\n")
+        if (arr == null) return
+        for (j in 0 until minOf(cnt, 80)) {
+            val t = arr.optJSONObject(j) ?: continue
+            val dims = t.optJSONArray("dims")?.let { da -> (0 until da.length()).joinToString(", ", "[", "]") { da.optInt(it).toString() } } ?: "[]"
+            sb.append("      - ").append(t.optString("name"))
+                .append(" dims=").append(dims)
+                .append(" dtype=0x").append(String.format(java.util.Locale.US, "%04x", t.optInt("dataType")))
+            if (t.has("scale")) {
+                sb.append(" scale=").append(t.optDouble("scale")).append(" offset=").append(t.optInt("offset"))
+            }
+            sb.append("\n")
+        }
+        if (cnt > 80) sb.append("      …（其余 ").append(cnt - 80).append(" 个见完整 JSON）\n")
     }
 
     fun dismissQnnInspect() {
