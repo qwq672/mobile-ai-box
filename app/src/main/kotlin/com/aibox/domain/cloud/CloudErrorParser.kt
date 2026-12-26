@@ -140,6 +140,15 @@ object CloudErrorParser {
                 providerMessage = redact(baseMsg, apiKey).take(400),
                 rawDetail = redact("${t.javaClass.simpleName}: $baseMsg", apiKey).take(1000)
             )
+            // HTTP/2 流被对端/中间网关重置（RST_STREAM）：异常文案是 "stream was reset: CANCEL" 这类。
+            // 之前落到 else → 显示成「请求异常中断」，看不出是网络/网关把流掐了。
+            baseMsg.contains("stream was reset", ignoreCase = true) -> FailureInfo(
+                kind = FailureInfo.Kind.STREAM_INTERRUPTED, title = "连接中途断开",
+                host = host, urlPath = pathOf(baseUrl), model = model,
+                suggestion = "HTTP/2 流被对端重置（RST_STREAM）。常见于网络切换、代理/网关断流或服务端主动掐断；已输出的内容会保留，可直接重试。",
+                providerMessage = redact(baseMsg, apiKey).take(400),
+                rawDetail = redact("${t.javaClass.simpleName}: $baseMsg", apiKey).take(1000)
+            )
             isSocket -> FailureInfo(
                 kind = FailureInfo.Kind.STREAM_INTERRUPTED, title = "连接中途断开",
                 host = host, urlPath = pathOf(baseUrl), model = model,

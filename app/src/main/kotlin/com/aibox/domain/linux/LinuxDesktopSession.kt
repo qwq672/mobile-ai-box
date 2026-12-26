@@ -147,8 +147,32 @@ class LinuxDesktopSession(
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
 
-                // 再给 x11vnc 一点绑定端口的时间，避免 WebView 首开连不上 VNC 需重连
-                kotlinx.coroutines.delay(1200)
+                // 等 x11vnc 真正开始监听 VNC 端口再宣告「运行中」。
+                // 旧实现只等 websockify 的 HTTP 起来就报运行中：noVNC 页面能打开，
+                // 点「連線」却提示「无法连接到服务器」（x11vnc 没起来，websockify 后端 Connection refused）。
+                var vncReady = false
+                val vncDeadline = System.currentTimeMillis() + 12_000L
+                while (System.currentTimeMillis() < vncDeadline) {
+                    if (myGen != generation.get()) return@withContext Result.failure(InterruptedException("桌面启动已取消"))
+                    if (isPortOpen(vncPort)) { vncReady = true; break }
+                    if (!proc.isAlive) break
+                    kotlinx.coroutines.delay(300)
+                }
+                if (!vncReady) {
+                    val vncLog = runCatching {
+                        runtime.exec("tail -c 600 /tmp/aibox-x11vnc.log 2>/dev/null", timeoutMs = 8_000L, distroId = targetDistro).stdout
+                    }.getOrNull().orEmpty().trim()
+                    runCatching { proc.destroyForcibly() }
+                    process = null
+                    val msg = buildString {
+                        append("x11vnc 没有监听 127.0.0.1:").append(vncPort)
+                        append("（noVNC 页面能开但连不上）。")
+                        if (vncLog.isNotBlank()) append("\nx11vnc 日志：\n").append(vncLog)
+                    }
+                    com.aibox.util.log.LogSystem.error("aibox.linux.desktop", msg)
+                    _state.value = _state.value.copy(starting = false, running = false, statusText = "启动失败", lastError = msg)
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
                 _state.value = _state.value.copy(
                     starting = false, running = true, statusText = "桌面运行中（仅本机回环监听，带随机密码保护）", lastError = null
                 )
@@ -215,7 +239,12 @@ class LinuxDesktopSession(
         rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null
 
         Xvfb :99 -screen 0 1280x720x24 -nolisten tcp -extension MIT-SHM -ac &
-        sleep 2
+        # 等 X socket 真正出现再往下走：固定 sleep 2 在慢设备上会让 x11vnc 抢跑失败。
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+          [ -S /tmp/.X11-unix/X99 ] && break
+          sleep 0.2
+        done
+        sleep 0.3
 
         if command -v openbox >/dev/null 2>&1; then
           openbox >/tmp/aibox-openbox.log 2>&1 &
@@ -231,7 +260,10 @@ class LinuxDesktopSession(
 
         x11vnc -storepasswd "$pass" /root/.vnc/passwd >/dev/null 2>&1
         chmod 600 /root/.vnc/passwd
-        x11vnc -display :99 -localhost -rfbport $vncPort -rfbauth /root/.vnc/passwd -forever -shared -noxdamage -quiet >/tmp/aibox-x11vnc.log 2>&1 &
+        # -noshm 必须加：Xvfb 用 -extension MIT-SHM 关掉了 XShm，x11vnc 检测不到 SHM 会直接退出
+        # （日志只有 "XShm extension is not available ... Restart with -noshm to override this"），
+        # VNC 端口永不监听 → noVNC 页面能开、点「連線」报「无法连接到服务器」。
+        x11vnc -display :99 -localhost -rfbport $vncPort -rfbauth /root/.vnc/passwd -forever -shared -noxdamage -noshm -quiet >/tmp/aibox-x11vnc.log 2>&1 &
 
         if command -v websockify >/dev/null 2>&1; then
           exec websockify --web /usr/share/novnc 127.0.0.1:$webPort 127.0.0.1:$vncPort
@@ -247,6 +279,14 @@ class LinuxDesktopSession(
             http.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
+
+    /** 端口是否已经能被连上：用来确认 x11vnc 真的开始监听（而不是只看 websockify 的 HTTP）。 */
+    private fun isPortOpen(port: Int): Boolean = runCatching {
+        java.net.Socket().use { s ->
+            s.connect(java.net.InetSocketAddress("127.0.0.1", port), 400)
+        }
+        true
+    }.getOrDefault(false)
 
     private fun findFreePort(): Int = ServerSocket().use { ss ->
         ss.reuseAddress = true

@@ -70,9 +70,15 @@ class OpenAiCompatibleClient {
     ): Result<CloudTurn> = withContext(Dispatchers.IO) {
         var includeUsage = true
         var rateLimitRetried = false
+        var streamResetRetried = false
+        // 记录这一轮是否已经吐过内容：只有「一个字都还没出」时才自动重试，
+        // 否则重试会让同一段话在界面里出现两遍。
+        var emitted = false
+        val countingOnToken: (String) -> Unit = { emitted = true; onToken(it) }
         var finalResult: Result<CloudTurn>
         while (true) {
-            val res = doChat(config, messages, tools, onToken, reasoningEffort, includeUsage, nativeWebKind)
+            emitted = false
+            val res = doChat(config, messages, tools, countingOnToken, reasoningEffort, includeUsage, nativeWebKind)
             finalResult = res
             val err = res.exceptionOrNull()
             if (err != null && includeUsage && err is CloudRequestException && err.failure.httpCode == 400) {
@@ -82,6 +88,15 @@ class OpenAiCompatibleClient {
                     includeUsage = false
                     continue
                 }
+            }
+            // HTTP/2 流被重置（RST_STREAM，多为网络切换 / 代理断流 / 服务端掐断）：
+            // 只要还没吐出任何内容，自动重试一次，用户就不必看到一张「请求异常中断」的报错卡。
+            if (err != null && !streamResetRetried && !emitted && err is CloudRequestException &&
+                err.failure.kind == com.aibox.data.model.FailureInfo.Kind.STREAM_INTERRUPTED
+            ) {
+                streamResetRetried = true
+                LogSystem.warn(TAG, "stream interrupted before any token (${err.failure.providerMessage}), retry once")
+                continue
             }
             if (err != null && !rateLimitRetried && err is CloudRequestException && err.failure.httpCode == 429) {
                 // 429 最多退避重试一次：挂起非阻塞、受协程取消约束，防止无限重试卡死界面。
