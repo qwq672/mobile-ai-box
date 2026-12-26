@@ -90,6 +90,8 @@ class ProotLinuxRuntime(
         .build()
 
     private val installMutex = Mutex()
+    private val repairMutex = Mutex()
+
 
     private val _status = MutableStateFlow(computeInitialStatus())
     val status: StateFlow<LinuxRuntimeStatus> = _status.asStateFlow()
@@ -234,7 +236,7 @@ class ProotLinuxRuntime(
                 if (oldBackup.exists()) oldBackup.deleteRecursively()
                 tempExtractDir = null
 
-                prefs.edit().putString("active_distro", spec.id).apply()
+                prefs.edit().putString("active_distro", spec.id).remove("rootfs_modes_v2_" + spec.id).apply()
                 // 安装包较大：装完即可，保留压缩包供重装免下载；超过双份则清理其他非当前归档
                 updateStatus {
                     it.copy(
@@ -459,8 +461,12 @@ class ProotLinuxRuntime(
             while (entry != null) {
                 val e = entry
                 val rel = e.name.removePrefix("./").trimEnd('/')
-                entry = tar.nextTarEntry
-                if (rel.isBlank() || rel == "." || rel.startsWith("/") || rel.split('/').any { it == ".." }) continue
+                // 注意：必须先把当前条目处理完，最后在循环末尾再调用 nextTarEntry()！
+                // 之前提前调用 nextTarEntry 导致每个文件写入的都是下一个条目的内容（ld-linux 变成了 libBrokenLocale.so.1，e_entry=0 -> SIGILL）。
+                if (rel.isBlank() || rel == "." || rel.startsWith("/") || rel.split('/').any { it == ".." }) {
+                    entry = tar.nextTarEntry
+                    continue
+                }
                 val target = File(rootCanonical, rel)
                 // 防符号链接穿透写入 rootfs 之外：父目录 canonical 必须在 root 内
                 val parentCanonical = target.parentFile?.canonicalFile
@@ -490,13 +496,17 @@ class ProotLinuxRuntime(
                         target.parentFile?.mkdirs()
                         // 若已有同名悬空 symlink，先删除再创建实体文件
                         deleteExisting(target)
-                        FileOutputStream(target).use { out -> tar.copyTo(out) }
-                        bytesCopied += e.size
+                        val copied = FileOutputStream(target).use { out -> tar.copyTo(out) }
+                        if (copied != e.size) {
+                            throw IllegalStateException("解压条目字节数不匹配：$rel 期望 ${e.size} 实际 $copied")
+                        }
+                        bytesCopied += copied
                         applyEntryPermissions(target, e.mode)
                         onProgress(bytesCopied)
                     }
                     else -> Unit // 跳过字符/块设备等特殊节点（/dev 由宿主绑定）
                 }
+                entry = tar.nextTarEntry
             }
         }
         // 延后创建硬链接（兼容目标文件在归档后面才出现的顺序），再自底向上恢复目录权限（含 sticky bit）
@@ -512,6 +522,38 @@ class ProotLinuxRuntime(
         dirModes.sortByDescending { it.first.path.length }
         for ((dir, mode) in dirModes) {
             applyEntryPermissions(dir, mode)
+        }
+        File(dest, EXTRACT_V2_MARKER).writeText("extract_version=2\n")
+    }
+
+    /**
+     * 检测旧版错位解压产生的损坏底座（缺少 .aibox-extract-v2 标记），
+     * 自动复用本地缓存压缩包（sha256 匹配时免下载）重新安装；缓存失效时自动走镜像下载。
+     */
+    suspend fun ensureBaseExtractHealthy(distroId: String): Boolean {
+        if (!isInstalled(distroId)) return false
+        if (File(rootfsDir(distroId), EXTRACT_V2_MARKER).isFile) return true
+        return repairMutex.withLock {
+            if (File(rootfsDir(distroId), EXTRACT_V2_MARKER).isFile) return@withLock true
+            LogSystem.warn(TAG, "ensureBaseExtractHealthy: $distroId missing $EXTRACT_V2_MARKER (shifted extraction bug), re-installing")
+            updateStatus { it.copy(stage = "检测到旧版底座文件错位，正在自动重解压修复…") }
+            // 修复后恢复默认 seccomp 加速模式；若真遇到内核兼容问题，运行时自动回退逻辑仍会兜底
+            setNoSeccompEnabled(false)
+            val res = installBase(distroId)
+            if (res.isFailure) {
+                LogSystem.error(TAG, "auto repair installBase failed for $distroId", res.exceptionOrNull())
+            } else {
+                LogSystem.info(TAG, "auto repair installBase succeeded for $distroId")
+            }
+            isInstalled(distroId) && File(rootfsDir(distroId), EXTRACT_V2_MARKER).isFile
+        }
+    }
+
+    suspend fun ensureAllInstalledBasesHealthy() {
+        for (spec in specs) {
+            if (isInstalled(spec.id) && !File(rootfsDir(spec.id), EXTRACT_V2_MARKER).isFile) {
+                runCatching { ensureBaseExtractHealthy(spec.id) }
+            }
         }
     }
 
@@ -909,6 +951,7 @@ class ProotLinuxRuntime(
         }
 
         prepareProotBinaries()
+        ensureBaseExtractHealthy(active)
         skillsBindDir.mkdirs()
         ensureRootfsModesOnce(active)
         val rootfsPath = rootfsDir(active).absolutePath
@@ -975,6 +1018,7 @@ class ProotLinuxRuntime(
         val active = distroId?.takeIf { it.isNotBlank() && isInstalled(it) } ?: resolveActiveDistro()
             ?: throw IllegalStateException("未安装 Linux 底座，无法启动桌面会话")
         workspaceManager.ensureLayout()
+        ensureBaseExtractHealthy(active)
         skillsBindDir.mkdirs()
         ensureRootfsModesOnce(active)
         val rootfs = rootfsDir(active).absolutePath
@@ -1024,6 +1068,7 @@ class ProotLinuxRuntime(
     }
 
     companion object {
+        private const val EXTRACT_V2_MARKER = ".aibox-extract-v2"
         private const val TAG = "aibox.linux.runtime"
         private const val MARKER = ".aibox_rootfs_ok"
         private const val DEFAULT_TIMEOUT_MS = 60_000L

@@ -239,6 +239,7 @@ private fun OverviewTab(
         activePlugins = container.pluginManager.listActive().toSet()
     }
     LaunchedEffect(Unit) { onPrepareProot() }
+    LaunchedEffect(Unit) { runtime.ensureAllInstalledBasesHealthy() }
 
     val stats = remember(reloadTick, status.activeDistro, status.installedIds) { ws.workspaceStats() }
     val activeLabel = when (status.activeDistro) {
