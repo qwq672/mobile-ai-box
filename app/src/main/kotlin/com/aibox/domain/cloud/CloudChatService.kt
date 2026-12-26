@@ -16,7 +16,6 @@ import com.aibox.domain.tool.ToolContext
 import com.aibox.domain.tool.ToolExecutor
 import com.aibox.domain.tool.ToolRegistry
 import com.aibox.domain.tool.UiInteractionBridge
-import com.aibox.domain.tool.UserChoiceRequest
 import com.aibox.domain.tool.builtin.SearchResultItem
 import com.aibox.infra.jni.NativeBridge
 import com.aibox.ui.chat.encodeToolPartMarker
@@ -216,10 +215,17 @@ class CloudChatService(
         // 此时降级为纯文字 note（下面注入块里按此开关分支）。
         val supportsVision = config.supportsVision
         var rounds = 0
-        // 动态轮次上限：撞到 MAX_TOOL_ROUNDS 时询问用户是否继续；
-        // 用户选继续则在本轮基础上再放宽 ROUNDS_PER_EXTEND 轮，最多累计 MAX_ROUNDS_HARD 轮防止无限循环。
-        var roundLimit = appContext.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
-            .getInt("tool_round_limit", 8).coerceIn(2, MAX_ROUNDS_HARD)
+        // 工具调用「次数」上限（不是轮次）：prefs 里同一个键沿用它表示次数。
+        // 旧实现是「轮次 + 每撞一次弹窗 + 每次只放宽 2 轮」，于是从第 8 轮起几乎每用两个工具
+        // 就要手动点一次「继续检索」，非常打断；现在改为静默累计，用够次数后直接强制总结。
+        // 默认 200 次，最大 100000，0 = 不限制。
+        val maxToolCalls = appContext.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
+            .getInt("tool_round_limit", com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_DEFAULT)
+            .coerceIn(0, com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_MAX)
+        // 轮次硬护栏：上限小的时候至少留 MAX_ROUNDS_HARD 轮余量；上限调大 / 无限时要跟着放开，
+        // 否则设成 200 也会被旧的 32 轮护栏提前截断。
+        val hardRoundCap = if (maxToolCalls <= 0) Int.MAX_VALUE else maxOf(MAX_ROUNDS_HARD, maxToolCalls)
+        var toolCallsUsed = 0
 
         suspend fun callTurn(toolList: List<com.aibox.domain.tool.ToolFunctionSchema>): CloudTurn? {
             val sentChars = history.sumOf { it.content.length + it.images.size * 1000 }
@@ -239,7 +245,7 @@ class CloudChatService(
             return t
         }
 
-        while (rounds < roundLimit) {
+        while (rounds < hardRoundCap) {
             val turn = callTurn(tools) ?: return
             // DeepSeek 官方原生搜索/阅读过程与来源以工具卡片展示在时间线上（客户端未执行本地工具）
             turn.nativeToolCards.forEach { card ->
@@ -278,7 +284,8 @@ class CloudChatService(
 
             val deferredImageNotes = mutableListOf<CloudMsg>()
             for (call in turn.toolCalls) {
-                LogSystem.info(TAG, "tool call: ${call.name} argsLen=${call.argumentsJson.length}")
+                toolCallsUsed++
+                LogSystem.info(TAG, "tool call #$toolCallsUsed: ${call.name} argsLen=${call.argumentsJson.length}")
                 val tool = toolRegistry.getTool(call.name)
                 val args = parseArguments(call.argumentsJson)
                 val isKimiFormulaCall = nativeKind == NativeWebKind.KIMI_FORMULA && call.name == "web_search"
@@ -376,44 +383,19 @@ class CloudChatService(
             history.addAll(deferredImageNotes)
             rounds++
 
-            // 撞到当前上限：询问用户是否继续检索，而不是直接强制结束。
-            if (rounds >= roundLimit && rounds < MAX_ROUNDS_HARD) {
-                val answer = runCatching {
-                    uiChoice?.invoke(
-                        UserChoiceRequest(
-                            question = "已经连续调用 $rounds 轮工具仍未得出答案。要继续检索，还是用现有信息直接总结？",
-                            mode = ChoiceMode.SINGLE,
-                            options = listOf("继续检索", "就此总结"),
-                            allowExtra = false
-                        )
-                    )
-                }.onFailure { LogSystem.warn(TAG, "询问是否继续工具循环失败: ${it.message}") }
-                    .getOrNull()
-
-                val keepGoing = answer?.selected?.firstOrNull() == "继续检索"
-                if (keepGoing) {
-                    roundLimit = (roundLimit + ROUNDS_PER_EXTEND).coerceAtMost(MAX_ROUNDS_HARD)
-                    LogSystem.info(TAG, "用户选择继续检索，轮次上限放宽到 $roundLimit")
-                    // 追加一条提示，让模型明确知道可以继续、但尽快收敛
-                    history.add(CloudMsg("user", "请基于已获取的信息继续检索，并在信息足够时尽快给出最终答案。"))
-                } else {
-                    // 用户选「就此总结」/ 取消 / 无 UI 回调（后台）——统一走强制总结，
-                    // 注入提示让模型用现有结果收尾，绝不挂起等待。
-                    LogSystem.info(TAG, "工具循环就此总结 (rounds=$rounds, answer=${answer?.selected})")
-                    history.add(CloudMsg("user", "不要再调用工具，请基于已获取的信息直接给出最终答案。"))
-                    val finalTurn = callTurn(emptyList()) ?: return
-                    if (finalTurn.finishReason.equals("length", ignoreCase = true)) {
-                        onToken("\n\n> ⚠️ 输出达到上限被截断。可在「设置 → 生成 → 输出上限」调大，或调低思考档位后重试。")
-                        onStop("length_truncated")
-                    } else {
-                        onStop("eos")
-                    }
-                    return
-                }
+            // 旧实现在这里弹「继续检索 / 就此总结」（且每次只放宽 2 轮，见上）。
+            // 现在不再打断用户：静默累计工具调用次数，用够 maxToolCalls 后 break 走下面的强制总结。
+            if (maxToolCalls > 0 && toolCallsUsed >= maxToolCalls) {
+                LogSystem.info(TAG, "工具调用已达 $toolCallsUsed 次（上限 $maxToolCalls），转入强制总结")
+                break
             }
         }
 
-        LogSystem.warn(TAG, "达到工具调用轮次硬上限 $MAX_ROUNDS_HARD，强制总结")
+        LogSystem.warn(
+            TAG,
+            "工具循环结束（rounds=$rounds / 工具调用=$toolCallsUsed / 上限=" +
+                (if (maxToolCalls <= 0) "无限制" else maxToolCalls.toString()) + "），转入强制总结"
+        )
         // 到硬上限时同样尝试用现有信息收尾，避免把中途自言自语当最终答案（吞回答）。
         history.add(CloudMsg("user", "不要再调用工具，请基于已获取的信息直接给出最终答案。"))
         val finalTurn = callTurn(emptyList()) ?: return
@@ -564,8 +546,6 @@ class CloudChatService(
     private companion object {
         const val TAG = "aibox.cloud"
         const val MAX_TOOL_ROUNDS = 4
-        /** 用户每次选「继续检索」追加的轮数。 */
-        const val ROUNDS_PER_EXTEND = 2
         /** 累计轮次硬上限，防止用户一直点继续导致无限循环。 */
         const val MAX_ROUNDS_HARD = 32
         const val MAX_IMAGE_BYTES = 16 * 1024 * 1024

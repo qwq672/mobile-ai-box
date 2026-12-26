@@ -753,7 +753,24 @@ class ChatViewModel : ViewModel() {
     }
 
     fun send(text: String) {
-        if (_ui.value.streaming) return
+        if (_ui.value.streaming) {
+            // 推理中「插话」：不打断当前生成，排队后在下一个轮次边界注入上下文。
+            val t = text.trim()
+            if (t.isEmpty()) return
+            pendingInterjections.add(t)
+            val sid = _ui.value.sessionId
+            val msg = ChatMessage(role = "user", content = t, sessionId = sid)
+            _ui.value = _ui.value.copy(messages = _ui.value.messages + msg, errorMessage = null)
+            if (sid != 0L) {
+                viewModelScope.launch {
+                    runCatching { chatRepo.addMessage(sid, msg) }
+                        .onSuccess { newId -> setPersistedId(msg.ts, msg.role, msg.content, newId) }
+                        .onFailure { LogSystem.error("aibox.ui.chat", "persist interjection failed", it) }
+                }
+            }
+            LogSystem.info("aibox.ui.chat", "ChatViewModel: 插话入队 ${t.length} chars")
+            return
+        }
         val attachments = _ui.value.pendingAttachments
         if (text.isBlank() && attachments.isEmpty()) return
         if (!_ui.value.hasModel) {
@@ -830,7 +847,7 @@ class ChatViewModel : ViewModel() {
         // 新一轮开始：清掉上一轮遗留的工具调用卡片（进行中的会保留）
         toolInvocationViewModel.clearHistory()
 
-        inferenceScope.launch {
+        generationJob = inferenceScope.launch {
             // 用户消息先落库并等待完成，再做推理。旧实现用独立 launch fire-and-forget，
             // 进程在 launch 执行前被回收时这条消息就永久丢失（"对话随时间消失"的主因之一）。
             // 现在与推理在同一协程顺序执行：写入完成后才 generate，保证用户消息必已持久化。
@@ -842,7 +859,9 @@ class ChatViewModel : ViewModel() {
 
             val gen = generate(sid, visibleMessages())
             if (gen.cancelled) {
-                finishCancelledTurn(sid, gen)
+                // stop() 取消协程后本协程已是 cancelled 状态，收尾里的 addMessage 是挂起点会立刻抛异常；
+                // 用 NonCancellable 包住，保证半截正文照常落库。
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishCancelledTurn(sid, gen) }
                 return@launch
             }
             if (gen.failure != null || gen.text.isBlank()) {
@@ -884,6 +903,8 @@ class ChatViewModel : ViewModel() {
      */
     private suspend fun generate(sid: Long, history: List<ChatMessage>): Generated {
         userCancelRequested = false
+        // 记下当前协程的 Job：stop() 里会 cancel 它，覆盖 retry / regenerate / edit 等所有入口。
+        generationJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         // 角色扮演时不注入工具协议：工具 JSON / 能力说明会直接破坏人设。
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
@@ -892,8 +913,16 @@ class ChatViewModel : ViewModel() {
         }.onFailure { LogSystem.warn("aibox.ui.chat", "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
         val toolPrompt = if (roleplay) "" else buildToolPrompt(tools)
-        val maxToolRounds = AIBoxApp.instance.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
-            .getInt("tool_round_limit", 8).coerceIn(2, 32)
+        // 「工具调用次数」上限（不是轮次）：prefs 沿用同一个键。
+        // 旧实现按轮次算、撞到上限时云端弹窗「继续检索」、本地静默 break，两边行为还不一致；
+        // 现在统一：静默累计工具调用次数，用够就直接收尾，不再弹窗打断用户。
+        // 默认 200 次，最大 100000，0 = 不限制。
+        val maxToolCalls = AIBoxApp.instance.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
+            .getInt("tool_round_limit", com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_DEFAULT)
+            .coerceIn(0, com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_MAX)
+        // 轮次硬护栏同上：上限调大时不能被旧护栏提前截断。
+        val hardRoundCap = if (maxToolCalls <= 0) Int.MAX_VALUE else maxOf(MAX_ROUNDS_HARD_LOCAL, maxToolCalls)
+        var toolCallsUsed = 0
 
         // 内联报错卡绝不喂给模型上下文（云端与本地都走这里的 conv）
         val conv = history.filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }.toMutableList()
@@ -935,7 +964,22 @@ class ChatViewModel : ViewModel() {
         typewriter?.start()
 
         try {
-            while (rounds <= maxToolRounds) {
+            while (rounds < hardRoundCap) {
+                // 用户点了停止：在每个轮次边界检查一次，保证「有时候停不了」不再发生。
+                if (userCancelRequested) {
+                    LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在轮次边界生效 rounds=$rounds")
+                    break
+                }
+                // 插话：把排队中的用户消息注入上下文，模型这一轮就能看到。
+                if (!pendingInterjections.isEmpty()) {
+                    var injected = 0
+                    while (true) {
+                        val inter = pendingInterjections.poll() ?: break
+                        conv += ChatMessage(role = "user", content = inter, sessionId = sid)
+                        injected++
+                    }
+                    LogSystem.info("aibox.ui.chat", "ChatViewModel: 注入插话 $injected 条")
+                }
                 val turn = StringBuilder()
                 val roundBase = rawAll.toString()
                 baseLen = roundBase.length
@@ -1008,6 +1052,14 @@ class ChatViewModel : ViewModel() {
 
                 if (call == null) {
                     parts += parsed
+                    // 本轮本来要收尾，但用户中途插了话 —— 把已生成正文记进上下文再续一轮。
+                    if (pendingInterjections.isNotEmpty() && !userCancelRequested && rounds < hardRoundCap) {
+                        if (roundText.isNotBlank()) {
+                            conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
+                        }
+                        rounds++
+                        continue
+                    }
                     break
                 }
 
@@ -1053,6 +1105,7 @@ class ChatViewModel : ViewModel() {
                         output = outcome.reason
                     }
                 }
+                toolCallsUsed++
                 parts[parts.lastIndex] = toolPart.copy(
                     running = false,
                     success = success,
@@ -1078,6 +1131,16 @@ class ChatViewModel : ViewModel() {
                     sessionId = sid
                 )
                 rounds++
+                // 工具执行完立刻检查取消：工具跑着的时候 interrupt 打不进去，这里是真正的出口。
+                if (userCancelRequested) {
+                    LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在工具执行后生效 rounds=$rounds")
+                    break
+                }
+                // 工具调用次数用够上限：静默收尾（旧实现在这里会弹窗问「继续检索 / 就此总结」）。
+                if (maxToolCalls > 0 && toolCallsUsed >= maxToolCalls) {
+                    LogSystem.info("aibox.ui.chat", "ChatViewModel: 工具调用 $toolCallsUsed 次达上限 $maxToolCalls，转入收尾")
+                    break
+                }
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException || userCancelRequested) {
@@ -1120,13 +1183,25 @@ class ChatViewModel : ViewModel() {
     @Volatile
     private var userCancelRequested: Boolean = false
 
+    /** 当前正在跑的生成协程：stop() 里除了打断 native，还会取消它作为硬保险。 */
+    @Volatile
+    private var generationJob: kotlinx.coroutines.Job? = null
+
+    /** 推理中用户「插话」排队的消息，在下一轮次边界注入上下文。 */
+    private val pendingInterjections = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
     fun stop() {
         userCancelRequested = true
         engine.interrupt()
+        // 硬保险：native 的 interrupt 在某些阶段（工具执行中 / prefill 中 / 后端切换中）打不进去，
+        // 再把协程取消一次，保证最迟在下一个挂起点退出，而不是「有时候停不了」。
+        generationJob?.cancel()
+        LogSystem.info("aibox.ui.chat", "ChatViewModel: stop() flag+interrupt+cancel")
     }
 
     /** 用户主动停止：半截正文照常保留；未出字则直接收起流式态，绝不弹假错误卡。 */
-    private suspend fun finishCancelledTurn(sid: Long, gen: Generated, restoreMessages: List<ChatMessage>? = null) {
+    private suspend fun finishCancelledTurn(sid: Long, gen: Generated, restoreMessages: List<ChatMessage>? = null) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
         val baseList = restoreMessages ?: _ui.value.messages
         if (gen.text.isBlank()) {
             _ui.value = _ui.value.copy(
@@ -1136,7 +1211,7 @@ class ChatViewModel : ViewModel() {
                 streamParts = emptyList(),
                 errorMessage = null
             )
-            return
+            return@withContext
         }
         val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR }
         val assistant = ChatMessage(
@@ -1843,6 +1918,9 @@ class ChatViewModel : ViewModel() {
     private companion object {
         /** 本地模型工具循环上限，避免模型反复调用同一工具。 */
         const val MAX_TOOL_ROUNDS = 4
+
+        /** 本地工具循环的轮次硬上限（含插话续轮），防止无限循环。 */
+        const val MAX_ROUNDS_HARD_LOCAL = 32
 
         /** 角色扮演会话模式标识（写入 sessions.mode）。 */
         const val MODE_ROLEPLAY = "ROLEPLAY"

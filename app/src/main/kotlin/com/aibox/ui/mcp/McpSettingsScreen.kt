@@ -85,6 +85,7 @@ fun McpSettingsScreen(onBack: () -> Unit) {
     var deleteTarget by remember { mutableStateOf<McpServerConfig?>(null) }
     var expandedServerId by remember { mutableStateOf<String?>(null) }
     var roundLimit by remember { mutableIntStateOf(mgr.getToolRoundLimit()) }
+    var limitText by remember { mutableStateOf(roundLimit.toString()) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -116,14 +117,56 @@ fun McpSettingsScreen(onBack: () -> Unit) {
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("工具连续调用轮次上限", fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text("多步 MCP / Skill 任务（搜→读→写→跑）建议 8~16；撞上限后云端仍会询问是否继续。", fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(4, 8, 16, 24).forEach { n ->
+                    Text("单次回复的工具调用次数上限", fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "一次回复里累计能调用多少次工具：默认 200，最大 100000，填 0 表示不限制。" +
+                            "到上限后不再弹窗询问，直接基于已有信息收尾。",
+                        fontFamily = FontFamily.SansSerif, fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = limitText,
+                            onValueChange = { raw ->
+                                val digits = raw.filter { it.isDigit() }.take(6)
+                                limitText = digits
+                                val n = digits.toIntOrNull() ?: 0
+                                val clamped = n.coerceIn(0, com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_MAX)
+                                roundLimit = clamped
+                                mgr.setToolRoundLimit(clamped)
+                            },
+                            singleLine = true,
+                            modifier = Modifier.width(120.dp),
+                            label = { Text("次数", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                        )
+                        Text(
+                            if (roundLimit <= 0) "不限制" else "当前：$roundLimit 次",
+                            fontFamily = FontFamily.SansSerif, fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(50, 200, 1000, 0).forEach { n ->
                             FilterChip(
                                 selected = roundLimit == n,
-                                onClick = { roundLimit = n; mgr.setToolRoundLimit(n) },
-                                label = { Text("$n 轮", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                                onClick = {
+                                    roundLimit = n
+                                    limitText = n.toString()
+                                    mgr.setToolRoundLimit(n)
+                                },
+                                label = {
+                                    Text(
+                                        if (n == 0) "不限" else "$n 次",
+                                        fontFamily = FontFamily.SansSerif, fontSize = 12.sp
+                                    )
+                                }
                             )
                         }
                     }

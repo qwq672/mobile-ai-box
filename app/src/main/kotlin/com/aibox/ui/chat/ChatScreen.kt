@@ -2869,7 +2869,9 @@ private fun Composer(
         }
     }
 
-    val canSend = enabled && (input.isNotBlank() || attachments.isNotEmpty()) && !streaming
+    // 流式期间也允许发送：此时 vm.send() 会把它作为「插话」排队，不打断当前生成。
+    val canSend = enabled && (input.isNotBlank() || attachments.isNotEmpty())
+    val canInterject = streaming && enabled && input.isNotBlank()
     val doSend: () -> Unit = {
         if (canSend) {
             onSend(input.trim())
@@ -2993,6 +2995,27 @@ private fun Composer(
                     onRemove = onRemoveAttachment,
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)
                 )
+            }
+            // 推理进行中 + 输入框有内容：给一条「插话」入口。
+            // 不占 action 按钮的位置（那个必须是「停止」，不能没有出口），单独一条薄提示。
+            if (streaming && input.isNotBlank()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "回答进行中，可插话（下一轮生效）",
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = doSend) {
+                        Text("插话", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                    }
+                }
             }
             composerBody()
         }
@@ -3150,6 +3173,7 @@ private fun ComposerActionButton(
     onStop: () -> Unit,
     onMic: () -> Unit
 ) {
+
     // 发送圆钮用赤陶主色（纸感主色签名），空输入时变柔和灰底麦克风圆钮
     val container = when {
         streaming -> MaterialTheme.colorScheme.onSurface

@@ -66,6 +66,12 @@ data class McpServerStatus(
  * 连接会话复用、把每个远端工具注册为宿主 [Tool]（复用既有云端/本地作用域开关与 ADVANCED 确认弹窗）。
  */
 class McpManager(private val appContext: Context) {
+    companion object {
+        /** 单次回复里累计的工具调用次数上限：默认 200，最大 100000，0 = 不限制。 */
+        const val TOOL_CALL_LIMIT_DEFAULT = 200
+        const val TOOL_CALL_LIMIT_MAX = 100000
+    }
+
     private val prefs by lazy { appContext.getSharedPreferences("mcp_servers_store", Context.MODE_PRIVATE) }
     private val roundPrefs by lazy { appContext.getSharedPreferences("mcp_prefs", Context.MODE_PRIVATE) }
     private val cipher by lazy { CloudKeyCipher(appContext) }
@@ -92,10 +98,11 @@ class McpManager(private val appContext: Context) {
 
     fun getServer(id: String): McpServerConfig? = _servers.value.firstOrNull { it.id == id }
 
-    fun getToolRoundLimit(): Int = roundPrefs.getInt("tool_round_limit", 8).coerceIn(2, 32)
+    fun getToolRoundLimit(): Int = roundPrefs.getInt("tool_round_limit", TOOL_CALL_LIMIT_DEFAULT)
+        .coerceIn(0, TOOL_CALL_LIMIT_MAX)
 
     fun setToolRoundLimit(n: Int) {
-        roundPrefs.edit().putInt("tool_round_limit", n.coerceIn(2, 32)).apply()
+        roundPrefs.edit().putInt("tool_round_limit", n.coerceIn(0, TOOL_CALL_LIMIT_MAX)).apply()
     }
 
     private fun loadServersFromDisk(): List<McpServerConfig> = runCatching {
