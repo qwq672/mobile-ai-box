@@ -1,0 +1,1751 @@
+// QNN / Genie runtime bridge for AIBox.
+// Loaded at runtime via dlopen/dlsym; no link-time dependency on QAIRT libraries.
+#include "qnn_abi.h"
+
+#include <android/log.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <jni.h>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+#define AQ_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "AIBoxQnn", __VA_ARGS__)
+#define AQ_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "AIBoxQnn", __VA_ARGS__)
+#define AQ_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AIBoxQnn", __VA_ARGS__)
+
+// ---------------------------------------------------------------------------
+// Small JSON parser / writer (for config and metadata strings)
+// ---------------------------------------------------------------------------
+struct Json {
+    enum Type { NUL, BOOL, NUM, STR, ARR, OBJ } type = NUL;
+    bool b = false;
+    double num = 0.0;
+    std::string s;
+    std::vector<Json> arr;
+    std::map<std::string, Json> obj;
+
+    const Json& operator[](const std::string& k) const {
+        static const Json kNull;
+        auto it = obj.find(k);
+        return (type == OBJ && it != obj.end()) ? it->second : kNull;
+    }
+    bool has(const std::string& k) const { return type == OBJ && obj.find(k) != obj.end(); }
+    std::string str(const std::string& def = "") const { return type == STR ? s : def; }
+    double number(double def = 0.0) const { return type == NUM ? num : def; }
+    int integer(int def = 0) const { return type == NUM ? (int)num : def; }
+    bool boolean(bool def = false) const { return type == BOOL ? b : def; }
+};
+
+struct JsonParser {
+    const std::string& src;
+    size_t p = 0;
+    bool ok = true;
+    explicit JsonParser(const std::string& s) : src(s) {}
+    void ws() { while (p < src.size() && (src[p] == ' ' || src[p] == '\n' || src[p] == '\r' || src[p] == '\t')) ++p; }
+    bool eat(char c) { ws(); if (p < src.size() && src[p] == c) { ++p; return true; } ok = false; return false; }
+    std::string parseStr() {
+        std::string out;
+        if (!eat('"')) return out;
+        while (p < src.size()) {
+            char c = src[p++];
+            if (c == '"') return out;
+            if (c == '\\' && p < src.size()) {
+                char e = src[p++];
+                switch (e) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'u': {
+                        if (p + 4 <= src.size()) {
+                            unsigned cp = (unsigned)strtoul(src.substr(p, 4).c_str(), nullptr, 16);
+                            p += 4;
+                            if (cp < 0x80) out.push_back((char)cp);
+                            else if (cp < 0x800) {
+                                out.push_back((char)(0xC0 | (cp >> 6)));
+                                out.push_back((char)(0x80 | (cp & 0x3F)));
+                            } else {
+                                out.push_back((char)(0xE0 | (cp >> 12)));
+                                out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                                out.push_back((char)(0x80 | (cp & 0x3F)));
+                            }
+                        }
+                        break;
+                    }
+                    default: out.push_back(e);
+                }
+            } else out.push_back(c);
+        }
+        ok = false;
+        return out;
+    }
+    Json parse(int depth = 0) {
+        Json v;
+        if (depth > 64) { ok = false; return v; }
+        ws();
+        if (p >= src.size()) { ok = false; return v; }
+        char c = src[p];
+        if (c == '{') {
+            ++p; v.type = Json::OBJ;
+            ws();
+            if (p < src.size() && src[p] == '}') { ++p; return v; }
+            while (p < src.size()) {
+                std::string k = parseStr();
+                eat(':');
+                v.obj[k] = parse(depth + 1);
+                ws();
+                if (p < src.size() && src[p] == ',') { ++p; continue; }
+                eat('}');
+                return v;
+            }
+            ok = false;
+        } else if (c == '[') {
+            ++p; v.type = Json::ARR;
+            ws();
+            if (p < src.size() && src[p] == ']') { ++p; return v; }
+            while (p < src.size()) {
+                v.arr.push_back(parse(depth + 1));
+                ws();
+                if (p < src.size() && src[p] == ',') { ++p; continue; }
+                eat(']');
+                return v;
+            }
+            ok = false;
+        } else if (c == '"') {
+            v.type = Json::STR; v.s = parseStr();
+        } else if (src.compare(p, 4, "true") == 0) {
+            v.type = Json::BOOL; v.b = true; p += 4;
+        } else if (src.compare(p, 5, "false") == 0) {
+            v.type = Json::BOOL; v.b = false; p += 5;
+        } else if (src.compare(p, 4, "null") == 0) {
+            v.type = Json::NUL; p += 4;
+        } else {
+            char* end = nullptr;
+            double d = strtod(src.c_str() + p, &end);
+            if (end == src.c_str() + p) { ok = false; return v; }
+            v.type = Json::NUM; v.num = d;
+            p = (size_t)(end - src.c_str());
+        }
+        return v;
+    }
+};
+
+std::string jesc(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); o += b;
+                } else o.push_back((char)c);
+        }
+    }
+    o += "\"";
+    return o;
+}
+
+[[maybe_unused]] std::string jgetStringOrNull(const Json& j) { return j.type == Json::STR ? j.s : ""; }
+
+std::mutex g_errMutex;
+std::string g_lastError;
+void setLastError(const std::string& e) {
+    { std::lock_guard<std::mutex> lk(g_errMutex); g_lastError = e; }
+    if (!e.empty()) AQ_LOGE("error: %s", e.c_str());
+}
+std::string getLastError() { std::lock_guard<std::mutex> lk(g_errMutex); return g_lastError; }
+
+long long nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// ---------------------------------------------------------------------------
+// Helpers: file mmap, dtype sizes, FP16 conversion
+// ---------------------------------------------------------------------------
+struct MappedFile {
+    void* addr = nullptr;
+    size_t size = 0;
+    int fd = -1;
+    bool map(const std::string& path, std::string& err) {
+        closeAll();
+        fd = open(path.c_str(), O_RDONLY);
+        if (fd < 0) { err = "无法打开文件: " + path; return false; }
+        struct stat st {};
+        if (fstat(fd, &st) != 0 || st.st_size <= 0) { err = "文件大小异常: " + path; closeAll(); return false; }
+        size = (size_t)st.st_size;
+        addr = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (addr == MAP_FAILED) { addr = nullptr; err = "mmap 失败: " + path; closeAll(); return false; }
+        return true;
+    }
+    void closeAll() {
+        if (addr) { munmap(addr, size); addr = nullptr; }
+        if (fd >= 0) { close(fd); fd = -1; }
+        size = 0;
+    }
+    ~MappedFile() { closeAll(); }
+};
+
+int bitsPerElement(uint32_t dt) {
+    switch (dt) {
+        case 0x0002: case 0x0102: case 0x0302: case 0x0402: return 2;
+        case 0x0004: case 0x0104: case 0x0304: case 0x0404: case 0x0204: return 4;
+        case 0x0208: case 0x0008: case 0x0108: case 0x0308: case 0x0408: case 0x0508: return 8;
+        case 0x0016: case 0x0116: case 0x0216: case 0x0226: case 0x0316: case 0x0416: return 16;
+        case 0x0032: case 0x0132: case 0x0232: case 0x0322: case 0x0332: case 0x0422: case 0x0432: return 32;
+        case 0x0064: case 0x0164: case 0x0264: return 64;
+        default: return 32;
+    }
+}
+
+[[maybe_unused]] size_t tensorByteSize(uint32_t rank, const uint32_t* dims, uint32_t dtype) {
+    if (rank == 0) return (size_t)bitsPerElement(dtype) / 8;
+    if (rank > 32 || !dims) return 0;
+    uint64_t elems = 1;
+    for (uint32_t i = 0; i < rank; ++i) {
+        if (dims[i] == 0) return 0;  // dynamic/unknown dims treated as 0 here
+        elems *= dims[i];
+        if (elems > (1ULL << 36)) return 0;
+    }
+    int bpe = bitsPerElement(dtype);
+    return (size_t)((elems * (uint64_t)bpe + 7ULL) / 8ULL);
+}
+
+size_t elemByteSize(uint32_t dtype) {
+    int bpe = bitsPerElement(dtype);
+    return bpe >= 8 ? (size_t)(bpe / 8) : 1;
+}
+
+float halfToFloat(uint16_t h) {
+    uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x3FFu;
+    uint32_t f;
+    if (exp == 0) {
+        if (mant == 0) f = sign;
+        else {
+            exp = 1;
+            while (!(mant & 0x400)) { mant <<= 1; --exp; }
+            mant &= 0x3FF;
+            f = sign | ((exp + 112) << 23) | (mant << 13);
+        }
+    } else if (exp == 0x1F) f = sign | 0x7F800000u | (mant << 13);
+    else f = sign | ((exp + 112) << 23) | (mant << 13);
+    float out; memcpy(&out, &f, sizeof(out)); return out;
+}
+
+uint16_t floatToHalf(float v) {
+    uint32_t x; memcpy(&x, &v, 4);
+    uint32_t sign = (x >> 16) & 0x8000u;
+    int exp = (int)((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = x & 0x7FFFFFu;
+    if (exp <= 0) return (uint16_t)sign;
+    if (exp >= 0x1F) return (uint16_t)(sign | 0x7C00u);
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+
+float bf16ToFloat(uint16_t h) { uint32_t v = ((uint32_t)h) << 16; float f; memcpy(&f, &v, 4); return f; }
+
+float readElemAsFloat(const uint8_t* p, uint32_t dtype, float scale, int32_t offset, bool hasQuant) {
+    switch (dtype) {
+        case aq::kDataTypeFloat32: { float v; memcpy(&v, p, 4); return v; }
+        case aq::kDataTypeFloat16: { uint16_t h; memcpy(&h, p, 2); return halfToFloat(h); }
+        case aq::kDataTypeBFloat16: { uint16_t h; memcpy(&h, p, 2); return bf16ToFloat(h); }
+        case aq::kDataTypeInt32: { int32_t v; memcpy(&v, p, 4); return hasQuant ? (float)(v + offset) * scale : (float)v; }
+        case aq::kDataTypeInt64: { int64_t v; memcpy(&v, p, 8); return hasQuant ? (float)(v + offset) * scale : (float)v; }
+        case aq::kDataTypeUint32: { uint32_t v; memcpy(&v, p, 4); return hasQuant ? (float)(v + offset) * scale : (float)v; }
+        case aq::kDataTypeInt8: case aq::kDataTypeSFixed8: { int8_t v; memcpy(&v, p, 1); return hasQuant ? (float)((int)v + offset) * scale : (float)v; }
+        case aq::kDataTypeUint8: case aq::kDataTypeUFixed8: { uint8_t v; memcpy(&v, p, 1); return hasQuant ? (float)((int)v + offset) * scale : (float)v; }
+        case aq::kDataTypeInt16: case aq::kDataTypeSFixed16: { int16_t v; memcpy(&v, p, 2); return hasQuant ? (float)((int)v + offset) * scale : (float)v; }
+        case aq::kDataTypeUint16: case aq::kDataTypeUFixed16: { uint16_t v; memcpy(&v, p, 2); return hasQuant ? (float)((int)v + offset) * scale : (float)v; }
+        case aq::kDataTypeSFixed32: { int32_t v; memcpy(&v, p, 4); return hasQuant ? (float)(v + offset) * scale : (float)v; }
+        default: return 0.0f;
+    }
+}
+
+void writeFloatAsElem(uint8_t* p, uint32_t dtype, float v) {
+    switch (dtype) {
+        case aq::kDataTypeFloat32: memcpy(p, &v, 4); break;
+        case aq::kDataTypeFloat16: { uint16_t h = floatToHalf(v); memcpy(p, &h, 2); break; }
+        case aq::kDataTypeBFloat16: { uint32_t u; memcpy(&u, &v, 4); uint16_t h = (uint16_t)(u >> 16); memcpy(p, &h, 2); break; }
+        default: {
+            int32_t iv = (int32_t)llroundf(v);
+            if (dtype == aq::kDataTypeInt32 || dtype == aq::kDataTypeUint32) memcpy(p, &iv, 4);
+            else if (dtype == aq::kDataTypeInt64 || dtype == aq::kDataTypeUint64) { int64_t l = iv; memcpy(p, &l, 8); }
+            else { uint32_t u = (uint32_t)iv; memcpy(p, &u, std::min(elemByteSize(dtype), (size_t)4)); }
+        }
+    }
+}
+
+bool isIntDtype(uint32_t dt) {
+    return dt == aq::kDataTypeInt32 || dt == aq::kDataTypeUint32 ||
+           dt == aq::kDataTypeInt64 || dt == aq::kDataTypeUint64 ||
+           dt == aq::kDataTypeInt16 || dt == aq::kDataTypeUint16 ||
+           dt == aq::kDataTypeInt8 || dt == aq::kDataTypeUint8 ||
+           dt == aq::kDataTypeBool8;
+}
+
+bool isFloatDtype(uint32_t dt) {
+    return dt == aq::kDataTypeFloat32 || dt == aq::kDataTypeFloat16 || dt == aq::kDataTypeBFloat16;
+}
+
+// ---------------------------------------------------------------------------
+// QNN / Genie dynamic library table
+// ---------------------------------------------------------------------------
+struct GenieFns {
+    aq::GenieDialogConfigCreateFromJsonFn configCreate = nullptr;
+    aq::GenieDialogConfigFreeFn configFree = nullptr;
+    aq::GenieDialogCreateFn create = nullptr;
+    aq::GenieDialogFreeFn freeDlg = nullptr;
+    aq::GenieDialogResetFn reset = nullptr;
+    aq::GenieDialogSetPriorityFn setPriority = nullptr;
+    aq::GenieDialogSetMaxNumTokensFn setMaxTokens = nullptr;
+    aq::GenieDialogSignalFn signal = nullptr;
+    aq::GenieDialogTokenQueryFn tokenQuery = nullptr;
+    using ConfigBindLoggerFn = aq::GenieStatus (*)(const void*, const void*);
+    ConfigBindLoggerFn configBindLogger = nullptr;
+    using LogCreateFn = aq::GenieStatus (*)(const void*, void*, int32_t, const void**);
+    using LogFreeFn = aq::GenieStatus (*)(const void*);
+    LogCreateFn logCreate = nullptr;
+    LogFreeFn logFree = nullptr;
+};
+
+struct RuntimeApi {
+    void* hHtp = nullptr;
+    void* hSys = nullptr;
+    void* hGenie = nullptr;
+    void* hStub = nullptr;
+    void* hExt = nullptr;
+    std::string loadNotes;
+
+    // QNN HTP interface fn pointers
+    aq::BackendCreateFn backendCreate = nullptr;
+    aq::BackendFreeFn backendFree = nullptr;
+    aq::ContextCreateFromBinaryFn contextCreateFromBinary = nullptr;
+    aq::ContextFreeFn contextFree = nullptr;
+    aq::GraphRetrieveFn graphRetrieve = nullptr;
+    aq::GraphExecuteFn graphExecute = nullptr;
+    aq::DeviceGetInfrastructureFn deviceGetInfrastructure = nullptr;
+    aq::SignalCreateFn signalCreate = nullptr;
+    aq::SignalTriggerFn signalTrigger = nullptr;
+    aq::SignalFreeFn signalFree = nullptr;
+    aq::ErrorGetVerboseMessageFn errorVerbose = nullptr;
+    aq::ErrorFreeVerboseMessageFn errorFreeVerbose = nullptr;
+
+    // QNN System interface fn pointers
+    aq::SystemContextCreateFn sysCreate = nullptr;
+    aq::SystemContextGetMetaDataFn sysGetMetaData = nullptr;
+    aq::SystemContextFreeFn sysFree = nullptr;
+
+    GenieFns genie;
+};
+
+std::mutex g_rtMutex;
+std::map<std::string, std::shared_ptr<RuntimeApi>> g_rtCache;
+
+std::string qnnErrText(RuntimeApi* rt, aq::ErrorHandle e) {
+    if (rt && rt->errorVerbose && rt->errorFreeVerbose) {
+        const char* msg = nullptr;
+        if (rt->errorVerbose(e, &msg) == aq::kSuccess && msg) {
+            std::string s(msg);
+            rt->errorFreeVerbose(msg);
+            return s + " (code=" + std::to_string(e) + ")";
+        }
+    }
+    return "QNN error code=" + std::to_string(e);
+}
+
+template <typename T>
+T fnAt(const void* table, size_t off) {
+    T fn = nullptr;
+    if (table) memcpy(&fn, (const char*)table + off, sizeof(void*));
+    return fn;
+}
+
+std::vector<std::string> splitPath(const std::string& s) {
+    std::vector<std::string> out;
+    std::stringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, ':')) if (!item.empty()) out.push_back(item);
+    return out;
+}
+
+void mergeEnvPath(const char* name, const std::vector<std::string>& addFront) {
+    std::vector<std::string> parts;
+    const char* old = getenv(name);
+    if (old) parts = splitPath(old);
+    std::vector<std::string> merged = addFront;
+    merged.push_back("/vendor/lib/rfsa/adsp");
+    merged.push_back("/vendor/dsp/cdsp");
+    merged.push_back("/vendor/dsp/adsp");
+    for (const auto& p : parts) merged.push_back(p);
+    std::vector<std::string> uniq;
+    for (const auto& p : merged) if (std::find(uniq.begin(), uniq.end(), p) == uniq.end()) uniq.push_back(p);
+    std::string joined;
+    for (size_t i = 0; i < uniq.size(); ++i) { if (i) joined += ":"; joined += uniq[i]; }
+    setenv(name, joined.c_str(), 1);
+}
+
+void* dlopenFull(const std::string& path, int flags, std::string* why) {
+    dlerror();
+    void* h = dlopen(path.c_str(), flags);
+    if (!h && why) { const char* e = dlerror(); *why = e ? e : "unknown dlerror"; }
+    return h;
+}
+
+std::shared_ptr<RuntimeApi> ensureRuntime(
+        const std::string& runtimeDir, const std::string& skelDir, int archVer,
+        bool needGenie, bool needHtp, std::string& err) {
+    std::lock_guard<std::mutex> lk(g_rtMutex);
+    std::string key = runtimeDir + "|" + std::to_string(archVer);
+    auto it = g_rtCache.find(key);
+    std::shared_ptr<RuntimeApi> rt;
+    if (it != g_rtCache.end()) rt = it->second;
+    else { rt = std::make_shared<RuntimeApi>(); g_rtCache[key] = rt; }
+
+    if (!rt->hSys) {
+        rt->hSys = dlopenFull(runtimeDir + "/libQnnSystem.so", RTLD_NOW | RTLD_GLOBAL, &err);
+        if (!rt->hSys) { err = "加载 libQnnSystem.so 失败: " + err; return nullptr; }
+        auto getSysProviders = reinterpret_cast<aq::GetSystemInterfaceProvidersFn>(dlsym(rt->hSys, "QnnSystemInterface_getProviders"));
+        if (getSysProviders) {
+            const void** providers = nullptr; uint32_t count = 0;
+            if (getSysProviders(&providers, &count) == aq::kSuccess && providers) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    const char* p = (const char*)providers[i];
+                    if (!p) continue;
+                    const void* table = *(const void* const*)(p + aq::kSystemFnsOffset);
+                    if (!table) continue;
+                    auto c = fnAt<aq::SystemContextCreateFn>(table, aq::kSysFnSystemContextCreate);
+                    auto g = fnAt<aq::SystemContextGetMetaDataFn>(table, aq::kSysFnSystemContextGetMetaData);
+                    auto f = fnAt<aq::SystemContextFreeFn>(table, aq::kSysFnSystemContextFree);
+                    if (c && g && f) { rt->sysCreate = c; rt->sysGetMetaData = g; rt->sysFree = f; break; }
+                }
+            }
+        }
+        if (!rt->sysCreate) { err = "libQnnSystem.so 未找到可用 SystemContext 接口"; return nullptr; }
+    }
+
+    if (!needHtp && !needGenie) return rt;
+
+    if (!rt->hHtp) {
+        mergeEnvPath("ADSP_LIBRARY_PATH", {skelDir});
+        mergeEnvPath("DSP_LIBRARY_PATH", {skelDir});
+        // FastRPC host library (best effort by soname first, then standard vendor path)
+        void* cdsprpc = dlopen("libcdsprpc.so", RTLD_NOW | RTLD_GLOBAL);
+        if (!cdsprpc) cdsprpc = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW | RTLD_GLOBAL);
+
+        std::string arch = std::to_string(archVer);
+        std::string stubErr, htpErr, extErr;
+        rt->hStub = dlopenFull(runtimeDir + "/libQnnHtpV" + arch + "Stub.so", RTLD_NOW | RTLD_GLOBAL, &stubErr);
+        rt->hHtp = dlopenFull(runtimeDir + "/libQnnHtp.so", RTLD_NOW | RTLD_GLOBAL, &htpErr);
+        if (!rt->hHtp) {
+            err = "加载 libQnnHtp.so 失败: " + htpErr + (stubErr.empty() ? "" : ("; stub: " + stubErr)) +
+                  "; ADSP_LIBRARY_PATH=" + (getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "");
+            return nullptr;
+        }
+        rt->hExt = dlopenFull(runtimeDir + "/libQnnHtpNetRunExtensions.so", RTLD_NOW | RTLD_LOCAL, &extErr);
+
+        auto getProviders = reinterpret_cast<aq::GetInterfaceProvidersFn>(dlsym(rt->hHtp, "QnnInterface_getProviders"));
+        if (getProviders) {
+            const void** providers = nullptr; uint32_t count = 0;
+            if (getProviders(&providers, &count) == aq::kSuccess && providers) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    const char* p = (const char*)providers[i];
+                    if (!p) continue;
+                    const aq::ApiVersion* api = reinterpret_cast<const aq::ApiVersion*>(p + aq::kInterfaceApiVersionOffset);
+                    if (api->coreApiVersion.major != 2) continue;
+                    const void* table = *(const void* const*)(p + aq::kInterfaceFnsOffset);
+                    if (!table) continue;
+                    rt->backendCreate = fnAt<aq::BackendCreateFn>(table, aq::kFnBackendCreate);
+                    rt->backendFree = fnAt<aq::BackendFreeFn>(table, aq::kFnBackendFree);
+                    rt->contextCreateFromBinary = fnAt<aq::ContextCreateFromBinaryFn>(table, aq::kFnContextCreateFromBinary);
+                    rt->contextFree = fnAt<aq::ContextFreeFn>(table, aq::kFnContextFree);
+                    rt->graphRetrieve = fnAt<aq::GraphRetrieveFn>(table, aq::kFnGraphRetrieve);
+                    rt->graphExecute = fnAt<aq::GraphExecuteFn>(table, aq::kFnGraphExecute);
+                    rt->deviceGetInfrastructure = fnAt<aq::DeviceGetInfrastructureFn>(table, aq::kFnDeviceGetInfrastructure);
+                    rt->signalCreate = fnAt<aq::SignalCreateFn>(table, aq::kFnSignalCreate);
+                    rt->signalTrigger = fnAt<aq::SignalTriggerFn>(table, aq::kFnSignalTrigger);
+                    rt->signalFree = fnAt<aq::SignalFreeFn>(table, aq::kFnSignalFree);
+                    rt->errorVerbose = fnAt<aq::ErrorGetVerboseMessageFn>(table, aq::kFnErrorGetVerboseMessage);
+                    rt->errorFreeVerbose = fnAt<aq::ErrorFreeVerboseMessageFn>(table, aq::kFnErrorFreeVerboseMessage);
+                    break;
+                }
+            }
+        }
+        if (!rt->backendCreate) {
+            err = "libQnnHtp.so 未导出可用的 QNN 2.x 接口 (coreApiVersion.major != 2 或符号缺失)";
+            return nullptr;
+        }
+        if (!stubErr.empty()) rt->loadNotes += "stub预载告警: " + stubErr + "; ";
+    }
+
+    if (needGenie && !rt->hGenie) {
+        std::string gErr;
+        rt->hGenie = dlopenFull(runtimeDir + "/libGenie.so", RTLD_NOW | RTLD_GLOBAL, &gErr);
+        if (!rt->hGenie) { err = "加载 libGenie.so 失败: " + gErr; return nullptr; }
+        auto d = [&](const char* n) { return dlsym(rt->hGenie, n); };
+        rt->genie.configCreate = reinterpret_cast<aq::GenieDialogConfigCreateFromJsonFn>(d("GenieDialogConfig_createFromJson"));
+        rt->genie.configFree = reinterpret_cast<aq::GenieDialogConfigFreeFn>(d("GenieDialogConfig_free"));
+        rt->genie.create = reinterpret_cast<aq::GenieDialogCreateFn>(d("GenieDialog_create"));
+        rt->genie.freeDlg = reinterpret_cast<aq::GenieDialogFreeFn>(d("GenieDialog_free"));
+        rt->genie.reset = reinterpret_cast<aq::GenieDialogResetFn>(d("GenieDialog_reset"));
+        rt->genie.setPriority = reinterpret_cast<aq::GenieDialogSetPriorityFn>(d("GenieDialog_setPriority"));
+        rt->genie.setMaxTokens = reinterpret_cast<aq::GenieDialogSetMaxNumTokensFn>(d("GenieDialog_setMaxNumTokens"));
+        rt->genie.signal = reinterpret_cast<aq::GenieDialogSignalFn>(d("GenieDialog_signal"));
+        rt->genie.tokenQuery = reinterpret_cast<aq::GenieDialogTokenQueryFn>(d("GenieDialog_tokenQuery"));
+        rt->genie.configBindLogger = reinterpret_cast<GenieFns::ConfigBindLoggerFn>(d("GenieDialogConfig_bindLogger"));
+        rt->genie.logCreate = reinterpret_cast<GenieFns::LogCreateFn>(d("GenieLog_create"));
+        rt->genie.logFree = reinterpret_cast<GenieFns::LogFreeFn>(d("GenieLog_free"));
+        if (!rt->genie.configCreate || !rt->genie.create || !rt->genie.tokenQuery || !rt->genie.freeDlg) {
+            err = "libGenie.so 缺少必需的 GenieDialog 导出函数";
+            return nullptr;
+        }
+    }
+    return rt;
+}
+
+// ---------------------------------------------------------------------------
+// Metadata model shared by inspect and graph runner
+// ---------------------------------------------------------------------------
+struct TensorMeta {
+    uint32_t id = 0;
+    std::string name;
+    int32_t type = 0;
+    uint32_t dataFormat = 0;
+    uint32_t dataType = 0;
+    uint32_t encDef = 0, quantEnc = 0;
+    float scale = 0.0f;
+    int32_t offset = 0;
+    std::vector<uint32_t> dims;
+
+    size_t bytes() const {
+        if (dims.empty()) return elemByteSize(dataType);
+        uint64_t n = 1;
+        for (uint32_t d : dims) { if (d == 0) return 0; n *= d; }
+        int bpe = bitsPerElement(dataType);
+        return (size_t)((n * bpe + 7ULL) / 8ULL);
+    }
+};
+
+TensorMeta copyTensor(const aq::Tensor* t) {
+    TensorMeta m;
+    if (!t) return m;
+    const auto& v = t->v1;
+    m.id = v.id;
+    if (v.name) m.name = v.name;
+    m.type = v.type;
+    m.dataFormat = v.dataFormat;
+    m.dataType = v.dataType;
+    m.encDef = (uint32_t)v.quantizeParams.encodingDefinition;
+    m.quantEnc = (uint32_t)v.quantizeParams.quantizationEncoding;
+    m.scale = v.quantizeParams.scaleOffsetEncoding.scale;
+    m.offset = v.quantizeParams.scaleOffsetEncoding.offset;
+    if (v.rank > 0 && v.rank <= 32 && v.dimensions) {
+        m.dims.assign(v.dimensions, v.dimensions + v.rank);
+    }
+    return m;
+}
+
+std::string dimsJson(const std::vector<uint32_t>& dims) {
+    std::string s = "[";
+    for (size_t i = 0; i < dims.size(); ++i) { if (i) s += ","; s += std::to_string(dims[i]); }
+    return s + "]";
+}
+
+std::string tensorMetaJson(const TensorMeta& m) {
+    std::ostringstream os;
+    os << "{\"id\":" << m.id << ",\"name\":" << jesc(m.name) << ",\"type\":" << m.type
+       << ",\"dataType\":" << m.dataType << ",\"dims\":" << dimsJson(m.dims)
+       << ",\"bytes\":" << (unsigned long long)m.bytes();
+    if (m.encDef == 1) os << ",\"scale\":" << m.scale << ",\"offset\":" << m.offset;
+    os << "}";
+    return os.str();
+}
+
+// Parse BinaryInfo via libQnnSystem; builds JSON and optionally fills graph metas.
+struct RawGraphInfo {
+    std::string name;
+    std::vector<TensorMeta> ins, outs;
+};
+
+bool readBinaryMetadata(RuntimeApi* rt, const MappedFile& mf, std::vector<RawGraphInfo>& out, std::string& err) {
+    aq::SystemContextHandle sysCtx = nullptr;
+    if (rt->sysCreate(&sysCtx) != aq::kSuccess || !sysCtx) { err = "QnnSystemContext_create 失败"; return false; }
+    const void* binInfo = nullptr;
+    auto e = rt->sysGetMetaData(sysCtx, mf.addr, mf.size, &binInfo);
+    if (e != aq::kSuccess || !binInfo) {
+        rt->sysFree(sysCtx);
+        err = "systemContextGetMetaData 失败: " + qnnErrText(rt, e);
+        return false;
+    }
+    const char* base = (const char*)binInfo;
+    int32_t version = *(const int32_t*)base;
+    size_t numOff = 120, ptrOff = 128;
+    if (version == 3) { numOff = 96; ptrOff = 104; }
+    else if (version != 1 && version != 2) {
+        rt->sysFree(sysCtx);
+        err = "未知的 BinaryInfo version=" + std::to_string(version);
+        return false;
+    }
+    uint32_t numGraphs = *(const uint32_t*)(base + numOff);
+    const char* graphs = *(const char* const*)(base + ptrOff);
+    const size_t graphStride = sizeof(aq::SystemGraphInfo);  // 88 on LP64, verified
+    if (numGraphs > 256 || (numGraphs > 0 && !graphs)) {
+        rt->sysFree(sysCtx);
+        err = "BinaryInfo 图数量异常: " + std::to_string(numGraphs);
+        return false;
+    }
+    for (uint32_t g = 0; g < numGraphs; ++g) {
+        const char* gp = graphs + (size_t)g * graphStride;
+        const aq::SystemGraphInfo* gi = reinterpret_cast<const aq::SystemGraphInfo*>(gp);
+        RawGraphInfo rg;
+        if (gi->graphName) rg.name = gi->graphName;
+        if (gi->graphInputs && gi->numGraphInputs <= 512) {
+            const char* arr = reinterpret_cast<const char*>(gi->graphInputs);
+            for (uint32_t i = 0; i < gi->numGraphInputs; ++i)
+                rg.ins.push_back(copyTensor(reinterpret_cast<const aq::Tensor*>(arr + i * sizeof(aq::Tensor))));
+        }
+        if (gi->graphOutputs && gi->numGraphOutputs <= 512) {
+            const char* arr = reinterpret_cast<const char*>(gi->graphOutputs);
+            for (uint32_t i = 0; i < gi->numGraphOutputs; ++i)
+                rg.outs.push_back(copyTensor(reinterpret_cast<const aq::Tensor*>(arr + i * sizeof(aq::Tensor))));
+        }
+        out.push_back(std::move(rg));
+    }
+    rt->sysFree(sysCtx);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Base engine with background worker and token queue
+// ---------------------------------------------------------------------------
+struct EngineBase {
+    std::mutex stateM;
+    std::mutex opM;
+    std::condition_variable cv;
+    std::deque<int32_t> queue;
+    std::thread worker;
+    bool done = true;
+    bool cleaned = false;
+    std::atomic<bool> abortFlag{false};
+    std::string errMsg;
+    int lastStatus = 0;
+    long long startMs = 0, firstTokMs = 0, lastTokMs = 0;
+    int promptTokens = 0, genTokens = 0, totalGen = 0;
+    int contextUsed = 0, contextMax = 0;
+
+    virtual ~EngineBase() {}
+    virtual void interruptImpl() = 0;
+    virtual void releaseResources() = 0;
+    virtual bool startGeneration(const std::vector<int32_t>& tokens, int maxTokens,
+                                 float temp, int topK, float topP, float repeatPenalty,
+                                 std::string& err) = 0;
+
+    void pushTokens(const int32_t* t, size_t n) {
+        if (!t || n == 0) return;
+        std::lock_guard<std::mutex> lk(stateM);
+        for (size_t i = 0; i < n; ++i) queue.push_back(t[i]);
+        long long now = nowMs();
+        if (firstTokMs == 0) firstTokMs = now;
+        lastTokMs = now;
+        genTokens += (int)n;
+        totalGen += (int)n;
+        contextUsed = promptTokens + totalGen;
+        cv.notify_all();
+    }
+
+    void finishWith(int status, const std::string& err) {
+        {
+            std::lock_guard<std::mutex> lk(stateM);
+            lastStatus = status;
+            if (!err.empty()) errMsg = err;
+            done = true;
+        }
+        cv.notify_all();
+    }
+
+    void stopWorker() {
+        abortFlag.store(true);
+        interruptImpl();
+        if (worker.joinable()) worker.join();
+    }
+
+    void shutdown() {
+        stopWorker();
+        std::lock_guard<std::mutex> lk(opM);
+        if (!cleaned) { cleaned = true; releaseResources(); }
+    }
+
+    std::string statsJson() {
+        std::lock_guard<std::mutex> lk(stateM);
+        long long now = nowMs();
+        double dtSec = (now - startMs) / 1000.0;
+        double tokSec = 0.0;
+        if (firstTokMs > 0 && lastTokMs > firstTokMs) tokSec = genTokens * 1000.0 / (double)(lastTokMs - firstTokMs);
+        else if (genTokens > 0 && dtSec > 0.01) tokSec = genTokens / dtSec;
+        std::ostringstream os;
+        os << "{\"done\":" << (done ? "true" : "false") << ",\"status\":" << lastStatus
+           << ",\"promptTokens\":" << promptTokens << ",\"genTokens\":" << genTokens
+           << ",\"tokensPerSecond\":" << tokSec << ",\"contextUsed\":" << contextUsed
+           << ",\"contextMax\":" << contextMax << ",\"error\":" << jesc(errMsg) << "}";
+        return os.str();
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Genie engine (libGenie.so)
+// ---------------------------------------------------------------------------
+std::mutex g_gLogMutex;
+std::deque<std::string> g_gLogs;
+
+void genieLogCallback(const void* /*handle*/, const char* fmt, int32_t level, uint64_t /*ts*/, va_list args) {
+    char buf[1024];
+    va_list copy1, copy2;
+    va_copy(copy1, args);
+    va_copy(copy2, args);
+    int n = vsnprintf(buf, sizeof(buf), fmt ? fmt : "", copy1);
+    va_end(copy1);
+    if (n >= 0) {
+        __android_log_vprint(level <= 1 ? ANDROID_LOG_ERROR : (level == 2 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO),
+                             "Genie", fmt ? fmt : "", copy2);
+    }
+    va_end(copy2);
+    if (n < 0) return;
+    std::lock_guard<std::mutex> lk(g_gLogMutex);
+    if (g_gLogs.size() > 64) g_gLogs.pop_front();
+    g_gLogs.push_back(std::string(buf));
+}
+
+std::string genieLogTail(int maxLines = 5) {
+    std::lock_guard<std::mutex> lk(g_gLogMutex);
+    std::string out;
+    int start = std::max(0, (int)g_gLogs.size() - maxLines);
+    for (size_t i = (size_t)start; i < g_gLogs.size(); ++i) {
+        if (!out.empty()) out += " | ";
+        std::string line = g_gLogs[i];
+        if (line.size() > 220) line = line.substr(0, 220);
+        out += line;
+    }
+    return out;
+}
+
+struct GenieRunner : EngineBase {
+    std::shared_ptr<RuntimeApi> rt;
+    const void* dialog = nullptr;
+    const void* loggerH = nullptr;
+    std::atomic<int> lastSentenceCode{0};
+
+    ~GenieRunner() override { shutdown(); }
+
+    void releaseResources() override {
+        if (dialog && rt && rt->genie.freeDlg) {
+            rt->genie.freeDlg(dialog);
+            dialog = nullptr;
+        }
+        if (loggerH && rt && rt->genie.logFree) {
+            rt->genie.logFree(loggerH);
+            loggerH = nullptr;
+        }
+    }
+
+    void interruptImpl() override {
+        if (dialog && rt && rt->genie.signal) {
+            rt->genie.signal(dialog, aq::kGenieDialogActionAbort);
+        }
+    }
+
+    static void tokenCallback(const uint32_t* tokens, uint32_t numTokens, int32_t code, const void* ud) {
+        if (!ud) return;
+        auto* self = reinterpret_cast<GenieRunner*>(const_cast<void*>(ud));
+        self->lastSentenceCode.store(code);
+        if (tokens && numTokens > 0) self->pushTokens(reinterpret_cast<const int32_t*>(tokens), numTokens);
+    }
+
+    bool open(const std::shared_ptr<RuntimeApi>& rtIn, const std::string& genieJson, std::string& err) {
+        rt = rtIn;
+        contextMax = 0;
+        try {
+            Json root = JsonParser(genieJson).parse(0);
+            const Json* ctx = nullptr;
+            if (root.type == Json::OBJ) {
+                auto dit = root.obj.find("dialog");
+                if (dit != root.obj.end() && dit->second.type == Json::OBJ) {
+                    auto cit = dit->second.obj.find("context");
+                    if (cit != dit->second.obj.end() && cit->second.type == Json::OBJ) ctx = &cit->second;
+                }
+            }
+            if (ctx) {
+                auto sit = ctx->obj.find("size");
+                if (sit != ctx->obj.end()) contextMax = (int)sit->second.num;
+            }
+        } catch (...) {}
+        {
+            std::lock_guard<std::mutex> lk(g_gLogMutex);
+            g_gLogs.clear();
+        }
+        if (rt->genie.logCreate) {
+            rt->genie.logCreate(nullptr, reinterpret_cast<void*>(&genieLogCallback), 2, &loggerH);  // WARN and above
+        }
+        const void* cfg = nullptr;
+        auto st = rt->genie.configCreate(genieJson.c_str(), &cfg);
+        if (st != aq::kGenieSuccess || !cfg) {
+            err = "GenieDialogConfig_createFromJson 失败 status=" + std::to_string(st) +
+                  (genieLogTail().empty() ? "" : ("\nGenie日志: " + genieLogTail()));
+            releaseResources();
+            return false;
+        }
+        if (loggerH && rt->genie.configBindLogger) rt->genie.configBindLogger(cfg, loggerH);
+        st = rt->genie.create(cfg, &dialog);
+        if (rt->genie.configFree) rt->genie.configFree(cfg);
+        if (st != aq::kGenieSuccess || !dialog) {
+            err = "GenieDialog_create 失败 status=" + std::to_string(st) +
+                  (genieLogTail().empty() ? "" : ("\nGenie日志: " + genieLogTail()));
+            releaseResources();
+            return false;
+        }
+        if (rt->genie.setPriority) rt->genie.setPriority(dialog, nullptr, aq::kGenieDialogPriorityHigh);
+        return true;
+    }
+
+    bool startGeneration(const std::vector<int32_t>& tokens, int maxTokens,
+                         float, int, float, float, std::string& err) override {
+        std::lock_guard<std::mutex> lk(opM);
+        if (!dialog) { err = "Genie dialog 未初始化"; return false; }
+        if (worker.joinable()) worker.join();
+        {
+            std::lock_guard<std::mutex> slk(stateM);
+            queue.clear(); done = false; errMsg.clear(); lastStatus = 0;
+            startMs = nowMs(); firstTokMs = 0; lastTokMs = startMs;
+            promptTokens = (int)tokens.size(); genTokens = 0;
+            contextUsed = promptTokens;
+        }
+        abortFlag.store(false);
+        lastSentenceCode.store(0);
+        int mt = std::max(1, maxTokens);
+        worker = std::thread([this, tokens, mt]() {
+            if (rt->genie.setMaxTokens) rt->genie.setMaxTokens(dialog, (uint32_t)mt);
+            int st = rt->genie.tokenQuery(dialog, reinterpret_cast<const uint32_t*>(tokens.data()),
+                                          (uint32_t)tokens.size(), aq::kGenieSentenceComplete,
+                                          &GenieRunner::tokenCallback, this);
+            if (abortFlag.load() || st == aq::kGenieWarningAborted) {
+                finishWith(1, "");
+            } else if (st == aq::kGenieSuccess || st == aq::kGenieWarningContextExceeded) {
+                finishWith(st == aq::kGenieWarningContextExceeded ? 4 : 0, "");
+            } else {
+                finishWith(st, "Genie tokenQuery 失败 status=" + std::to_string(st) +
+                               (genieLogTail().empty() ? "" : ("\nGenie日志: " + genieLogTail())));
+            }
+        });
+        return true;
+    }
+
+    bool resetDialog() {
+        std::lock_guard<std::mutex> lk(opM);
+        if (!done) return false;
+        if (dialog && rt->genie.reset) return rt->genie.reset(dialog) == aq::kGenieSuccess;
+        return true;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Raw QNN graph engine (for non-Genie context binaries)
+// ---------------------------------------------------------------------------
+using CreatePowerIdFn = aq::ErrorHandle (*)(uint32_t, uint32_t, uint32_t*);
+using DestroyPowerIdFn = aq::ErrorHandle (*)(uint32_t);
+using SetPowerConfigFn = aq::ErrorHandle (*)(uint32_t, const aq::HtpPowerConfig**);
+
+struct GraphInst {
+    std::string name;
+    aq::GraphHandle handle = nullptr;
+    std::vector<TensorMeta> ins, outs;
+    int tokenIdx = -1, embedIdx = -1, logitsIdx = -1;
+    int blockLen = 1, vocabSize = 0;
+};
+
+struct GraphRunner : EngineBase {
+    std::shared_ptr<RuntimeApi> rt;
+    aq::BackendHandle backend = nullptr;
+    aq::ContextHandle context = nullptr;
+    aq::SignalHandle signalH = nullptr;
+    MappedFile binFile;
+    MappedFile embedFile;
+    std::vector<std::unique_ptr<GraphInst>> graphs;
+    int prefillIdx = -1, decodeIdx = -1;
+    uint32_t powerConfigId = 0;
+    bool hasPowerConfigId = false;
+
+    // Per-graph working buffers (inputs & outputs), and shared state keyed by canonical name.
+    struct WorkGraph {
+        GraphInst* g = nullptr;
+        std::vector<std::vector<uint8_t>> inBuf, outBuf;
+        std::vector<aq::Tensor> inT, outT;
+    };
+    std::vector<std::unique_ptr<WorkGraph>> works;
+    std::unordered_map<std::string, std::vector<uint8_t>> stateStore;
+    std::vector<float> samplerScratch;
+    std::deque<int> recentTokens;
+    std::mt19937 rng{42};
+
+    // options
+    std::string cfgTokenInput, cfgEmbedInput, cfgLogitsOutput, cfgPrefillGraph, cfgDecodeGraph, cfgEmbedFile, cfgEmbedDtype;
+    std::map<std::string, std::string> cfgStatePairs;
+    std::vector<int> stopIds{248044, 248046};
+    int padToken = 248046;
+    bool maskAdditive = true;
+    float maskNegFp16 = -65504.0f, maskNegFp32 = -1e9f;
+    float ropeTheta = 10000000.0f;
+    long long lastExecUs = 0;
+
+    ~GraphRunner() override { shutdown(); }
+
+    void destroySignal() {
+        if (signalH && rt && rt->signalFree) { rt->signalFree(signalH); signalH = nullptr; }
+    }
+
+    void createSignal() {
+        destroySignal();
+        if (!backend || !rt->signalCreate) return;
+        aq::SignalConfig sc{}; sc.option = aq::kSignalOptionAbort;
+        const void* cfgArr[2] = {&sc, nullptr};
+        rt->signalCreate(backend, cfgArr, &signalH);
+    }
+
+    void releaseResources() override {
+        if (context && rt && rt->contextFree) { rt->contextFree(context, nullptr); context = nullptr; }
+        if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
+        destroySignal();
+        if (hasPowerConfigId && rt && rt->deviceGetInfrastructure) {
+            aq::HtpDeviceInfrastructure infra{};
+            infra.infraType = aq::kHtpInfraPerf;
+            if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
+                auto destroyFn = reinterpret_cast<DestroyPowerIdFn>(infra.perfInfra.destroyPowerConfigId);
+                if (destroyFn) destroyFn(powerConfigId);
+            }
+            hasPowerConfigId = false;
+        }
+        binFile.closeAll();
+        embedFile.closeAll();
+        for (auto& w : works) if (w->g) w->g->handle = nullptr;
+    }
+
+    void interruptImpl() override {
+        if (signalH && rt && rt->signalTrigger) rt->signalTrigger(signalH);
+    }
+
+    static std::string canonicalName(const std::string& n) {
+        std::vector<std::string> words;
+        std::string cur;
+        for (unsigned char c : n) {
+            if (isalnum(c)) cur.push_back((char)tolower(c));
+            else if (!cur.empty()) { words.push_back(cur); cur.clear(); }
+        }
+        if (!cur.empty()) words.push_back(cur);
+        static const std::set<std::string> drop = {"past", "present", "prev", "next", "input", "output"};
+        std::string out;
+        for (const auto& w : words) if (drop.find(w) == drop.end()) out += w + "_";
+        return out;
+    }
+
+    static int seqAxisOf(const TensorMeta& m) {
+        if (m.dims.size() < 2) return m.dims.empty() ? 0 : (int)m.dims.size() - 1;
+        return 1;
+    }
+
+    static size_t axisStride(const TensorMeta& m, int axis) {
+        size_t s = 1;
+        for (size_t i = (size_t)axis + 1; i < m.dims.size(); ++i) s *= m.dims[i];
+        return s;
+    }
+
+    void buildWorks() {
+        works.clear();
+        for (auto& gp : graphs) {
+            auto w = std::make_unique<WorkGraph>();
+            w->g = gp.get();
+            for (size_t i = 0; i < w->g->ins.size(); ++i) {
+                w->inBuf.emplace_back(w->g->ins[i].bytes(), 0);
+                w->inT.push_back(aq::Tensor{});
+            }
+            for (size_t i = 0; i < w->g->outs.size(); ++i) {
+                w->outBuf.emplace_back(w->g->outs[i].bytes(), 0);
+                w->outT.push_back(aq::Tensor{});
+            }
+            works.push_back(std::move(w));
+        }
+    }
+
+    void prepareTensors(WorkGraph& w) {
+        for (size_t i = 0; i < w.g->ins.size(); ++i) {
+            const auto& m = w.g->ins[i];
+            aq::Tensor& t = w.inT[i];
+            memset(&t, 0, sizeof(t));
+            t.version = aq::kTensorVersion1;
+            t.v1.id = m.id; t.v1.name = m.name.c_str(); t.v1.type = m.type;
+            t.v1.dataFormat = m.dataFormat; t.v1.dataType = m.dataType;
+            t.v1.quantizeParams.encodingDefinition = m.encDef;
+            t.v1.quantizeParams.quantizationEncoding = m.quantEnc;
+            t.v1.quantizeParams.scaleOffsetEncoding.scale = m.scale;
+            t.v1.quantizeParams.scaleOffsetEncoding.offset = m.offset;
+            t.v1.rank = (uint32_t)m.dims.size();
+            t.v1.dimensions = m.dims.empty() ? nullptr : m.dims.data();
+            t.v1.memType = aq::kMemTypeRaw;
+            t.v1.clientBuf.data = w.inBuf[i].empty() ? nullptr : w.inBuf[i].data();
+            t.v1.clientBuf.dataSize = (uint32_t)w.inBuf[i].size();
+        }
+        for (size_t i = 0; i < w.g->outs.size(); ++i) {
+            const auto& m = w.g->outs[i];
+            aq::Tensor& t = w.outT[i];
+            memset(&t, 0, sizeof(t));
+            t.version = aq::kTensorVersion1;
+            t.v1.id = m.id; t.v1.name = m.name.c_str(); t.v1.type = m.type;
+            t.v1.dataFormat = m.dataFormat; t.v1.dataType = m.dataType;
+            t.v1.quantizeParams.encodingDefinition = m.encDef;
+            t.v1.quantizeParams.quantizationEncoding = m.quantEnc;
+            t.v1.quantizeParams.scaleOffsetEncoding.scale = m.scale;
+            t.v1.quantizeParams.scaleOffsetEncoding.offset = m.offset;
+            t.v1.rank = (uint32_t)m.dims.size();
+            t.v1.dimensions = m.dims.empty() ? nullptr : m.dims.data();
+            t.v1.memType = aq::kMemTypeRaw;
+            t.v1.clientBuf.data = w.outBuf[i].empty() ? nullptr : w.outBuf[i].data();
+            t.v1.clientBuf.dataSize = (uint32_t)w.outBuf[i].size();
+        }
+    }
+
+    bool open(const std::shared_ptr<RuntimeApi>& rtIn, const std::string& binPath,
+              const std::string& cfgJson, const std::string& embedPathOverride, std::string& err) {
+        rt = rtIn;
+        Json cfg = JsonParser(cfgJson).parse(0);
+        cfgTokenInput = cfg["tokenInput"].str();
+        cfgEmbedInput = cfg["embedsInput"].str(cfg["embedInput"].str());
+        cfgLogitsOutput = cfg["logitsOutput"].str();
+        cfgPrefillGraph = cfg["prefillGraphName"].str();
+        cfgDecodeGraph = cfg["decodeGraphName"].str();
+        cfgEmbedFile = embedPathOverride.empty() ? cfg["embeddingFile"].str() : embedPathOverride;
+        cfgEmbedDtype = cfg["embeddingDtype"].str("fp16");
+        maskAdditive = cfg["maskAdditive"].boolean(true);
+        maskNegFp16 = (float)cfg["maskNegValue"].number(-65504.0);
+        padToken = cfg["padToken"].integer(248046);
+        ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
+        if (cfg["stopIds"].type == Json::ARR) {
+            stopIds.clear();
+            for (const auto& x : cfg["stopIds"].arr) if (x.type == Json::NUM) stopIds.push_back((int)x.num);
+        }
+        if (cfg["statePairs"].type == Json::OBJ)
+            for (const auto& kv : cfg["statePairs"].obj) cfgStatePairs[kv.first] = kv.second.str();
+
+        if (!binFile.map(binPath, err)) return false;
+        std::vector<RawGraphInfo> infos;
+        if (!readBinaryMetadata(rt.get(), binFile, infos, err)) return false;
+        if (infos.empty()) { err = "context binary 中没有图"; return false; }
+
+        // Context config: high priority (+ optional weight sharing)
+        aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
+        aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
+        ws.weightSharingEnabled = cfg["weightSharing"].boolean(false) ? 1 : 0;
+        const void* cfgArr[3] = {nullptr, nullptr, nullptr};
+        cfgArr[0] = &prio;
+        int nCfg = 1;
+        if (cfg["weightSharing"].boolean(false)) { cfgArr[nCfg++] = &ws; }
+        cfgArr[nCfg] = nullptr;
+
+        if (rt->backendCreate(nullptr, nullptr, &backend) != aq::kSuccess || !backend) {
+            err = "QnnBackend_create 失败（HTP 后端初始化失败，请检查 libQnnHtpVXXStub 与 ADSP_LIBRARY_PATH）";
+            return false;
+        }
+        if (rt->deviceGetInfrastructure) {
+            aq::HtpDeviceInfrastructure infra{};
+            infra.infraType = aq::kHtpInfraPerf;
+            if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
+                auto createFn = reinterpret_cast<CreatePowerIdFn>(infra.perfInfra.createPowerConfigId);
+                auto setFn = reinterpret_cast<SetPowerConfigFn>(infra.perfInfra.setPowerConfig);
+                if (createFn && setFn && createFn(0, 0, &powerConfigId) == aq::kSuccess) {
+                    hasPowerConfigId = true;
+                    aq::HtpPowerConfig pc{};
+                    pc.option = aq::kPowerOptionDcvsV3;
+                    pc.dcvsV3Config.powerMode = aq::kPowerModePerformance;
+                    pc.dcvsV3Config.setBusParams = 1;
+                    pc.dcvsV3Config.busVoltageCornerMin = aq::kVoltageCornerNom;
+                    pc.dcvsV3Config.busVoltageCornerTarget = aq::kVoltageCornerNom;
+                    pc.dcvsV3Config.busVoltageCornerMax = aq::kVoltageCornerNom;
+                    pc.dcvsV3Config.setCoreParams = 1;
+                    pc.dcvsV3Config.coreVoltageCornerMin = aq::kVoltageCornerNom;
+                    pc.dcvsV3Config.coreVoltageCornerTarget = aq::kVoltageCornerNom;
+                    pc.dcvsV3Config.coreVoltageCornerMax = aq::kVoltageCornerNom;
+                    const aq::HtpPowerConfig* arr[2] = {&pc, nullptr};
+                    setFn(powerConfigId, arr);
+                }
+            }
+        }
+
+        aq::ErrorHandle e = rt->contextCreateFromBinary(backend, nullptr, cfgArr, binFile.addr,
+                                                        (aq::ContextBinarySize)binFile.size, &context, nullptr);
+        if (e != aq::kSuccess || !context) {
+            err = "contextCreateFromBinary 失败: " + qnnErrText(rt.get(), e);
+            releaseResources();
+            return false;
+        }
+
+        for (const auto& rg : infos) {
+            auto gi = std::make_unique<GraphInst>();
+            gi->name = rg.name;
+            aq::ErrorHandle ge = rt->graphRetrieve(context, rg.name.c_str(), &gi->handle);
+            if (ge != aq::kSuccess || !gi->handle) {
+                err = "graphRetrieve(" + rg.name + ") 失败: " + qnnErrText(rt.get(), ge);
+                releaseResources();
+                return false;
+            }
+            gi->ins = rg.ins; gi->outs = rg.outs;
+            // identify token / embed / logits
+            for (size_t i = 0; i < gi->ins.size(); ++i) {
+                const auto& m = gi->ins[i];
+                std::string ln = m.name; for (auto& c : ln) c = (char)tolower(c);
+                if (!cfgTokenInput.empty() && m.name == cfgTokenInput) { gi->tokenIdx = (int)i; continue; }
+                if (!cfgEmbedInput.empty() && m.name == cfgEmbedInput) { gi->embedIdx = (int)i; continue; }
+                if ((ln.find("input_ids") != std::string::npos || ln.find("token_ids") != std::string::npos ||
+                     ln == "tokens" || ln == "token") && isIntDtype(m.dataType)) gi->tokenIdx = (int)i;
+                if (ln.find("inputs_embeds") != std::string::npos || ln.find("input_embeds") != std::string::npos)
+                    gi->embedIdx = (int)i;
+            }
+            if (gi->tokenIdx < 0 && gi->embedIdx < 0) {
+                for (size_t i = 0; i < gi->ins.size(); ++i) {
+                    if (isIntDtype(gi->ins[i].dataType) && gi->ins[i].dims.size() == 2) { gi->tokenIdx = (int)i; break; }
+                }
+            }
+            for (size_t i = 0; i < gi->outs.size(); ++i) {
+                const auto& m = gi->outs[i];
+                std::string ln = m.name; for (auto& c : ln) c = (char)tolower(c);
+                if (!cfgLogitsOutput.empty() && m.name == cfgLogitsOutput) { gi->logitsIdx = (int)i; continue; }
+                if (ln.find("logits") != std::string::npos) gi->logitsIdx = (int)i;
+            }
+            if (gi->logitsIdx < 0 && !gi->outs.empty()) {
+                size_t best = 0;
+                for (size_t i = 0; i < gi->outs.size(); ++i) {
+                    uint32_t last = gi->outs[i].dims.empty() ? 0 : gi->outs[i].dims.back();
+                    if (last > best) { best = last; gi->logitsIdx = (int)i; }
+                }
+            }
+            int tokLike = gi->tokenIdx >= 0 ? gi->tokenIdx : gi->embedIdx;
+            if (tokLike >= 0 && gi->ins[tokLike].dims.size() >= 2) gi->blockLen = (int)gi->ins[tokLike].dims[1];
+            if (gi->logitsIdx >= 0 && !gi->outs[gi->logitsIdx].dims.empty())
+                gi->vocabSize = (int)gi->outs[gi->logitsIdx].dims.back();
+            graphs.push_back(std::move(gi));
+        }
+
+        prefillIdx = 0; decodeIdx = 0;
+        for (size_t i = 0; i < graphs.size(); ++i) {
+            if (!cfgPrefillGraph.empty() && graphs[i]->name == cfgPrefillGraph) prefillIdx = (int)i;
+            if (!cfgDecodeGraph.empty() && graphs[i]->name == cfgDecodeGraph) decodeIdx = (int)i;
+        }
+        if (cfgPrefillGraph.empty()) {
+            for (size_t i = 0; i < graphs.size(); ++i)
+                if (graphs[i]->blockLen > graphs[prefillIdx]->blockLen) prefillIdx = (int)i;
+        }
+        if (cfgDecodeGraph.empty()) {
+            for (size_t i = 0; i < graphs.size(); ++i)
+                if (graphs[i]->blockLen < graphs[decodeIdx]->blockLen) decodeIdx = (int)i;
+        }
+        if (prefillIdx < 0) prefillIdx = 0;
+        if (decodeIdx < 0) decodeIdx = prefillIdx;
+
+        contextMax = 4096;
+        buildWorks();
+
+        // Embedding table mmap (if needed by embed input)
+        if (graphs[decodeIdx]->embedIdx >= 0 || graphs[prefillIdx]->embedIdx >= 0) {
+            std::string ep = cfgEmbedFile;
+            if (!ep.empty()) {
+                if (ep[0] != '/') {
+                    std::string dir = binPath.substr(0, binPath.find_last_of('/'));
+                    ep = dir + "/" + ep;
+                }
+                if (!embedFile.map(ep, err)) return false;
+            }
+        }
+        createSignal();
+        return true;
+    }
+
+    void resetState() {
+        stateStore.clear();
+        for (auto& w : works) {
+            for (auto& b : w->inBuf) std::fill(b.begin(), b.end(), 0);
+            for (auto& b : w->outBuf) std::fill(b.begin(), b.end(), 0);
+        }
+        contextUsed = 0; totalGen = 0;
+    }
+
+    void writeIntAt(uint8_t* base, uint32_t dtype, size_t elemIdx, int64_t val) {
+        if (dtype == aq::kDataTypeInt64 || dtype == aq::kDataTypeUint64) { int64_t v = val; memcpy(base + elemIdx * 8, &v, 8); }
+        else if (dtype == aq::kDataTypeInt16 || dtype == aq::kDataTypeUint16) { int16_t v = (int16_t)val; memcpy(base + elemIdx * 2, &v, 2); }
+        else if (dtype == aq::kDataTypeInt8 || dtype == aq::kDataTypeUint8 || dtype == aq::kDataTypeBool8) { int8_t v = (int8_t)val; memcpy(base + elemIdx, &v, 1); }
+        else { int32_t v = (int32_t)val; memcpy(base + elemIdx * 4, &v, 4); }
+    }
+
+    void fillInputs(WorkGraph& w, const std::vector<int32_t>& toks, int startPos, int validCount) {
+        GraphInst* g = w.g;
+        int tokLike = g->tokenIdx >= 0 ? g->tokenIdx : g->embedIdx;
+        for (size_t i = 0; i < g->ins.size(); ++i) {
+            const auto& m = g->ins[i];
+            std::string ln = m.name; for (auto& c : ln) c = (char)tolower(c);
+            bool isToken = ((int)i == tokLike);
+            bool isMask = ln.find("mask") != std::string::npos;
+            bool isPos = ln.find("position") != std::string::npos || ln.find("pos_id") != std::string::npos;
+            bool isCos = ln.find("cos") != std::string::npos;
+            bool isSin = ln.find("sin") != std::string::npos && (isPos || ln.find("rope") != std::string::npos);
+            if (isCos) isPos = false;
+            if (isSin) isPos = false;
+
+            if (isToken && g->embedIdx == (int)i && g->tokenIdx < 0) {
+                // inputs_embeds from mmap'd embedding table
+                if (!embedFile.addr || m.dims.size() < 2) continue;
+                size_t axis = seqAxisOf(m);
+                size_t seqDim = m.dims[axis];
+                size_t stride = axisStride(m, (int)axis);
+                size_t hidden = (m.dims.size() >= 2) ? m.dims.back() : m.dims[0];
+                size_t embRowBytes = hidden * (cfgEmbedDtype == "fp32" ? 4 : 2);
+                size_t vocabRows = embRowBytes ? embedFile.size / embRowBytes : 0;
+                for (size_t flat = 0; flat * stride < (size_t)m.bytes(); ++flat) {
+                    size_t coord = (flat / std::max((size_t)1, stride)) % std::max((size_t)1, seqDim);
+                    size_t inner = flat % std::max((size_t)1, stride);
+                    if (inner != 0) continue;
+                    int tok = (int)coord < validCount && (int)coord < (int)toks.size() ? toks[coord] : padToken;
+                    if (tok < 0 || (size_t)tok >= vocabRows) tok = 0;
+                    const uint8_t* src = (const uint8_t*)embedFile.addr + (size_t)tok * embRowBytes;
+                    uint8_t* dstRow = w.inBuf[i].data() + coord * stride * elemByteSize(m.dataType);
+                    for (size_t h = 0; h < hidden; ++h) {
+                        float fv;
+                        if (cfgEmbedDtype == "fp32") { float t2; memcpy(&t2, src + h * 4, 4); fv = t2; }
+                        else { uint16_t hh; memcpy(&hh, src + h * 2, 2); fv = halfToFloat(hh); }
+                        writeFloatAsElem(dstRow + h * elemByteSize(m.dataType), m.dataType, fv);
+                    }
+                }
+                continue;
+            }
+            if (isToken) {
+                size_t axis = seqAxisOf(m);
+                size_t seqDim = m.dims.size() > axis ? m.dims[axis] : 1;
+                size_t stride = axisStride(m, (int)axis);
+                size_t total = m.bytes() / elemByteSize(m.dataType);
+                for (size_t idx = 0; idx < total; ++idx) {
+                    size_t coord = seqDim ? (idx / std::max((size_t)1, stride)) % seqDim : 0;
+                    int64_t val = ((int)coord < validCount && (int)coord < (int)toks.size()) ? toks[coord] : padToken;
+                    writeIntAt(w.inBuf[i].data(), m.dataType, idx, val);
+                }
+                continue;
+            }
+            if (isMask) {
+                size_t nd = m.dims.size();
+                size_t dQ = nd >= 4 ? m.dims[nd - 2] : (nd >= 1 ? m.dims.back() : 1);
+                size_t dK = nd >= 1 ? m.dims.back() : 1;
+                size_t rowElems = m.dims.empty() ? 1 : m.dims.back();
+                size_t total = m.bytes() / elemByteSize(m.dataType);
+                bool addMask = maskAdditive && isFloatDtype(m.dataType);
+                float negV = m.dataType == aq::kDataTypeFloat16 ? maskNegFp16 : maskNegFp32;
+                for (size_t idx = 0; idx < total; ++idx) {
+                    size_t qIdx = (dQ > 0) ? (idx / std::max((size_t)1, rowElems)) % std::max((size_t)1, dQ) : 0;
+                    size_t kIdx = rowElems ? idx % rowElems : 0;
+                    long long qAbs = startPos + (long long)qIdx;
+                    bool validQ = (long long)qIdx < validCount;
+                    bool validK = kIdx < (size_t)std::min((long long)std::max(dK, (size_t)1), (long long)(startPos + std::max(validCount, 1)));
+                    bool ok = validQ && (kIdx <= (size_t)std::max(0LL, qAbs)) && validK;
+                    if (nd <= 2) {
+                        // 2D padding mask: first validCount tokens valid, rest masked
+                        size_t col = dK ? (idx % dK) : 0;
+                        ok = col < (size_t)validCount || col < (size_t)startPos;
+                    }
+                    uint8_t* p = w.inBuf[i].data() + idx * elemByteSize(m.dataType);
+                    if (addMask) writeFloatAsElem(p, m.dataType, ok ? 0.0f : negV);
+                    else writeIntAt(w.inBuf[i].data(), m.dataType, idx, ok ? 1 : 0);
+                }
+                continue;
+            }
+            if (isPos || isCos || isSin) {
+                size_t seqDim = m.dims.empty() ? 1 : m.dims.back();
+                size_t total = m.bytes() / elemByteSize(m.dataType);
+                for (size_t idx = 0; idx < total; ++idx) {
+                    int pos = startPos + (int)(idx % std::max((size_t)1, seqDim));
+                    float v;
+                    if (isPos) v = (float)pos;
+                    else {
+                        int channel = (int)(idx % std::max((size_t)1, seqDim));
+                        int halfDim = (int)std::max((size_t)1, seqDim / 2);
+                        double freq = pow(ropeTheta, -(2.0 * (channel % halfDim)) / std::max(1, halfDim * 2));
+                        v = isCos ? (float)cos(pos * freq) : (float)sin(pos * freq);
+                    }
+                    if (isFloatDtype(m.dataType)) writeFloatAsElem(w.inBuf[i].data() + idx * elemByteSize(m.dataType), m.dataType, v);
+                    else writeIntAt(w.inBuf[i].data(), m.dataType, idx, (int64_t)v);
+                }
+                continue;
+            }
+            if (ln.find("cache_index") != std::string::npos || ln.find("write_index") != std::string::npos) {
+                size_t total = m.bytes() / elemByteSize(m.dataType);
+                for (size_t idx = 0; idx < total; ++idx) writeIntAt(w.inBuf[i].data(), m.dataType, idx, startPos);
+                continue;
+            }
+            // Persistent state input: try shared store by canonical name
+            auto it = stateStore.find(canonicalName(m.name));
+            if (it != stateStore.end() && it->second.size() == w.inBuf[i].size()) {
+                memcpy(w.inBuf[i].data(), it->second.data(), it->second.size());
+            }
+        }
+    }
+
+    void collectOutputs(WorkGraph& w) {
+        GraphInst* g = w.g;
+        for (size_t o = 0; o < g->outs.size(); ++o) {
+            if ((int)o == g->logitsIdx) continue;
+            stateStore[canonicalName(g->outs[o].name)] = w.outBuf[o];
+        }
+        // Also explicit statePairs: key = outputName -> target input name
+        for (const auto& kv : cfgStatePairs) {
+            for (size_t o = 0; o < g->outs.size(); ++o) {
+                if (g->outs[o].name != kv.first) continue;
+                std::string targetKey = canonicalName(kv.second);
+                for (size_t i = 0; i < g->ins.size(); ++i) {
+                    if (canonicalName(g->ins[i].name) == targetKey) {
+                        size_t n = std::min(w.inBuf[i].size(), w.outBuf[o].size());
+                        if (w.inBuf[i].size() == w.outBuf[o].size()) {
+                            memcpy(w.inBuf[i].data(), w.outBuf[o].data(), n);
+                        } else if (w.inBuf[i].size() > n) {
+                            // ring/scatter cache: copy rows into position slot handled on next fill via stateStore
+                        }
+                        stateStore[targetKey] = std::vector<uint8_t>(w.outBuf[o].begin(), w.outBuf[o].begin() + n);
+                    }
+                }
+            }
+        }
+    }
+
+    bool runGraphOnce(WorkGraph& w, const std::vector<int32_t>& toks, int startPos, int validCount,
+                      int& outToken, std::string& err) {
+        fillInputs(w, toks, startPos, validCount);
+        prepareTensors(w);
+        long long t0 = nowMs();
+        aq::ErrorHandle e = rt->graphExecute(w.g->handle,
+                                             w.inT.empty() ? nullptr : w.inT.data(), (uint32_t)w.inT.size(),
+                                             w.outT.empty() ? nullptr : w.outT.data(), (uint32_t)w.outT.size(),
+                                             nullptr, signalH);
+        lastExecUs = (nowMs() - t0) * 1000;
+        if (e != aq::kSuccess) {
+            if (abortFlag.load() || e == aq::kGraphErrorAborted) { err.clear(); return false; }
+            err = "graphExecute(" + w.g->name + ") 失败: " + qnnErrText(rt.get(), e);
+            return false;
+        }
+        collectOutputs(w);
+        outToken = sampleLogits(w);
+        contextUsed = std::max(contextUsed, startPos + validCount);
+        return true;
+    }
+
+    int sampleLogits(WorkGraph& w) {
+        GraphInst* g = w.g;
+        if (g->logitsIdx < 0 || w.outBuf[g->logitsIdx].empty()) return stopIds.empty() ? 248046 : stopIds[0];
+        const auto& m = g->outs[g->logitsIdx];
+        size_t vocab = m.dims.empty() ? 1 : m.dims.back();
+        if (vocab == 0) vocab = 1;
+        size_t es = elemByteSize(m.dataType);
+        size_t totalBytes = w.outBuf[g->logitsIdx].size();
+        size_t rows = totalBytes / (vocab * es);
+        if (rows == 0) rows = 1;
+        size_t row = lastValidRow;  // set by caller before sample
+        if (row >= rows) row = rows - 1;
+        const uint8_t* base = w.outBuf[g->logitsIdx].data() + row * vocab * es;
+
+        bool hasQ = (m.encDef == aq::kDefinitionDefined && m.quantEnc == aq::kQuantEncodingScaleOffset && m.scale > 0);
+        samplerScratch.resize(vocab);
+        for (size_t i = 0; i < vocab; ++i)
+            samplerScratch[i] = readElemAsFloat(base + i * es, m.dataType, m.scale, m.offset, hasQ);
+
+        // Repetition penalty over recent 64 tokens
+        if (lastRepeatPenalty != 1.0f && !recentTokens.empty()) {
+            std::set<int> seen;
+            for (int t : recentTokens) if (t >= 0 && (size_t)t < vocab) seen.insert(t);
+            for (int t : seen) {
+                float& v = samplerScratch[t];
+                v = v > 0 ? v / lastRepeatPenalty : v * lastRepeatPenalty;
+            }
+        }
+        if (lastTemp <= 0.001f) {
+            int best = 0; float bv = samplerScratch[0];
+            for (size_t i = 1; i < vocab; ++i) if (samplerScratch[i] > bv) { bv = samplerScratch[i]; best = (int)i; }
+            return best;
+        }
+        return sampleProbs(samplerScratch, lastTemp, lastTopK, lastTopP);
+    }
+
+    size_t lastValidRow = 0;
+    float lastTemp = 0.6f, lastTopP = 0.95f, lastRepeatPenalty = 1.05f;
+    int lastTopK = 20;
+
+    int sampleProbs(std::vector<float>& logits, float temp, int topK, float topP) {
+        size_t n = logits.size();
+        std::vector<int> idx(n);
+        std::iota(idx.begin(), idx.end(), 0);
+        size_t k = topK > 0 ? std::min((size_t)topK, n) : std::min((size_t)256, n);
+        if (k == 0) return 0;
+        std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return logits[a] > logits[b]; });
+        float maxL = logits[idx[0]];
+        std::vector<float> probs(k);
+        double sum = 0.0;
+        for (size_t i = 0; i < k; ++i) {
+            float l = (logits[idx[i]] - maxL) / std::max(0.05f, temp);
+            probs[i] = expf(std::max(-60.0f, l));
+            sum += probs[i];
+        }
+        if (sum <= 0.0) return idx[0];
+        for (size_t i = 0; i < k; ++i) probs[i] = (float)(probs[i] / sum);
+        std::vector<double> cdf(k, 0.0);
+        double c = 0.0;
+        size_t cutoff = k;
+        for (size_t i = 0; i < k; ++i) { c += probs[i]; cdf[i] = c; if (c >= (double)topP) { cutoff = i + 1; break; } }
+        double subSum = cdf[cutoff - 1];
+        double r = std::uniform_real_distribution<double>(0.0, subSum)(rng);
+        double acc = 0.0;
+        for (size_t i = 0; i < cutoff; ++i) { acc += probs[i]; if (acc >= r) return idx[i]; }
+        return idx[cutoff - 1];
+    }
+
+    bool isStopToken(int tok) {
+        return std::find(stopIds.begin(), stopIds.end(), tok) != stopIds.end();
+    }
+
+    bool startGeneration(const std::vector<int32_t>& tokens, int maxTokens,
+                         float temp, int topK, float topP, float repeatPenalty,
+                         std::string& err) override {
+        std::lock_guard<std::mutex> lk(opM);
+        if (graphs.empty()) { err = "graph 未初始化"; return false; }
+        if (worker.joinable()) worker.join();
+        {
+            std::lock_guard<std::mutex> slk(stateM);
+            queue.clear(); done = false; errMsg.clear(); lastStatus = 0;
+            startMs = nowMs(); firstTokMs = 0; lastTokMs = startMs;
+            promptTokens = (int)tokens.size(); genTokens = 0;
+        }
+        abortFlag.store(false);
+        recentTokens.clear();
+        lastTemp = temp; lastTopK = topK; lastTopP = topP; lastRepeatPenalty = repeatPenalty;
+        int mt = std::max(1, maxTokens);
+        worker = std::thread([this, tokens, mt]() {
+            std::string runErr;
+            int pi = prefillIdx, di = decodeIdx;
+            int pos = 0;
+            int nextTok = -1;
+            // Prefill prompt in chunks of prefill block size (or full prompt on decode graph if only one small graph)
+            if (!tokens.empty()) {
+                while (pos < (int)tokens.size() && !abortFlag.load()) {
+                    int B = std::max(1, works[pi]->g->blockLen);
+                    int n = std::min(B, (int)tokens.size() - pos);
+                    std::vector<int32_t> chunk(tokens.begin() + pos, tokens.begin() + pos + n);
+                    lastValidRow = (size_t)std::max(0, n - 1);
+                    if (!runGraphOnce(*works[pi], chunk, pos, n, nextTok, runErr)) {
+                        if (abortFlag.load()) { finishWith(1, ""); return; }
+                        finishWith(-10, runErr.empty() ? "prefill 失败" : runErr); return;
+                    }
+                    for (int t : chunk) { recentTokens.push_back(t); if (recentTokens.size() > 64) recentTokens.pop_front(); }
+                    pos += n;
+                }
+            } else {
+                // Empty prompt: feed single pad/eot token so logits are produced
+                std::vector<int32_t> dummy{(int32_t)padToken};
+                lastValidRow = 0;
+                if (!runGraphOnce(*works[di], dummy, 0, 1, nextTok, runErr)) {
+                    finishWith(abortFlag.load() ? 1 : -10, runErr); return;
+                }
+                pos = 1;
+            }
+            // Emit first sampled token if not a stop token
+            int emitted = 0;
+            if (nextTok >= 0 && !isStopToken(nextTok) && !abortFlag.load()) {
+                int32_t t = nextTok;
+                pushTokens(&t, 1);
+                ++emitted;
+            } else if (isStopToken(nextTok)) {
+                finishWith(0, ""); return;
+            }
+            // Decode steps on decode graph
+            int dBlock = std::max(1, works[di]->g->blockLen);
+            while (emitted < mt && !abortFlag.load()) {
+                std::vector<int32_t> stepInput((size_t)dBlock, padToken);
+                // Place current token at front of block
+                for (int j = 0; j < dBlock; ++j) stepInput[j] = (j == 0) ? nextTok : padToken;
+                lastValidRow = 0;
+                int sampled = -1;
+                if (!runGraphOnce(*works[di], stepInput, pos, 1, sampled, runErr)) {
+                    if (abortFlag.load()) { finishWith(1, ""); return; }
+                    finishWith(-11, runErr.empty() ? "decode 失败" : runErr); return;
+                }
+                pos += 1;
+                nextTok = sampled;
+                if (isStopToken(nextTok)) break;
+                int32_t t = nextTok;
+                pushTokens(&t, 1);
+                ++emitted;
+                recentTokens.push_back(nextTok); if (recentTokens.size() > 64) recentTokens.pop_front();
+            }
+            finishWith(abortFlag.load() ? 1 : 0, "");
+        });
+        return true;
+    }
+};
+
+std::mutex g_regMutex;
+std::map<int64_t, std::shared_ptr<EngineBase>> g_registry;
+int64_t g_nextHandle = 1;
+
+jstring jstr(JNIEnv* env, const std::string& s) { return env->NewStringUTF(s.c_str()); }
+
+std::string jstrToStd(JNIEnv* env, jstring js) {
+    if (!js) return "";
+    const char* c = env->GetStringUTFChars(js, nullptr);
+    std::string s = c ? c : "";
+    if (c) env->ReleaseStringUTFChars(js, c);
+    return s;
+}
+
+std::vector<std::string> jarrayToVec(JNIEnv* env, jobjectArray arr) {
+    std::vector<std::string> out;
+    if (!arr) return out;
+    jsize n = env->GetArrayLength(arr);
+    for (jsize i = 0; i < n; ++i) {
+        auto s = (jstring)env->GetObjectArrayElement(arr, i);
+        out.push_back(jstrToStd(env, s));
+        if (s) env->DeleteLocalRef(s);
+    }
+    return out;
+}
+
+std::string graphMetaSummaryJson(const std::vector<RawGraphInfo>& rg) {
+    std::ostringstream os;
+    os << "[";
+    for (size_t i = 0; i < rg.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"name\":" << jesc(rg[i].name) << ",\"inputs\":[";
+        for (size_t j = 0; j < rg[i].ins.size(); ++j) { if (j) os << ","; os << tensorMetaJson(rg[i].ins[j]); }
+        os << "],\"outputs\":[";
+        for (size_t j = 0; j < rg[i].outs.size(); ++j) { if (j) os << ","; os << tensorMetaJson(rg[i].outs[j]); }
+        os << "]}";
+    }
+    return os.str() + "]";
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// JNI exports: com.aibox.domain.inference.qnn.QnnNativeBridge
+// ---------------------------------------------------------------------------
+extern "C" {
+
+JNIEXPORT jboolean JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeAvailable(JNIEnv*, jobject) {
+#if defined(__aarch64__)
+    return JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeInspect(
+        JNIEnv* env, jobject, jstring jRuntimeDir, jobjectArray jBinPaths) {
+    try {
+        std::string runtimeDir = jstrToStd(env, jRuntimeDir);
+        auto bins = jarrayToVec(env, jBinPaths);
+        if (bins.empty()) return jstr(env, "{\"ok\":false,\"error\":\"没有可检查的 .bin 文件\"}");
+        std::string err;
+        auto rt = ensureRuntime(runtimeDir, runtimeDir, 75, false, false, err);
+        if (!rt) return jstr(env, "{\"ok\":false,\"error\":" + jesc(err) + "}");
+        std::vector<RawGraphInfo> merged;
+        for (const auto& b : bins) {
+            MappedFile mf;
+            if (!mf.map(b, err)) return jstr(env, "{\"ok\":false,\"error\":" + jesc(err) + "}");
+            std::vector<RawGraphInfo> part;
+            if (!readBinaryMetadata(rt.get(), mf, part, err)) {
+                return jstr(env, "{\"ok\":false,\"error\":" + jesc(b + ": " + err) + "}");
+            }
+            for (auto& g : part) {
+                auto it = std::find_if(merged.begin(), merged.end(), [&](const RawGraphInfo& x) { return x.name == g.name; });
+                if (it == merged.end()) merged.push_back(std::move(g));
+            }
+        }
+        return jstr(env, "{\"ok\":true,\"graphs\":" + graphMetaSummaryJson(merged) + "}");
+    } catch (const std::exception& e) {
+        return jstr(env, std::string("{\"ok\":false,\"error\":") + jesc(e.what()) + "}");
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeLoad(
+        JNIEnv* env, jobject, jstring jMode, jstring jRuntimeDir, jstring jSkelDir, jint jArchVer,
+        jstring jBinPathsJson, jstring jGenieJson, jstring jGraphCfgJson, jstring jEmbedPath) {
+    std::string err;
+    try {
+        std::string mode = jstrToStd(env, jMode);
+        std::string runtimeDir = jstrToStd(env, jRuntimeDir);
+        std::string skelDir = jstrToStd(env, jSkelDir);
+        int archVer = jArchVer > 0 ? jArchVer : 75;
+        std::string binJson = jstrToStd(env, jBinPathsJson);
+        Json bj = JsonParser(binJson).parse(0);
+        std::vector<std::string> bins;
+        for (const auto& x : bj.arr) if (x.type == Json::STR) bins.push_back(x.s);
+        if (bins.empty()) { setLastError("没有 context binary (.bin) 路径"); return 0; }
+
+        if (mode == "genie") {
+            auto rt = ensureRuntime(runtimeDir, skelDir, archVer, true, true, err);
+            if (!rt) { setLastError(err); return 0; }
+            auto eng = std::make_shared<GenieRunner>();
+            if (!eng->open(rt, jstrToStd(env, jGenieJson), err)) { setLastError(err); return 0; }
+            std::lock_guard<std::mutex> lk(g_regMutex);
+            int64_t h = g_nextHandle++;
+            g_registry[h] = eng;
+            setLastError("");
+            return h;
+        } else {
+            auto rt = ensureRuntime(runtimeDir, skelDir, archVer, false, true, err);
+            if (!rt) { setLastError(err); return 0; }
+            auto eng = std::make_shared<GraphRunner>();
+            std::string graphCfg = jstrToStd(env, jGraphCfgJson);
+            std::string embedPath = jstrToStd(env, jEmbedPath);
+            if (!eng->open(rt, bins[0], graphCfg, embedPath, err)) { setLastError(err); return 0; }
+            std::lock_guard<std::mutex> lk(g_regMutex);
+            int64_t h = g_nextHandle++;
+            g_registry[h] = eng;
+            setLastError("");
+            return h;
+        }
+    } catch (const std::exception& e) {
+        setLastError(std::string("nativeLoad 异常: ") + e.what());
+        return 0;
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeLastError(JNIEnv* env, jobject) {
+    return jstr(env, getLastError());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeStartGeneration(
+        JNIEnv* env, jobject, jlong handle, jintArray jTokens, jint jMaxTokens,
+        jfloat jTemp, jint jTopK, jfloat jTopP, jfloat jRepeatPenalty) {
+    std::shared_ptr<EngineBase> eng;
+    { std::lock_guard<std::mutex> lk(g_regMutex); auto it = g_registry.find(handle); if (it != g_registry.end()) eng = it->second; }
+    if (!eng) { setLastError("会话句柄无效"); return JNI_FALSE; }
+    std::vector<int32_t> tokens;
+    if (jTokens) {
+        jsize n = env->GetArrayLength(jTokens);
+        tokens.resize(n);
+        if (n > 0) {
+            jint* p = env->GetIntArrayElements(jTokens, nullptr);
+            for (jsize i = 0; i < n; ++i) tokens[i] = (int32_t)p[i];
+            env->ReleaseIntArrayElements(jTokens, p, JNI_ABORT);
+        }
+    }
+    std::string err;
+    bool ok = eng->startGeneration(tokens, jMaxTokens, jTemp, jTopK, jTopP, jRepeatPenalty, err);
+    if (!ok) setLastError(err);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativePollTokens(
+        JNIEnv* env, jobject, jlong handle, jint jTimeoutMs) {
+    std::shared_ptr<EngineBase> eng;
+    { std::lock_guard<std::mutex> lk(g_regMutex); auto it = g_registry.find(handle); if (it != g_registry.end()) eng = it->second; }
+    if (!eng) return env->NewIntArray(0);
+    std::vector<int32_t> batch;
+    {
+        std::unique_lock<std::mutex> lk(eng->stateM);
+        if (eng->queue.empty() && !eng->done && jTimeoutMs > 0) {
+            eng->cv.wait_for(lk, std::chrono::milliseconds(jTimeoutMs), [&]() { return !eng->queue.empty() || eng->done; });
+        }
+        while (!eng->queue.empty()) { batch.push_back(eng->queue.front()); eng->queue.pop_front(); }
+    }
+    jintArray arr = env->NewIntArray((jsize)batch.size());
+    if (arr && !batch.empty()) env->SetIntArrayRegion(arr, 0, (jsize)batch.size(), (const jint*)batch.data());
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeIsDone(JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<EngineBase> eng;
+    { std::lock_guard<std::mutex> lk(g_regMutex); auto it = g_registry.find(handle); if (it != g_registry.end()) eng = it->second; }
+    if (!eng) return JNI_TRUE;
+    std::lock_guard<std::mutex> lk(eng->stateM);
+    return eng->done ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeInterrupt(JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<EngineBase> eng;
+    { std::lock_guard<std::mutex> lk(g_regMutex); auto it = g_registry.find(handle); if (it != g_registry.end()) eng = it->second; }
+    if (!eng) return;
+    eng->abortFlag.store(true);
+    eng->interruptImpl();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeReset(JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<EngineBase> eng;
+    { std::lock_guard<std::mutex> lk(g_regMutex); auto it = g_registry.find(handle); if (it != g_registry.end()) eng = it->second; }
+    if (!eng) return JNI_FALSE;
+    eng->stopWorker();
+    if (auto gr = std::dynamic_pointer_cast<GenieRunner>(eng)) return gr->resetDialog() ? JNI_TRUE : JNI_FALSE;
+    if (auto qr = std::dynamic_pointer_cast<GraphRunner>(eng)) { qr->resetState(); return JNI_TRUE; }
+    return JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeStatsJson(JNIEnv* env, jobject, jlong handle) {
+    std::shared_ptr<EngineBase> eng;
+    { std::lock_guard<std::mutex> lk(g_regMutex); auto it = g_registry.find(handle); if (it != g_registry.end()) eng = it->second; }
+    if (!eng) return jstr(env, "{}");
+    return jstr(env, eng->statsJson());
+}
+
+JNIEXPORT void JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeClose(JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<EngineBase> eng;
+    {
+        std::lock_guard<std::mutex> lk(g_regMutex);
+        auto it = g_registry.find(handle);
+        if (it == g_registry.end()) return;
+        eng = it->second;
+        g_registry.erase(it);
+    }
+    eng->shutdown();
+}
+
+}  // extern "C"

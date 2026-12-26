@@ -328,6 +328,11 @@ fun ModelsScreen(
             // 生图分组本期不接管线，按共识隐藏：不做就别占版面、不暴露内部排期说明。
             // 保留 isImage 的数据（编辑页仍可存 kind=image），只是不在主列表渲染。
 
+            // ===== QNN (HTP AOT) 运行时与模型包面板 =====
+            item(key = "qnn_panel") {
+                QnnPanelCard(vm = vm)
+            }
+
             // ===== Section 1: 本地 LLM（已下载模型）=====
             item(key = "header_local") {
                 SectionHeader(

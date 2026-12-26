@@ -51,6 +51,7 @@ class V1BackendAdapter(
                 BackendType.VULKAN -> add(BackendFeature.VULKAN_GPU)
                 BackendType.NPU -> add(BackendFeature.HEXAGON_NPU)
                 BackendType.OPENCL -> add(BackendFeature.OPENCL_GPU)
+                BackendType.QNN -> add(BackendFeature.HEXAGON_NPU)
             }
         }.toList()
 

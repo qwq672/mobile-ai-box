@@ -19,6 +19,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -1272,6 +1275,7 @@ private fun BackendSelector(
             BackendType.VULKAN -> ui.vulkanAvailable
             BackendType.NPU -> ui.npuAvailable
             BackendType.OPENCL -> ui.openclAvailable
+            BackendType.QNN -> ui.qnnAvailable
         }
         Triple(b, enabled, b.displayNameZh)
     }
@@ -1284,18 +1288,28 @@ private fun BackendSelector(
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface
         )
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            opts.forEachIndexed { i, (b, enabled, label) ->
-                SegmentedButton(
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            opts.forEach { (b, enabled, label) ->
+                FilterChip(
                     selected = selected == b,
                     onClick = { if (enabled) onSelect(b) },
                     enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(i, opts.size)
-                ) {
-                    val suffix = if (!enabled) " · N/A" else ""
-                    Text(label + suffix)
-                }
+                    label = { Text(label + if (!enabled) " · N/A" else "") }
+                )
             }
+        }
+        if (selected == BackendType.QNN) {
+            Text(
+                "QNN (HTP AOT) 需在「模型」页顶部 QNN 面板准备运行时与已导入的 .bin 模型包",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.SansSerif
+            )
         }
     }
 }

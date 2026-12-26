@@ -7,12 +7,14 @@ package com.aibox.domain.inference
  * - VULKAN：GPU 通用计算，兼容性最好。
  * - NPU：ggml-hexagon，高通 Hexagon HTP。
  * - OPENCL：旧 GPU fallback。
+ * - QNN：高通 AI Runtime (QAIRT) HTP AOT context binary，区别于 ggml-hexagon 的 NPU。
  */
 enum class BackendType(val id: String, val displayNameZh: String, val displayNameEn: String) {
     CPU    ("cpu",     "CPU",          "CPU"),
     VULKAN ("vulkan",  "Vulkan (GPU)", "Vulkan (GPU)"),
     NPU    ("npu",     "NPU (Hexagon)", "NPU (Hexagon)"),
-    OPENCL ("opencl",  "OpenCL (GPU)", "OpenCL (GPU)");
+    OPENCL ("opencl",  "OpenCL (GPU)", "OpenCL (GPU)"),
+    QNN    ("qnn",     "QNN (HTP AOT)", "QNN (HTP AOT)");
 
     companion object {
         fun fromId(id: String?): BackendType = entries.firstOrNull { it.id == id } ?: CPU

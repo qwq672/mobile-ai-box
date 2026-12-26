@@ -1,0 +1,333 @@
+package com.aibox.ui.models
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aibox.domain.inference.qnn.QnnModelBundle
+import com.aibox.domain.inference.qnn.QnnRuntimeManager
+
+/**
+ * 模型页的 QNN（HTP AOT）管理卡片。
+ * 遵循纸感与单色线性图标规范：surfaceContainerLow、零 elevation、FilterChip 横向滚动、无装饰 emoji。
+ */
+@Composable
+fun QnnPanelCard(vm: ModelsViewModel) {
+    val qnn by vm.qnn.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+
+    val pickRuntimeZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { vm.qnnImportRuntimeZip(it) }
+    }
+    val pickRuntimeTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let { vm.qnnImportRuntimeTree(it) }
+    }
+    val pickModelTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let { vm.qnnImportModelTree(it) }
+    }
+    val pickModelZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { vm.qnnImportModelZip(it) }
+    }
+    val pickSingleBin = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { vm.qnnImportSingleBin(it) }
+    }
+    val pickTokenizer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { vm.qnnAttachTokenizer(it) }
+    }
+    val pickInspectBins = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) vm.qnnInspectPickedFiles(uris)
+    }
+
+    val qnnModelCount = ui.models.count { QnnModelBundle.isQnnBundleModel(it.filePath) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.Memory,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "QNN · HTP AOT 推理",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    if (qnn.runtimeReady) "v${qnn.arch} 运行时就绪" else "v${qnn.arch} 运行时未安装",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                "支持 Qwen3.5-2B W8A16 的 v75 AOT context binary（.bin 分片）。运行时不打进 APK：" +
+                    "一键按 HTTP Range 从 QAIRT ${QnnRuntimeManager.VERSION} 官方包只抽取所需 7 个 .so（约 31MB 网络传输，SHA-256 校验）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Arch 选择（横向滚动）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QnnRuntimeManager.SUPPORTED_ARCHS.forEach { a ->
+                    val label = when (a) {
+                        75 -> "v75 (8 Gen 3)"
+                        79 -> "v79 (8 Elite)"
+                        73 -> "v73 (8 Gen 2)"
+                        81 -> "v81"
+                        69 -> "v69"
+                        else -> "v$a"
+                    }
+                    FilterChip(
+                        selected = qnn.arch == a,
+                        onClick = { vm.qnnSelectArch(a) },
+                        enabled = !qnn.busy,
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            if (qnn.busy || qnn.progress in 1..99) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { (qnn.progress.coerceIn(0, 100) / 100f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (qnn.stage.isNotBlank()) {
+                        Text(
+                            "${qnn.stage} · ${qnn.progress}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 运行时导入按钮
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { vm.qnnDownloadRuntime() },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("在线下载运行时", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { pickRuntimeZip.launch(arrayOf("*/*")) },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("本地 ZIP 导入", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickRuntimeTree.launch(null) },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("从 SDK 解压目录导入运行时", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Text("导入已编译模型包", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                "推荐选模型输出目录：自动收拢所有 context .bin 分片（按分片序号排序）+ tokenizer.json / genie_config.json。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickModelTree.launch(null) },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("导入模型目录", style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(
+                    onClick = { pickModelZip.launch(arrayOf("*/*")) },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("导入模型 ZIP", style = MaterialTheme.typography.labelMedium) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickSingleBin.launch(arrayOf("*/*")) },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("导入单个 .bin", style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(
+                    onClick = { pickTokenizer.launch(arrayOf("application/json", "*/*")) },
+                    enabled = !qnn.busy && qnn.targetModelPath != null,
+                    modifier = Modifier.weight(1f)
+                ) { Text("补充分词器", style = MaterialTheme.typography.labelMedium) }
+            }
+
+            // 执行模式 chips（横向滚动）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "auto" to "模式: 自动(Genie优先)",
+                    "genie" to "模式: Genie",
+                    "graph" to "模式: 原生Graph"
+                ).forEach { (id, label) ->
+                    FilterChip(
+                        selected = qnn.mode == id,
+                        onClick = { vm.qnnSetMode(id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("HTP Burst 性能扩展", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        "开启时注入 perf_profile=burst；如遇发热或电压报错可关闭",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = qnn.burst, onCheckedChange = { vm.qnnSetBurst(it) })
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 图签名 inspect
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickInspectBins.launch(arrayOf("*/*")) },
+                    enabled = !qnn.busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("查看 .bin 图签名", style = MaterialTheme.typography.labelMedium)
+                }
+                if (qnn.targetModelPath != null) {
+                    OutlinedButton(
+                        onClick = { vm.qnnInspectBundle(qnn.targetModelPath!!) },
+                        enabled = !qnn.busy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("已导入模型签名", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(
+                    Icons.Outlined.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    buildString {
+                        append("已导入 ").append(qnnModelCount).append(" 个 QNN 模型包。")
+                        append("在下方「本地 LLM」列表点「加载」即自动使用 QNN 后端（首次反序列化较慢，超时上限 300s）。")
+                        append("若对话报错，把报错文本或「图签名 JSON」发回即可精确适配。")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    if (qnn.inspectDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissQnnInspect() },
+            title = { Text("QNN 图签名诊断") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        qnn.inspectPretty,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.SansSerif,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(qnn.inspectRaw)) }) {
+                    Text("复制 JSON")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissQnnInspect() }) {
+                    Text("关闭")
+                }
+            }
+        )
+    }
+}

@@ -6,6 +6,7 @@ import com.aibox.data.db.AppDatabase
 import com.aibox.data.db.ModelEntity
 import com.aibox.data.model.ModelInfo
 import com.aibox.util.FileUtils
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -37,12 +38,20 @@ class ModelRepository(private val context: Context) {
     }
 
     /** 注册一个已下载好的本地文件 */
-    suspend fun registerDownloaded(filePath: String, name: String): ModelInfo {
+    suspend fun registerDownloaded(
+        filePath: String,
+        name: String,
+        quant: String? = null,
+        arch: String? = null,
+        sizeMbOverride: Long? = null
+    ): ModelInfo {
         val file = java.io.File(filePath)
         val info = ModelInfo(
             name = name,
             filePath = file.absolutePath,
-            sizeMb = FileUtils.fileSizeMb(file)
+            sizeMb = sizeMbOverride ?: FileUtils.fileSizeMb(file),
+            quant = quant,
+            arch = arch
         )
         val id = dao.upsert(info.toEntity(id = 0))
         return info.copy(id = id)
@@ -50,7 +59,15 @@ class ModelRepository(private val context: Context) {
 
     suspend fun delete(info: ModelInfo) {
         val file = java.io.File(info.filePath)
-        if (file.exists()) file.delete()
+        val parent = file.parentFile
+        if (com.aibox.domain.inference.qnn.QnnModelBundle.isQnnBundleModel(info.filePath) &&
+            parent != null && parent.canonicalPath.startsWith(File(context.filesDir, "qnn_models").canonicalPath)
+        ) {
+            // QNN 模型包是多分片 + 配置目录，整体清理（仅限 filesDir/qnn_models 内）
+            parent.deleteRecursively()
+        } else if (file.exists()) {
+            file.delete()
+        }
         dao.delete(info.toEntity())
     }
 

@@ -4,6 +4,9 @@ import android.util.Log
 import com.aibox.infra.jni.NativeBridge
 import com.aibox.util.CpuInfo
 import com.aibox.util.ThermalMonitor
+import com.aibox.domain.inference.qnn.QnnHtpBackend
+import com.aibox.domain.inference.qnn.QnnModelBundle
+import com.aibox.domain.inference.qnn.QnnNativeBridge
 import com.aibox.util.log.LogSystem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -135,6 +138,8 @@ class InferenceEngine(
      * 加载失败时按顺序尝试下一个。
      */
     private fun fallbackChain(userChoice: BackendType): List<BackendType> {
+        // QNN AOT 是显式后端选择，绝不静默回退到 llama.cpp 掩盖真实错误
+        if (userChoice == BackendType.QNN) return listOf(BackendType.QNN)
         val chain = LinkedHashSet<BackendType>()
         chain.add(userChoice)
         // 按用户要求的顺序：NPU → Vulkan → OpenCL → CPU
@@ -149,8 +154,10 @@ class InferenceEngine(
     suspend fun loadModel(modelPath: String, config: InferenceConfig): Result<Unit> = withContext(Dispatchers.Default) {
         mutex.withLock {
             runCatching {
-                val tuned = thermalGovernor.tuneConfig(config)
-                val chain = fallbackChain(config.backend)
+                val isQnnBundle = QnnModelBundle.isQnnBundleModel(modelPath)
+                val loadConfig = if (isQnnBundle) config.copy(backend = BackendType.QNN) else config
+                val tuned = thermalGovernor.tuneConfig(loadConfig)
+                val chain = fallbackChain(tuned.backend)
                 LogSystem.info("aibox.inference.engine", "InferenceEngine: loadModel ${modelPath.substringAfterLast('/')} chain=$chain")
 
                 // 加载前内存预检：放不下就直接给可读原因，而不是等系统 OOM kill
@@ -195,7 +202,8 @@ class InferenceEngine(
                             if (!ok) {
                                 // 原生层的真实失败原因（Vulkan 设备初始化异常等）在这里带出来，
                                 // 否则用户只看到「闪退」而没有任何线索
-                                val nativeErr = runCatching { nativeBridge.nativeLastError() }.getOrDefault("")
+                                val qnnErr = (backend as? QnnHtpBackend)?.lastError
+                                val nativeErr = qnnErr?.takeIf { it.isNotBlank() } ?: runCatching { nativeBridge.nativeLastError() }.getOrDefault("")
                                 error("load() returned false" + if (nativeErr.isNotBlank()) ": $nativeErr" else "")
                             }
                             loadedBackend = backend
@@ -433,6 +441,7 @@ class InferenceEngine(
         BackendType.VULKAN -> VulkanBackend(nativeBridge, memoryOptimizer, thermalGovernor, cpuInfo)
         BackendType.NPU    -> NpuBackend(nativeBridge, memoryOptimizer, thermalGovernor, cpuInfo, appContext)
         BackendType.OPENCL -> OpenClBackend(nativeBridge, memoryOptimizer, thermalGovernor, cpuInfo)
+        BackendType.QNN    -> QnnHtpBackend(appContext)
     }
 
     /**
@@ -465,6 +474,7 @@ class InferenceEngine(
             hasSkel && nativeBridge.npuAvailable()
         }.getOrDefault(false)
         BackendType.OPENCL -> runCatching { nativeBridge.openclAvailable() }.getOrDefault(false)
+        BackendType.QNN    -> appContext != null && runCatching { QnnNativeBridge.isAvailable() }.getOrDefault(false)
     }
 }
 

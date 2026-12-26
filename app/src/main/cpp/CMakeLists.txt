@@ -161,3 +161,22 @@ target_compile_options(aibox_sdcpp PRIVATE
 target_link_options(aibox_sdcpp PRIVATE
     -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-s
 )
+
+# ============================================================
+# QNN / Genie AOT 推理桥 (独立库 libaibox_qnn.so)
+# - 运行时 dlopen 用户按需下载/导入的 QAIRT 库，编译期零专有依赖
+# - 不打包任何 Qualcomm .so / 头文件进 APK
+# ============================================================
+add_library(aibox_qnn SHARED
+    qnn/qnn_bridge.cpp
+)
+target_include_directories(aibox_qnn PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/qnn
+)
+target_link_libraries(aibox_qnn PRIVATE ${LOG_LIB} dl)
+target_compile_options(aibox_qnn PRIVATE
+    -O3 -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections
+)
+target_link_options(aibox_qnn PRIVATE
+    -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-s
+)

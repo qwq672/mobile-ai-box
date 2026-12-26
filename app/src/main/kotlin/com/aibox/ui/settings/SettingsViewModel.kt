@@ -77,6 +77,7 @@ class SettingsViewModel : ViewModel() {
         val vulkanAvailable: Boolean = false,
         val npuAvailable: Boolean = false,
         val openclAvailable: Boolean = false,
+        val qnnAvailable: Boolean = false,
         // 云端模型（OpenAI 兼容）
         val cloudEnabled: Boolean = false,
         val cloudBaseUrl: String = com.aibox.domain.cloud.CloudConfig.DEFAULT_BASE_URL,
@@ -266,7 +267,8 @@ class SettingsViewModel : ViewModel() {
             _ui.value = _ui.value.copy(
                 vulkanAvailable = v,
                 npuAvailable    = n,
-                openclAvailable = o
+                openclAvailable = o,
+                qnnAvailable = com.aibox.domain.inference.qnn.QnnNativeBridge.isAvailable()
             )
         }
     }
@@ -305,6 +307,7 @@ class SettingsViewModel : ViewModel() {
         val target = when (kind) {
             "gpu" -> if (cfg.gpuUseVulkan) BackendType.VULKAN else BackendType.OPENCL
             "npu" -> BackendType.NPU
+            "qnn" -> BackendType.QNN
             else -> BackendType.CPU
         }
         update(cfg.copy(backend = target))

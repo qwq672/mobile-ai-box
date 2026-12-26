@@ -415,7 +415,7 @@ class AutoTuneViewModel : ViewModel() {
                     val note = buildString {
                         append("静态推荐（未实测）：")
                         append(when (type) {
-                            BackendType.NPU -> "Hexagon 主要跑 HTP，CPU 侧 1 线程喂数据即可"
+                            BackendType.NPU, BackendType.QNN -> "Hexagon/QNN 主要跑 HTP，CPU 侧 1 线程喂数据即可"
                             BackendType.VULKAN, BackendType.OPENCL -> "GPU 后端 2 线程喂数据足够，更多线程反而抢资源"
                             BackendType.CPU -> "CPU 后端用大核数（$big），封顶 4 避免小核拖慢+发烫"
                         })
@@ -452,7 +452,7 @@ class AutoTuneViewModel : ViewModel() {
                         append("${best.backend} · 线程 ${best.threads ?: "自动"} · KV ${best.kv} · batch ${best.batch} · 上下文 ${best.context}\n")
                         val type = backendTypeOf(best.backend)
                         append(when (type) {
-                            BackendType.NPU -> "NPU/Hexagon：CPU 线程越少越好，主要负载在 HTP。"
+                            BackendType.NPU, BackendType.QNN -> "NPU/QNN：CPU 线程越少越好，主要负载在 HTP。"
                             BackendType.VULKAN, BackendType.OPENCL -> "GPU：2 线程喂数据，避免抢占渲染/系统资源。"
                             BackendType.CPU -> "CPU：用大核（$big 核）并封顶 4，避免小核拖慢与发烫。"
                         })
@@ -490,7 +490,7 @@ class AutoTuneViewModel : ViewModel() {
      * - CPU：大核数，封顶 4（超过大核数会用到小核，拖慢且更烫）
      */
     private fun recommendedThreads(type: BackendType, bigCores: Int): Int = when (type) {
-        BackendType.NPU -> 1
+        BackendType.NPU, BackendType.QNN -> 1
         BackendType.VULKAN, BackendType.OPENCL -> 2
         BackendType.CPU -> bigCores.coerceIn(2, 4)
     }

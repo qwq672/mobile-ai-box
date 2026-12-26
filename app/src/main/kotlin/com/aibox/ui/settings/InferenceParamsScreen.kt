@@ -54,6 +54,7 @@ fun InferenceParamsScreen(
     val backendKind = when (cfg.backend) {
         BackendType.VULKAN, BackendType.OPENCL -> "gpu"
         BackendType.NPU -> "npu"
+        BackendType.QNN -> "qnn"
         else -> "cpu"
     }
 
@@ -83,7 +84,8 @@ fun InferenceParamsScreen(
                     listOf(
                         "cpu" to "CPU",
                         "gpu" to "GPU",
-                        "npu" to "NPU"
+                        "npu" to "NPU",
+                        "qnn" to "QNN"
                     ).forEach { (id, label) ->
                         FilterChip(
                             selected = backendKind == id,
@@ -97,6 +99,7 @@ fun InferenceParamsScreen(
                     when (backendKind) {
                         "gpu" -> if (gpuEnabled) "GPU 可用" else "当前 GPU 后端不可用，会自动回退到 CPU"
                         "npu" -> if (ui.npuAvailable) "NPU 可用" else "NPU 需要 Hexagon 专用安装包"
+                        "qnn" -> "QNN (HTP AOT) · 运行时与模型包请到「模型」页 QNN 面板准备"
                         else -> "CPU 兼容性最好，速度取决于大核与内存带宽"
                     },
                     style = MaterialTheme.typography.labelSmall,

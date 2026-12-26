@@ -11,6 +11,10 @@ import com.aibox.domain.inference.InferenceConfigV2
 import com.aibox.domain.inference.InferenceEngine
 import com.aibox.domain.inference.LoadedModel
 import com.aibox.domain.inference.ModelFormatRouter
+import com.aibox.domain.inference.qnn.QnnModelBundle
+import com.aibox.domain.inference.qnn.QnnNativeBridge
+import com.aibox.domain.inference.qnn.QnnRuntimeManager
+import com.aibox.domain.inference.qnn.QnnHtpBackend
 import com.aibox.util.log.LogSystem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,6 +196,11 @@ class ModelsViewModel : ViewModel() {
             }
             try {
                 com.aibox.util.task.TaskCenter.progress(loadTaskId, 20)
+                val isQnn = com.aibox.domain.inference.qnn.QnnModelBundle.isQnnBundleModel(m.filePath)
+                if (isQnn) {
+                    LogSystem.info("aibox.ui.models", "ModelsVM: QNN bundle detected, forcing BackendType.QNN")
+                    loadV1(m, loadedConfig.copy(backend = com.aibox.domain.inference.BackendType.QNN), id)
+                } else {
                 val route = ModelFormatRouter.route(
                     m.filePath,
                     container.backendManager.listActive()
@@ -210,6 +219,7 @@ class ModelsViewModel : ViewModel() {
                         _ui.value = _ui.value.copy(error = route.reason)
                     }
                 }
+                }
             } catch (t: Throwable) {
                 LogSystem.error("aibox.ui.models", "ModelsViewModel: activate threw", t)
                 _ui.value = _ui.value.copy(error = "加载异常: ${t.message}")
@@ -227,7 +237,10 @@ class ModelsViewModel : ViewModel() {
     private suspend fun loadV1(m: ModelInfo, config: InferenceConfig, id: Long) {
         try {
             com.aibox.util.task.TaskCenter.progress(loadTaskId, 55)
-            withTimeoutOrNull(90_000L) { engine.loadModel(m.filePath, config) }
+            val isQnn = config.backend == com.aibox.domain.inference.BackendType.QNN ||
+                com.aibox.domain.inference.qnn.QnnModelBundle.isQnnBundleModel(m.filePath)
+            val timeoutMs = if (isQnn) 300_000L else 90_000L
+            withTimeoutOrNull(timeoutMs) { engine.loadModel(m.filePath, config) }
                 ?.onSuccess {
                     if (loadCancelRequested) {
                         // 用户在加载期间点了取消：卸载刚加载的模型，不激活、不提示。
@@ -246,9 +259,13 @@ class ModelsViewModel : ViewModel() {
                     _ui.value = _ui.value.copy(error = "加载失败: ${it.message}")
                 }
                 ?: run {
-                    LogSystem.error("aibox.ui.models", "ModelsVM: V1 load timeout 90s")
+                    LogSystem.error("aibox.ui.models", "ModelsVM: V1 load timeout ${timeoutMs}ms")
                     try { engine.unload() } catch (_: Throwable) {}
-                    _ui.value = _ui.value.copy(error = "加载超时(90s),模型可能过大或后端初始化失败,请尝试切到 CPU 后端或减小上下文")
+                    _ui.value = _ui.value.copy(
+                        error = if (isQnn)
+                            "QNN 模型加载超时(300s)：HTP 反序列化 context binary 失败或卡住，请查看日志并用 QNN 面板的「查看 .bin 图签名」核对产物"
+                        else "加载超时(90s),模型可能过大或后端初始化失败,请尝试切到 CPU 后端或减小上下文"
+                    )
                 }
         } catch (t: Throwable) {
             _ui.value = _ui.value.copy(error = "V1 加载异常: ${t.message}")
@@ -412,6 +429,227 @@ class ModelsViewModel : ViewModel() {
             runCatching { repo.rename(m.id, newName) }
                 .onFailure { LogSystem.error("aibox.ui.models", "rename failed", it) }
         }
+    }
+
+
+    // ================= QNN (HTP AOT) 运行时与模型包管理 =================
+
+    data class QnnUiState(
+        val arch: Int = QnnRuntimeManager.DEFAULT_ARCH,
+        val runtimeReady: Boolean = false,
+        val inspectReady: Boolean = false,
+        val mode: String = "auto",
+        val burst: Boolean = true,
+        val busy: Boolean = false,
+        val progress: Int = 0,
+        val stage: String = "",
+        val targetModelPath: String? = null,
+        val inspectDialogVisible: Boolean = false,
+        val inspectTitle: String = "",
+        val inspectPretty: String = "",
+        val inspectRaw: String = ""
+    )
+
+    private val _qnn = MutableStateFlow(QnnUiState())
+    val qnn: StateFlow<QnnUiState> = _qnn.asStateFlow()
+
+    init {
+        refreshQnnStatus()
+    }
+
+    fun refreshQnnStatus() {
+        val app = AIBoxApp.instance.applicationContext
+        val mgr = QnnRuntimeManager.get(app)
+        val prefs = QnnHtpBackend.prefs(app)
+        val arch = prefs.getInt(QnnHtpBackend.KEY_ARCH, QnnRuntimeManager.DEFAULT_ARCH)
+        val qnnModels = _ui.value.models.filter { QnnModelBundle.isQnnBundleModel(it.filePath) }
+        val prevTarget = _qnn.value.targetModelPath
+        val target = prevTarget?.takeIf { p -> qnnModels.any { it.filePath == p } }
+            ?: qnnModels.firstOrNull()?.filePath
+        _qnn.value = _qnn.value.copy(
+            arch = arch,
+            runtimeReady = mgr.isReady(arch),
+            inspectReady = mgr.isInspectRuntimeReady(arch),
+            mode = prefs.getString(QnnHtpBackend.KEY_MODE, "auto") ?: "auto",
+            burst = prefs.getBoolean(QnnHtpBackend.KEY_BURST, true),
+            targetModelPath = target
+        )
+    }
+
+    private fun updateQnnProgress(pct: Int, stage: String) {
+        _qnn.value = _qnn.value.copy(progress = pct, stage = stage)
+    }
+
+    fun qnnSelectArch(arch: Int) {
+        val app = AIBoxApp.instance.applicationContext
+        QnnHtpBackend.prefs(app).edit().putInt(QnnHtpBackend.KEY_ARCH, arch).apply()
+        refreshQnnStatus()
+    }
+
+    fun qnnSetMode(mode: String) {
+        val app = AIBoxApp.instance.applicationContext
+        QnnHtpBackend.prefs(app).edit().putString(QnnHtpBackend.KEY_MODE, mode).apply()
+        refreshQnnStatus()
+    }
+
+    fun qnnSetBurst(on: Boolean) {
+        val app = AIBoxApp.instance.applicationContext
+        QnnHtpBackend.prefs(app).edit().putBoolean(QnnHtpBackend.KEY_BURST, on).apply()
+        refreshQnnStatus()
+    }
+
+    private fun launchQnnTask(label: String, block: suspend (QnnRuntimeManager, QnnModelBundle, Int) -> Unit) {
+        if (_qnn.value.busy) return
+        viewModelScope.launch {
+            val app = AIBoxApp.instance.applicationContext
+            val mgr = QnnRuntimeManager.get(app)
+            val bundle = QnnModelBundle(app)
+            val arch = _qnn.value.arch
+            _qnn.value = _qnn.value.copy(busy = true, progress = 0, stage = label)
+            try {
+                block(mgr, bundle, arch)
+                refreshQnnStatus()
+                com.aibox.util.notify.InAppNotifier.show(label)
+            } catch (t: Throwable) {
+                LogSystem.error("aibox.ui.models", "QNN task failed: $label", t)
+                _ui.value = _ui.value.copy(error = "$label 失败：${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                _qnn.value = _qnn.value.copy(busy = false, stage = "")
+            }
+        }
+    }
+
+    fun qnnDownloadRuntime() {
+        val arch = _qnn.value.arch
+        launchQnnTask("QNN 运行时就绪 (v$arch)") { mgr, _, _ ->
+            mgr.downloadFromOfficialZip(arch) { p, s -> updateQnnProgress(p, s) }
+        }
+    }
+
+    fun qnnImportRuntimeZip(uri: Uri) {
+        val arch = _qnn.value.arch
+        launchQnnTask("QNN 运行时导入完成") { mgr, _, _ ->
+            mgr.importFromZipUri(uri, arch) { p, s -> updateQnnProgress(p, s) }
+        }
+    }
+
+    fun qnnImportRuntimeTree(treeUri: Uri) {
+        val arch = _qnn.value.arch
+        launchQnnTask("QNN 运行时目录导入完成") { mgr, _, _ ->
+            mgr.importFromTreeUri(treeUri, arch) { p, s -> updateQnnProgress(p, s) }
+        }
+    }
+
+    fun qnnImportModelTree(treeUri: Uri) {
+        launchQnnTask("QNN 模型包导入完成") { _, bundle, _ ->
+            val m = bundle.importFromTree(treeUri, repo) { p, s -> updateQnnProgress(p, s) }
+            _qnn.value = _qnn.value.copy(targetModelPath = m.filePath)
+        }
+    }
+
+    fun qnnImportModelZip(uri: Uri) {
+        launchQnnTask("QNN 模型 ZIP 导入完成") { _, bundle, _ ->
+            val m = bundle.importFromZip(uri, repo) { p, s -> updateQnnProgress(p, s) }
+            _qnn.value = _qnn.value.copy(targetModelPath = m.filePath)
+        }
+    }
+
+    fun qnnImportSingleBin(uri: Uri) {
+        launchQnnTask("QNN .bin 导入完成") { _, bundle, _ ->
+            val m = bundle.importSingleBin(uri, repo) { p, s -> updateQnnProgress(p, s) }
+            _qnn.value = _qnn.value.copy(targetModelPath = m.filePath)
+        }
+    }
+
+    fun qnnAttachTokenizer(uri: Uri) {
+        val target = _qnn.value.targetModelPath ?: run {
+            _ui.value = _ui.value.copy(error = "请先导入一个 QNN 模型包，再为其补充 tokenizer.json")
+            return
+        }
+        launchQnnTask("tokenizer.json 已更新") { _, bundle, _ ->
+            bundle.attachTokenizer(target, uri)
+        }
+    }
+
+    fun qnnInspectBundle(modelPath: String) {
+        launchQnnTask("图签名读取完成") { mgr, bundle, arch ->
+            val info = bundle.resolve(modelPath)
+            val paths = info.bins.map { it.absolutePath }.toTypedArray()
+            runInspect(mgr, arch, paths, info.bins.first().parentFile?.name ?: "QNN 模型")
+        }
+    }
+
+    fun qnnInspectPickedFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        launchQnnTask("图签名读取完成") { mgr, _, arch ->
+            val app = AIBoxApp.instance.applicationContext
+            if (!mgr.isInspectRuntimeReady(arch)) {
+                throw IllegalStateException("查看图签名需要运行时的 libQnnSystem.so。请先点上方「在线下载运行时」或「本地 ZIP / 目录导入」。")
+            }
+            val cacheDir = File(AIBoxApp.instance.cacheDir, "qnn_inspect").apply { mkdirs() }
+            cacheDir.listFiles()?.forEach { it.delete() }
+            val localPaths = ArrayList<String>()
+            uris.take(32).forEachIndexed { idx, uri ->
+                val name = com.aibox.domain.inference.qnn.SafUtils.queryDisplayName(app, uri, "model_$idx.bin")
+                val clean = if (name.endsWith(".bin")) name else "$name.bin"
+                val dest = File(cacheDir, "${idx}_$clean")
+                com.aibox.domain.inference.qnn.SafUtils.copyUriToFile(app, uri, dest)
+                localPaths.add(dest.absolutePath)
+            }
+            runInspect(mgr, arch, localPaths.toTypedArray(), localPaths.first().let { File(it).name })
+        }
+    }
+
+    private fun runInspect(mgr: QnnRuntimeManager, arch: Int, binPaths: Array<String>, label: String) {
+        val raw = QnnNativeBridge.safeInspect(mgr.runtimeDir(arch).absolutePath, binPaths)
+        val obj = org.json.JSONObject(raw)
+        val ok = obj.optBoolean("ok", false)
+        val prettyRaw = obj.toString(2)
+        val prettyText = if (!ok) {
+            "读取失败：${obj.optString("error")}"
+        } else {
+            buildString {
+                val graphs = obj.optJSONArray("graphs")
+                val n = graphs?.length() ?: 0
+                append("文件：").append(label).append("\n")
+                append("共 ").append(n).append(" 个 graph\n\n")
+                if (graphs != null) {
+                    val limit = minOf(n, 16)
+                    for (i in 0 until limit) {
+                        val g = graphs.optJSONObject(i) ?: continue
+                        append("【").append(g.optString("name")).append("】\n")
+                        val ins = g.optJSONArray("inputs")
+                        val outs = g.optJSONArray("outputs")
+                        append("  输入(").append(ins?.length() ?: 0).append("):\n")
+                        if (ins != null) {
+                            for (j in 0 until minOf(ins.length(), 40)) {
+                                append("    - ").append(ins.optJSONObject(j)?.optString("name")).append("\n")
+                            }
+                            if (ins.length() > 40) append("    …（其余 ").append(ins.length() - 40).append(" 个见完整 JSON）\n")
+                        }
+                        append("  输出(").append(outs?.length() ?: 0).append("):\n")
+                        if (outs != null) {
+                            for (j in 0 until minOf(outs.length(), 20)) {
+                                append("    - ").append(outs.optJSONObject(j)?.optString("name")).append("\n")
+                            }
+                            if (outs.length() > 20) append("    …\n")
+                        }
+                        append("\n")
+                    }
+                    if (n > limit) append("（其余 ").append(n - limit).append(" 个 graph 请点击「复制 JSON」查看）\n")
+                }
+            }
+        }
+        _qnn.value = _qnn.value.copy(
+            inspectDialogVisible = true,
+            inspectTitle = label,
+            inspectPretty = prettyText,
+            inspectRaw = prettyRaw
+        )
+    }
+
+    fun dismissQnnInspect() {
+        _qnn.value = _qnn.value.copy(inspectDialogVisible = false)
     }
 
     /** 清除错误提示 */
