@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.aibox.data.model.ChatAttachment
+import com.aibox.domain.linux.LinuxRuntimeProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -16,7 +17,7 @@ import java.util.UUID
 object AttachmentStore {
 
     private const val MAX_IMAGE_BYTES = 16L * 1024 * 1024
-    private const val MAX_FILE_BYTES = 32L * 1024 * 1024
+    private const val MAX_FILE_BYTES = 64L * 1024 * 1024
     private const val MAX_TEXT_CHARS = 24000
 
     sealed interface Result {
@@ -27,7 +28,7 @@ object AttachmentStore {
     private fun attachmentsDir(context: Context): File =
         File(context.filesDir, "attachments").apply { if (!exists()) mkdirs() }
 
-    /** 导入图片（相册 / 相机）。 */
+    /** 导入图片（相册 / 相机）：存应用附件库的同时复制一份到 Linux 工作区 uploads/。 */
     suspend fun importImage(context: Context, uri: Uri): Result = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
@@ -39,71 +40,101 @@ object AttachmentStore {
                 else -> "jpg"
             }
             val dest = File(attachmentsDir(context), "${UUID.randomUUID()}.$ext")
-            val input = resolver.openInputStream(uri) ?: error("无法读取该图片")
-            input.use { ins ->
-                dest.outputStream().use { out ->
-                    val copied = ins.copyTo(out)
-                    if (copied > MAX_IMAGE_BYTES) {
-                        dest.delete()
-                        error("图片超过 16MB，请压缩后再发送")
-                    }
-                    if (copied == 0L) {
-                        dest.delete()
-                        error("图片为空")
-                    }
-                }
+            copyUriLimited(context, uri, dest, MAX_IMAGE_BYTES) ?: return@runCatching Result.Error("图片超过 16MB，请压缩后再发送")
+            if (dest.length() == 0L) {
+                dest.delete()
+                return@runCatching Result.Error("图片为空")
             }
+            val displayName = displayName(context, uri) ?: dest.name
+            val wsRel = LinuxRuntimeProvider.workspace(context).copyFileToUploads(dest, displayName)
             Result.Ok(
                 ChatAttachment(
                     kind = "image",
                     uri = dest.absolutePath,
-                    name = displayName(context, uri) ?: dest.name,
+                    name = displayName,
                     mime = mime,
-                    sizeBytes = dest.length()
+                    sizeBytes = dest.length(),
+                    workspacePath = wsRel.orEmpty()
                 )
             )
         }.getOrElse { e -> Result.Error(e.message ?: "导入图片失败") }
     }
 
-    /** 导入文件。文本类文件抽取正文；PDF / 二进制暂不支持解析。 */
+    /**
+     * 导入文件：所有类型（PDF/zip/文档/二进制均可）原文件复制进工作区 uploads/；
+     * 文本类额外抽取最多 24000 字符直接进模型上下文，非文本类通过工作区路径由工具读取处理。
+     */
     suspend fun importFile(context: Context, uri: Uri): Result = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
             val name = displayName(context, uri) ?: "attachment"
             val mime = resolver.getType(uri) ?: guessMime(name)
             val isText = isTextLike(name, mime)
-            if (!isText) {
-                return@runCatching Result.Error(
-                    if (mime.contains("pdf")) "PDF 解析暂未支持，请先转成文本或图片"
-                    else "暂不支持该文件类型（$mime）"
-                )
-            }
-            val text = resolver.openInputStream(uri)?.use { ins ->
-                val bytes = ins.readBytes()
-                if (bytes.size > MAX_FILE_BYTES) {
-                    return@runCatching Result.Error("文件超过 32MB")
-                }
-                String(bytes, Charsets.UTF_8)
-            } ?: return@runCatching Result.Error("无法读取该文件")
-
-            // 同时落一份原文件，便于后续引用
             val dest = File(attachmentsDir(context), "${UUID.randomUUID()}-${name.takeLast(64)}")
-            runCatching {
-                resolver.openInputStream(uri)?.use { ins -> dest.outputStream().use { ins.copyTo(it) } }
+            val copied = try {
+                copyUriLimited(context, uri, dest, MAX_FILE_BYTES)
+            } catch (t: Throwable) {
+                return@runCatching Result.Error("读取文件失败：${t.message ?: "无法打开文件"}")
+            }
+            if (copied == null) {
+                return@runCatching Result.Error("文件超过 64MB，请拆小后再上传")
             }
 
+            val wsRel = LinuxRuntimeProvider.workspace(context).copyFileToUploads(dest, name)
+            val text = if (isText) readTextPrefix(dest, MAX_TEXT_CHARS) else ""
+            if (copied == 0L && !isText && wsRel == null) {
+                dest.delete()
+                return@runCatching Result.Error("文件内容为空")
+            }
             Result.Ok(
                 ChatAttachment(
-                    kind = "text",
+                    kind = if (isText) "text" else "file",
                     uri = dest.absolutePath,
                     name = name,
                     mime = mime,
-                    text = text.take(MAX_TEXT_CHARS),
-                    sizeBytes = text.length.toLong()
+                    text = text,
+                    sizeBytes = copied,
+                    workspacePath = wsRel.orEmpty()
                 )
             )
         }.getOrElse { e -> Result.Error(e.message ?: "导入文件失败") }
     }
+
+    /** 流式复制并限大小；超限清理目标文件并返回 null，正常返回字节数。 */
+    private fun copyUriLimited(context: Context, uri: Uri, dest: File, maxBytes: Long): Long? {
+        val ins = context.contentResolver.openInputStream(uri) ?: error("无法读取所选内容")
+        var total = 0L
+        ins.use { input ->
+            dest.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        out.flush()
+                        dest.delete()
+                        return null
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        return total
+    }
+
+    private fun readTextPrefix(file: File, maxChars: Int): String = runCatching {
+        file.inputStream().bufferedReader(Charsets.UTF_8).use { reader ->
+            val sb = StringBuilder(minOf(maxChars, 8192))
+            val buf = CharArray(4096)
+            while (sb.length < maxChars) {
+                val n = reader.read(buf, 0, minOf(buf.size, maxChars - sb.length))
+                if (n < 0) break
+                sb.append(buf, 0, n)
+            }
+            sb.toString()
+        }
+    }.getOrDefault("")
 
     private fun displayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

@@ -49,6 +49,11 @@ class ChatRepository(context: Context) {
         return sessionDao.insert(s)
     }
 
+    suspend fun updateSessionRoleplayBinding(sessionId: Long, characterId: Long?, personaId: Long?) {
+        val s = sessionDao.getById(sessionId) ?: return
+        sessionDao.update(s.copy(characterId = characterId, personaId = personaId, lastUsedAt = System.currentTimeMillis()))
+    }
+
     suspend fun updateSessionTitle(id: Long, title: String) {
         val s = sessionDao.getById(id) ?: return
         sessionDao.update(s.copy(title = title, lastUsedAt = System.currentTimeMillis()))

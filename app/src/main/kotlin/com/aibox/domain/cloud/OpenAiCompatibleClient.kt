@@ -124,8 +124,15 @@ class OpenAiCompatibleClient {
                 }
                 // Kimi K3 / K2.x 官方模型固定 temperature（K3=1.0，k2.6=1.0/0.6），显式传非固定值会 400：官方要求「请勿显式传入」
                 if (!isMoonshotModel(config) && nativeWebKind != NativeWebKind.DEEPSEEK) put("temperature", config.temperature.toDouble())
-                if (nativeWebKind == NativeWebKind.DASHSCOPE) {
-                    put("enable_search", true)
+                when (nativeWebKind) {
+                    NativeWebKind.DASHSCOPE, NativeWebKind.GENERIC_ENABLE_SEARCH -> put("enable_search", true)
+                    NativeWebKind.OPENAI_WEB_OPTIONS -> putJsonObject("web_search_options") {
+                        put("search_context_size", "medium")
+                    }
+                    NativeWebKind.OPENROUTER_PLUGIN -> putJsonArray("plugins") {
+                        addJsonObject { put("id", "web") }
+                    }
+                    else -> Unit
                 }
                 // 推理模型 / 开启思考的模型：思考链本身消耗大量输出 token，若沿用默认 2048
                 // 常在“只思考、还没回答”阶段就撞上 max_tokens（finish_reason=length），正文没机会产出。

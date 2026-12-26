@@ -90,7 +90,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun RoleplayScreen(
     onBack: () -> Unit,
-    onStartChat: (characterId: Long, personaId: Long) -> Unit
+    onStartChat: (characterId: Long, personaId: Long) -> Unit,
+    initialFocusPersona: Boolean = false
 ) {
     val repo = AIBoxApp.instance.container.roleplayRepository
     val scope = rememberCoroutineScope()
@@ -100,8 +101,13 @@ fun RoleplayScreen(
     var activePersonaId by remember { mutableLongStateOf(0L) }
     // 角色编辑：null=列表页；非 null=进入全屏添加/编辑角色页（新增角色时传一个空白实体）
     var characterEditor by remember { mutableStateOf<CharacterEntity?>(null) }
-    var editingPersona by remember { mutableStateOf<PersonaEntity?>(null) }
-    var creatingPersona by remember { mutableStateOf(false) }
+    var personaEditor by remember { mutableStateOf<PersonaEntity?>(null) }
+    LaunchedEffect(initialFocusPersona, personas) {
+        if (initialFocusPersona && personaEditor == null) {
+            // 深链直达「我的身份」：优先打开当前选中身份，没有则新建
+            personaEditor = personas.firstOrNull() ?: PersonaEntity(name = "")
+        }
+    }
 
     // 首次进入补默认身份 + 示例角色（只写一次）
     LaunchedEffect(Unit) { runCatching { repo.ensureDefaults() } }
@@ -125,6 +131,23 @@ fun RoleplayScreen(
             onDelete = { c ->
                 scope.launch { runCatching { repo.deleteCharacter(c) } }
                 characterEditor = null
+            }
+        )
+        return
+    }
+
+    val personaTarget = personaEditor
+    if (personaTarget != null) {
+        PersonaEditorPage(
+            initial = if (personaTarget.id == 0L) null else personaTarget,
+            onBack = { personaEditor = null },
+            onSave = { saved ->
+                scope.launch { runCatching { repo.upsertPersona(saved) } }
+                personaEditor = null
+            },
+            onDelete = { target ->
+                scope.launch { runCatching { repo.deletePersona(target) } }
+                personaEditor = null
             }
         )
         return
@@ -179,14 +202,17 @@ fun RoleplayScreen(
                         persona = p,
                         selected = p.id == activePersonaId,
                         onSelect = { activePersonaId = p.id },
-                        onEdit = { editingPersona = p },
+                        onEdit = {
+                            activePersonaId = p.id
+                            personaEditor = p
+                        },
                         modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
                     )
                 }
             }
             item(key = "persona_add") {
                 TextButton(
-                    onClick = { creatingPersona = true },
+                    onClick = { personaEditor = PersonaEntity(name = "") },
                     modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
                 ) {
                     Text("＋ 新建身份")
@@ -234,25 +260,6 @@ fun RoleplayScreen(
         }
     }
 
-    if (creatingPersona || editingPersona != null) {
-        val initial = editingPersona
-        PersonaEditDialog(
-            initial = initial,
-            onDismiss = { creatingPersona = false; editingPersona = null },
-            onSave = { p ->
-                scope.launch { runCatching { repo.upsertPersona(p) } }
-                creatingPersona = false
-                editingPersona = null
-            },
-            onDelete = if (initial != null) {
-                {
-                    scope.launch { runCatching { repo.deletePersona(initial) } }
-                    creatingPersona = false
-                    editingPersona = null
-                }
-            } else null
-        )
-    }
 }
 
 /** 新增角色时的空白实体；id=0 表示未落库。 */
@@ -277,7 +284,7 @@ private fun PersonaRow(
     UnifiedCard(
         modifier = modifier.fillMaxWidth(),
         tone = if (selected) UnifiedCardTone.PRIMARY_CONTAINER else UnifiedCardTone.SURFACE_LOW,
-        onClick = onSelect
+        onClick = onEdit
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -289,25 +296,23 @@ private fun PersonaRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (persona.description.isNotBlank()) {
-                    Text(
-                        text = persona.description,
-                        style = Type.bodySmall,
-                        color = Colors.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = persona.description.ifBlank { "点击在本页编辑身份背景、性格与关系设定" },
+                    style = Type.bodySmall,
+                    color = Colors.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            if (selected) {
+            IconButton(onClick = onSelect) {
                 Icon(
                     Icons.Outlined.Check,
-                    contentDescription = "当前身份",
-                    tint = Colors.primary,
+                    contentDescription = if (selected) "当前身份（已选中）" else "设为当前身份",
+                    tint = if (selected) Colors.primary else Colors.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
-                Spacer(Modifier.width(DesignTokens.spacing8))
             }
+            Spacer(Modifier.width(DesignTokens.spacing8))
             IconButton(onClick = onEdit) {
                 Icon(
                     Icons.Outlined.Edit,
@@ -583,14 +588,17 @@ private fun CharacterEditorPage(
             if (card.name.isNotBlank()) name = card.name
             if (card.description.isNotBlank()) description = card.description
             if (card.personality.isNotBlank()) personality = card.personality
-            val sys = card.toSystemPrompt()
+            if (card.scenario.isNotBlank()) worldview = card.scenario
+            val sys = buildString {
+                append(card.description.trim())
+                if (card.exampleDialogue.isNotBlank()) {
+                    if (isNotEmpty()) append("\n\n")
+                    append("【示例对话风格参考】\n").append(card.exampleDialogue.trim())
+                }
+            }.trim()
             if (sys.isNotBlank()) systemPrompt = sys
             if (card.firstMes.isNotBlank()) greeting = card.firstMes
-            if (card.exampleDialogue.isNotBlank() && description.isNotBlank()) {
-                importStatus = "已导入角色卡（含示例对话，未自动填入示例）"
-            } else {
-                importStatus = "已导入角色卡：${card.name}"
-            }
+            importStatus = "已导入角色卡：${card.name}（世界观、性格、开场白与示例对话均已保留；支持 {{user}} / {{char}} 宏）"
         }
     }
 
@@ -806,63 +814,135 @@ private fun CharacterEditorPage(
  * 身份编辑弹窗
  * ============================================================ */
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PersonaEditDialog(
+private fun PersonaEditorPage(
     initial: PersonaEntity?,
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
     onSave: (PersonaEntity) -> Unit,
-    onDelete: (() -> Unit)? = null
+    onDelete: (PersonaEntity) -> Unit
 ) {
-    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
-    var description by remember(initial) { mutableStateOf(initial?.description.orEmpty()) }
+    val isNew = initial == null
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var description by remember { mutableStateOf(initial?.description.orEmpty()) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "新建身份" else "编辑身份") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("身份名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("身份描述（性格 / 背景，可留空）") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank(),
-                onClick = {
-                    onSave(
-                        PersonaEntity(
-                            id = initial?.id ?: 0L,
-                            name = name.trim(),
-                            description = description.trim(),
-                            createdAt = initial?.createdAt ?: System.currentTimeMillis(),
-                            lastUsedAt = initial?.lastUsedAt ?: 0L
-                        )
-                    )
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text(if (isNew) "新建我的身份" else "编辑我的身份", fontWeight = FontWeight.SemiBold) },
+                actions = {
+                    TextButton(
+                        enabled = name.isNotBlank(),
+                        onClick = {
+                            onSave(
+                                PersonaEntity(
+                                    id = initial?.id ?: 0L,
+                                    name = name.trim(),
+                                    description = description.trim(),
+                                    createdAt = initial?.createdAt ?: System.currentTimeMillis(),
+                                    lastUsedAt = initial?.lastUsedAt ?: 0L
+                                )
+                            )
+                        }
+                    ) { Text("保存", color = Colors.primary, fontWeight = FontWeight.SemiBold) }
                 }
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (initial != null && onDelete != null) {
-                    TextButton(onClick = onDelete) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
+            )
+        }
+    ) { inner ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = DesignTokens.spacing16),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
+        ) {
+            Text(
+                "身份直接保存在角色扮演模块内，所有角色会话都可复用。点击下方人设模板可快速填充再修改。",
+                style = Type.bodySmall,
+                color = Colors.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("身份名字（模型会用这个名字称呼你）") },
+                placeholder = { Text("例如：林晚 / 旅人 / 我") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("快速模板（填入后可自由改写）", style = Type.titleSmall, color = Colors.onSurface)
+            val templates = listOf(
+                "青梅竹马" to "我和角色从小一起长大，彼此熟悉，说话放松随意，偶尔会拌嘴但很关心对方。",
+                "异乡旅人" to "我是一个刚刚来到这座陌生城市的旅人，带着简单的行李和一点戒备心，对新鲜事物好奇。",
+                "搭档同事" to "我是角色工作上的搭档，做事干练靠谱，习惯直接讨论问题，也会在休息时聊点轻松话题。",
+                "悬疑委托人" to "我是带着秘密来求助的委托人，知道部分内情但没有全说，语气克制、偶尔回避关键问题。"
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
+                templates.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
+                        pair.forEach { (label, body) ->
+                            FilterChip(
+                                selected = description == body,
+                                onClick = { description = body },
+                                label = { Text(label) }
+                            )
+                        }
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("取消") }
             }
+
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("完整人设描述（背景 / 性格 / 外貌 / 与角色的关系）") },
+                placeholder = { Text("详细描述你是谁、经历过什么、性格怎样、和当前角色是什么关系、平时怎么说话……模型每轮都会读到。") },
+                minLines = 7,
+                maxLines = 16,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            UnifiedCard(modifier = Modifier.fillMaxWidth(), tone = UnifiedCardTone.SURFACE_LOW) {
+                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing4)) {
+                    Text("模型实际看到的身份段落（实时预览）", style = Type.labelMedium, color = Colors.primary)
+                    val previewName = name.ifBlank { "（未填写名字）" }
+                    Text(
+                        if (description.isBlank()) "名字：$previewName"
+                        else "名字：$previewName\n人设与背景：$description",
+                        style = Type.bodySmall,
+                        color = Colors.onSurface
+                    )
+                }
+            }
+
+            if (!isNew) {
+                TextButton(onClick = { confirmDelete = true }) {
+                    Text("删除这个身份", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.height(DesignTokens.spacing24))
         }
-    )
+    }
+
+    if (confirmDelete && initial != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除身份「${initial.name}」？") },
+            text = { Text("历史会话与消息不会被删除，只是后续不再绑定这个身份。") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete(initial) }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            }
+        )
+    }
 }

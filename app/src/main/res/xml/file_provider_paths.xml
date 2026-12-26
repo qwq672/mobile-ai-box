@@ -6,4 +6,6 @@
     <cache-path name="camera" path="camera/" />
     <!-- 本地生成/下载图片（filesDir/images/），供大图预览「分享」调系统分享面板 -->
     <files-path name="tool_images" path="images/" />
+    <!-- Linux 工作区：用户上传与终端产物通过 FileProvider 预览/分享 -->
+    <files-path name="linux_workspace" path="linux-workspace/" />
 </paths>

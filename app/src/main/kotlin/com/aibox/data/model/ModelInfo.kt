@@ -33,7 +33,9 @@ data class ChatAttachment(
     val name: String = "",
     val mime: String = "",
     val text: String = "",
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    /** 该附件原始文件在工作区中的相对路径（如 uploads/a.png），空表示未落工作区。 */
+    val workspacePath: String = ""
 )
 
 /** 一条聊天消息 */

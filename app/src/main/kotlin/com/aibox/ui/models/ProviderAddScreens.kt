@@ -325,6 +325,7 @@ fun PresetProviderEditScreen(
     var recToolsOn by remember(preset.id) { mutableStateOf(true) }
     var webSearchOn by remember(preset.id) { mutableStateOf(true) }
     var nativeWebOn by remember(preset.id) { mutableStateOf(false) }
+    var nativeDialect by remember(preset.id) { mutableStateOf("auto") }
     var voiceOn by remember(preset.id) { mutableStateOf(true) }
     var contextAlertOn by remember(preset.id) { mutableStateOf(preset.contextWindowTokens > 0) }
     var balanceAlertOn by remember(preset.id) { mutableStateOf(supportsBalance) }
@@ -501,7 +502,7 @@ fun PresetProviderEditScreen(
                     scope.launch {
                         try {
                             fetchedModels = CloudProbe.listModels(CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = model.trim())).distinct()
-                            if (fetchedModels.isEmpty()) probeError = "接口未返回可用聊天模型，可手动填写模型 ID"
+                            if (fetchedModels.isEmpty()) probeError = "接口未返回模型，可手动填写模型 ID"
                             else modelSheetOpen = true
                         } catch (ce: CancellationException) {
                             throw ce
@@ -539,20 +540,18 @@ fun PresetProviderEditScreen(
                     }
 
                     FeatureSwitchRow(
-                        "联网搜索（App 搜索工具）",
-                        "App 工具通道（web_search + url_reader）· 可与所有本地工具共存；引擎自动优先已配 Key 的搜索源（含 DeepSeek 官方搜索），兜底 DuckDuckGo",
+                        "APP 联网搜索（本地搜索工具）",
+                        "APP 联网搜索通道（web_search + url_reader）· 可与所有本地工具共存；引擎自动优先已配 Key 的搜索源（含 DeepSeek 官方搜索），兜底 DuckDuckGo",
                         webSearchOn
                     ) { webSearchOn = it }
 
-                    val presetNativeCapable = listOf("moonshot", "dashscope", "bigmodel", "api.z.ai", "deepseek").any {
-                        preset.baseUrl.lowercase().contains(it) || baseUrl.lowercase().contains(it)
-                    }
-                    if (presetNativeCapable) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         FeatureSwitchRow(
-                            "模型自带原生联网（可选）",
-                            "走厂商服务端原生搜索/阅读（DeepSeek 需模型 deepseek-flash）。开启后模型编辑页保存该配置；若开启会自动关闭上面的 App 搜索模式以避免通道互斥。",
+                            "供应商联网搜索（API 原生）",
+                            "任意供应商均可开启：由供应商服务端执行搜索，不再限制 DeepSeek/Kimi 白名单；开启后自动让位上面的 APP 联网搜索",
                             nativeWebOn
                         ) { on -> nativeWebOn = on; if (on) webSearchOn = false }
+                        WebSearchDialectSelector(selected = nativeDialect, onSelect = { nativeDialect = it })
                     }
 
                     FeatureSwitchRow(
@@ -708,7 +707,7 @@ fun PresetProviderEditScreen(
                                     val cur = st.effective(ToolScope.CLOUD)
                                     tRepo.setToolsEnabled(cur + setOf("web_search", "url_reader", "datetime", "calculator"), ToolScope.CLOUD)
                                 }
-                                tRepo.setToolEnabled("web_search", webSearchOn || nativeWebOn, ToolScope.CLOUD)
+                                tRepo.setToolEnabled("web_search", webSearchOn, ToolScope.CLOUD)
                                 if (webSearchOn) {
                                     val opts = tRepo.optionsFlow("web_search").first()
                                     val curEngine = opts["default_engine"]
@@ -730,8 +729,9 @@ fun PresetProviderEditScreen(
                                     protocol = CloudProtocol.OPENAI_CHAT.id,
                                     supportsVision = visionOn && preset.supportsVision,
                                     supportsAudio = false,
-                                    builtinWebSearch = nativeWebOn && com.aibox.domain.cloud.NativeWebSearch.detect(baseUrl.trim(), model.trim()) != null,
-                                    builtinUrlReader = nativeWebOn,
+                                    builtinWebSearch = nativeWebOn,
+                                    builtinUrlReader = nativeWebOn && baseUrl.lowercase().contains("api.deepseek.com"),
+                                    webSearchDialect = nativeDialect,
                                     providerId = preset.id,
                                     providerName = preset.label,
                                     visible = true,

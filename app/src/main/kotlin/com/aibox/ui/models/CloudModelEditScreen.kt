@@ -71,6 +71,7 @@ import com.aibox.ui.components.BrandIcon
 import com.aibox.ui.components.BrandIconResolver
 import com.aibox.ui.components.unified.AIBoxSheet
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -109,6 +110,7 @@ fun CloudModelEditScreen(
     var audio by remember { mutableStateOf(false) }
     var builtinWeb by remember { mutableStateOf(false) }
     var builtinUrl by remember { mutableStateOf(false) }
+    var webDialect by remember { mutableStateOf("auto") }
     var error by remember { mutableStateOf<String?>(null) }
 
     var iconKey by remember { mutableStateOf("") }
@@ -133,6 +135,7 @@ fun CloudModelEditScreen(
                 audio = p.supportsAudio
                 builtinWeb = p.builtinWebSearch
                 builtinUrl = p.builtinUrlReader
+                webDialect = p.webSearchDialect
                 iconKey = p.iconKey
                 balancePath = p.balancePath
                 balanceAlert = p.balanceAlertEnabled
@@ -323,7 +326,7 @@ fun CloudModelEditScreen(
                             fetchedModels = CloudProbe.listModels(
                                 CloudConfig(baseUrl = base, apiKey = apiKey.trim(), model = probeModel)
                             )
-                            if (fetchedModels.isEmpty()) probeMessage = "接口没有返回可用聊天模型，可手动添加模型 ID"
+                            if (fetchedModels.isEmpty()) probeMessage = "接口未返回模型（已默认展示全部返回项），可手动添加模型 ID"
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (t: Throwable) {
@@ -475,54 +478,36 @@ fun CloudModelEditScreen(
                 fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val nativeKind = remember(baseUrl, modelIds, modelInput) {
-                com.aibox.domain.cloud.NativeWebSearch.detectAny(baseUrl, (modelIds + listOf(modelInput)).filter { it.isNotBlank() })
-                    ?: com.aibox.domain.cloud.NativeWebSearch.detectForHostHint(baseUrl)
+            val nativeKind = remember(baseUrl, modelInput, modelIds, webDialect) {
+                com.aibox.domain.cloud.NativeWebSearch.detectAny(baseUrl, (modelIds + listOf(modelInput)).filter { it.isNotBlank() }, webDialect)
+                    ?: com.aibox.domain.cloud.NativeWebSearch.detectForHostHint(baseUrl, webDialect)
             }
-            val dsModelReady = (modelIds + listOf(modelInput)).any { it.trim().lowercase().startsWith("deepseek-flash") }
-            if (nativeKind != null) {
-                val dsHostButModelMismatch = nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK && !dsModelReady
-                CapabilitySwitch("模型自带联网（官方原生搜索）", builtinWeb, enabled = !dsHostButModelMismatch) {
-                    builtinWeb = it
-                    if (it && nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK) builtinUrl = true
-                    if (it) {
-                        // 保存时若同时关掉 App 搜索开关由下方提示说明，这里保持状态直观
-                    }
+            Text(
+                "供应商联网搜索（API 原生）",
+                fontFamily = FontFamily.SansSerif, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary
+            )
+            CapabilitySwitch("供应商联网搜索（开启即下发 API 原生搜索参数）", builtinWeb, enabled = baseUrl.isNotBlank()) {
+                builtinWeb = it
+                if (it && nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK) builtinUrl = true
+            }
+            WebSearchDialectSelector(selected = webDialect, onSelect = { webDialect = it })
+            Text(
+                when {
+                    nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK && builtinWeb ->
+                        "已选 DeepSeek 官方原生工具（deepseek_web_search / deepseek_read_url，推荐模型 deepseek-flash）。官方限制开启时不混用本地自定义工具。${nativeKind.billingNote}"
+                    builtinWeb ->
+                        "已开启：${nativeKind?.detailLabel.orEmpty()}。${nativeKind?.billingNote.orEmpty()}。任意供应商均可开启，参数由上方方言决定；若服务端不支持该参数会返回明确报错。"
+                    else ->
+                        "任意供应商均可开启，不再限制白名单。默认 auto 自动识别 Moonshot / DashScope / 智谱 / OpenRouter / OpenAI / DeepSeek，其余默认通用 enable_search。"
+                },
+                fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
+                color = if (builtinWeb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK) {
+                CapabilitySwitch("DeepSeek 原生阅读链接（deepseek_read_url）", builtinUrl, enabled = true) {
+                    builtinUrl = it
+                    if (!it) builtinWeb = false
                 }
-                Text(
-                    when {
-                        dsHostButModelMismatch ->
-                            "DeepSeek 官方原生联网/阅读工具当前指定模型为 deepseek-flash（你填写的模型未命中，故已禁用）。把模型 ID 改为 deepseek-flash 即可开启原生全家桶；或直接用下方已接通的 App 搜索工具通道（复用 DeepSeek Key 走官方 Search/Fetch）。"
-                        nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK ->
-                            if (builtinWeb || builtinUrl)
-                                "已接通 DeepSeek 官方原生工具（搜索声明 deepseek_web_search，阅读声明 deepseek_read_url）。注意 DeepSeek 官方硬限制：开启原生联网/阅读时不能混用本地自定义 function 工具（Amap/生图/ZChat 等本轮不随请求下发）；如需同时使用本地工具，请关闭原生开关，改用下方 App 搜索工具通道。"
-                            else
-                                "已接通真实参数（${nativeKind.detailLabel}）。开启后由 DeepSeek 服务端完成搜索与阅读；模型需为 deepseek-flash。"
-                        builtinWeb -> "已接通：${nativeKind.detailLabel}。${nativeKind.billingNote}；开启后请求会自动关闭本地同名 web_search 工具防冲突。"
-                        else -> "已接通真实参数（${nativeKind.detailLabel}）。开启后走官方原生联网；也可在聊天页「联网」面板临时切换。"
-                    },
-                    fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
-                    color = if (dsHostButModelMismatch) MaterialTheme.colorScheme.error else if (builtinWeb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (nativeKind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK && !dsHostButModelMismatch) {
-                    CapabilitySwitch("DeepSeek 原生阅读链接（deepseek_read_url，可与搜索分开单独开）", builtinUrl, enabled = true) {
-                        builtinUrl = it
-                        if (!it) builtinWeb = false
-                    }
-                    Text(
-                        if (builtinUrl && !builtinWeb) "当前为「仅原生阅读链接」模式：只声明 deepseek_read_url，模型只抓取你消息里的链接，不主动搜索网页。"
-                        else "开启后模型可自动识别并抓取你消息中的链接正文。",
-                        fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                CapabilitySwitch("模型自带联网（官方原生接口）", checked = false, enabled = false) {}
-                Text(
-                    "当前 Base URL 不属于已接通原生联网的官方接口（支持 Kimi、DeepSeek deepseek-flash、通义 DashScope、智谱；不支持厂商绝不虚标原生联网）。可直接用下方「联网搜索（App 搜索工具）」获取网页信息。",
-                    fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
             // 真实接通 App 本地 web_search + url_reader 工具开关（修复旧版文案提到该开关但页面没有的问题）
             run {
@@ -531,7 +516,8 @@ fun CloudModelEditScreen(
                 LaunchedEffect(Unit) {
                     appSearchOn = runCatching { tRepo.getEffectiveToolIds(true).contains("web_search") }.getOrDefault(true)
                 }
-                CapabilitySwitch("联网搜索与网页阅读（App 搜索工具通道）", appSearchOn) { on ->
+                Text("APP 联网搜索（本地工具通道）", fontFamily = FontFamily.SansSerif, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                CapabilitySwitch("APP 联网搜索（web_search + url_reader 工具）", appSearchOn) { on ->
                     appSearchOn = on
                     if (on) builtinWeb = false
                     scope.launch {
@@ -611,7 +597,7 @@ fun CloudModelEditScreen(
                     }
                     scope.launch {
                         runCatching {
-                            repo.saveGroup(
+                            val savedGroup = repo.saveGroup(
                                 CloudModelProfile(
                                     id = profileId,
                                     name = resolvedName.trim(),
@@ -621,8 +607,9 @@ fun CloudModelEditScreen(
                                     protocol = protocol.id,
                                     supportsVision = vision,
                                     supportsAudio = audio,
-                                    builtinWebSearch = builtinWeb && nativeKind != null,
+                                    builtinWebSearch = builtinWeb,
                                     builtinUrlReader = builtinUrl,
+                                    webSearchDialect = webDialect,
                                     providerId = providerId,
                                     providerName = displayProvider,
                                     visible = true,
@@ -636,6 +623,14 @@ fun CloudModelEditScreen(
                                 ),
                                 finalIds
                             )
+                            // 若保存的组里包含当前激活模型，立即把最新联网开关/方言同步到生效 CloudConfig
+                            val container = com.aibox.AIBoxApp.instance.container
+                            val activeId = container.cloudModelRepository.activeId.first()
+                            savedGroup.firstOrNull { it.id == activeId }?.let { activeProfile ->
+                                container.settingsRepository.saveCloud(
+                                    repo.toConfig(activeProfile, enabled = true)
+                                )
+                            }
                         }.onSuccess { onBack() }
                             .onFailure { error = "保存失败：${it.message}" }
                     }

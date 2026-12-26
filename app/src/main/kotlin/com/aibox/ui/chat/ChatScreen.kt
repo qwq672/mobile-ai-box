@@ -136,7 +136,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -201,7 +203,10 @@ fun ChatScreen(
     onOpenShortcutEditor: () -> Unit ={},
     onOpenToolSettings: () -> Unit = {},
     onOpenModels: () -> Unit = {},
-    onOpenCloudModelEdit: (Long) -> Unit = {}
+    onOpenCloudModelEdit: (Long) -> Unit = {},
+    onOpenRoleplay: () -> Unit = {},
+    onOpenWorkspace: () -> Unit = {},
+    onOpenTranslate: () -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val enabledTools by vm.enabledToolIds.collectAsStateWithLifecycle()
@@ -323,6 +328,7 @@ fun ChatScreen(
     // 加号菜单/思考档位/联网模式全部走统一 AIBoxSheet（动画与容器由组件自己负责）
     var thinkingDialog by remember { mutableStateOf(false) }
     var networkDialog by remember { mutableStateOf(false) }
+    var roleplaySheetOpen by remember { mutableStateOf(false) }
     // 用户消息编辑：编辑前的内容会作为历史版本保留
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -526,23 +532,12 @@ fun ChatScreen(
                     scrolledContainerColor = androidx.compose.ui.graphics.Color.Transparent
                 ),
                 navigationIcon = {
-                    Box(
-                        Modifier
-                            .padding(start = 6.dp)
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.82f))
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), CircleShape)
-                            .clickable { scope.launch { drawerState.open() } },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Outlined.Menu,
-                            contentDescription = "菜单",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    TopBarCircleButton(
+                        icon = Icons.Outlined.Menu,
+                        desc = "菜单",
+                        onClick = { scope.launch { drawerState.open() } },
+                        modifier = Modifier.padding(start = 10.dp)
+                    )
                 },
                 title = {
                     if (findOpen) {
@@ -593,38 +588,52 @@ fun ChatScreen(
                         } else {
                             "AIBox"
                         }
-                        Text(
-                            title,
-                            fontFamily = FontFamily.SansSerif,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        val modelSub = ui.modelName
+                            .substringAfterLast('/')
+                            .removeSuffix(".gguf")
+                            .ifBlank { "未选择模型" }
+                        Column(
+                            modifier = Modifier.clickable { onOpenModels() },
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                title,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 16.sp,
+                                lineHeight = 20.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                if (isRoleplay) "角色扮演 · $modelSub" else modelSub,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        com.aibox.ui.roleplay.RoleplayLauncher.setPending(0L, 0L)
-                        vm.resetToChat()
-                    }) {
-                        Icon(
-                            Icons.Outlined.Edit,
-                            contentDescription = "新对话",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(
-                                Icons.Outlined.MoreVert,
-                                contentDescription = "更多",
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    TopBarCircleButton(
+                        icon = Icons.Outlined.Edit,
+                        desc = "新对话",
+                        onClick = {
+                            com.aibox.ui.roleplay.RoleplayLauncher.setPending(0L, 0L)
+                            vm.resetToChat()
                         }
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Box {
+                        TopBarCircleButton(
+                            icon = Icons.Outlined.MoreVert,
+                            desc = "更多",
+                            onClick = { menuOpen = true }
+                        )
                         DropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false }
@@ -976,18 +985,7 @@ fun ChatScreen(
                         enterToSend = ui.enterToSend,
                         modelName = ui.modelName,
                         thinkingLevel = ui.thinkingLevel,
-                        networkMode = networkMode,
                         onThinkingChange = { vm.setThinkingLevel(it) },
-                        onNetworkChange = { vm.setNetworkMode(it) },
-                        nativeWebActive = networkUiInfo.nativeEnabled,
-                        nativeWebSupported = networkUiInfo.nativeSupported,
-                        nativeWebLabel = networkUiInfo.nativeLabel,
-                        nativeWebBilling = networkUiInfo.nativeBilling,
-                        appEngineLabel = networkUiInfo.appEngineLabel,
-                        onNativeWebChange = { vm.setNativeWebSearch(it) },
-                        nativeSupportsUrl = networkUiInfo.nativeSupportsUrl,
-                        nativeSearchOn = networkUiInfo.nativeSearchEnabled,
-                        onNativeReadOnlyChange = { vm.setDeepSeekNativeReadOnly() },
                         onOpenModels = onOpenModels,
                         modifier = Modifier.graphicsLayer {
                             alpha = composerProgress
@@ -1125,17 +1123,41 @@ fun ChatScreen(
                 SheetActionRow(
                     icon = Icons.Outlined.AttachFile,
                     title = "文件",
-                    subtitle = "文本 / JSON / 附件",
+                    subtitle = "任意文档 / PDF / 压缩包（同时存入工作区）",
                     onClick = {
                         sheetOpen = false
-                        filePicker.launch(
-                            arrayOf(
-                                "text/*",
-                                "application/json",
-                                "application/xml",
-                                "application/octet-stream"
-                            )
-                        )
+                        filePicker.launch(arrayOf("*/*"))
+                    }
+                )
+                HorizontalDivider(
+                    Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.Psychology,
+                    title = "角色扮演与我的身份",
+                    subtitle = if (ui.mode == "ROLEPLAY") "当前角色：${ui.characterName} · 当前身份：${ui.personaName.ifBlank { "未设置" }} · 点击切换" else "选择角色、编辑我的人设与设定",
+                    onClick = {
+                        sheetOpen = false
+                        if (ui.mode == "ROLEPLAY") roleplaySheetOpen = true else onOpenRoleplay()
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.Build,
+                    title = "Linux 沙盒与工作区",
+                    subtitle = "终端、已上传文件与生成文件",
+                    onClick = {
+                        sheetOpen = false
+                        onOpenWorkspace()
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.Language,
+                    title = "翻译",
+                    subtitle = "内置多语种互译，无需安装插件",
+                    onClick = {
+                        sheetOpen = false
+                        onOpenTranslate()
                     }
                 )
             Spacer(Modifier.height(16.dp))
@@ -1165,6 +1187,54 @@ fun ChatScreen(
         }
     }
 
+    if (roleplaySheetOpen) {
+        val roleplayPersonas by vm.roleplayPersonas.collectAsStateWithLifecycle()
+        AIBoxSheet(
+            onDismiss = { roleplaySheetOpen = false },
+            title = "角色扮演 · ${ui.characterName}",
+            actions = {
+                TextButton(onClick = { roleplaySheetOpen = false }) { Text("完成") }
+            }
+        ) {
+            Text(
+                "我的身份（切换后立即作用于当前会话上下文）",
+                fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            )
+            if (roleplayPersonas.isEmpty()) {
+                Text("暂无身份，点击下方「管理角色与身份」新建", fontFamily = FontFamily.SansSerif, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+            }
+            roleplayPersonas.forEach { p ->
+                SheetRadioRow(
+                    label = p.name + if (p.description.isNotBlank()) " · ${p.description.take(18)}" else "",
+                    selected = p.name == ui.personaName,
+                    onClick = { vm.switchRoleplayPersona(p.id) }
+                )
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SheetActionRow(
+                icon = Icons.Outlined.Edit,
+                title = "管理角色与编辑我的身份",
+                subtitle = "进入角色扮演页内全屏编辑器",
+                onClick = {
+                    roleplaySheetOpen = false
+                    onOpenRoleplay()
+                }
+            )
+            SheetActionRow(
+                icon = Icons.Outlined.Close,
+                title = "退出角色扮演",
+                subtitle = "回到普通对话（历史会话保留）",
+                onClick = {
+                    roleplaySheetOpen = false
+                    vm.resetToChat()
+                }
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
     if (networkDialog) {
         val networkScopeHint by vm.networkScopeHint.collectAsStateWithLifecycle()
         AIBoxSheet(
@@ -1174,15 +1244,20 @@ fun ChatScreen(
                 TextButton(onClick = { networkDialog = false }) { Text("完成") }
             }
         ) {
+            Text(
+                "供应商联网搜索（API 原生）",
+                fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            )
             if (networkUiInfo.nativeSupported) {
-                Text(
-                    "模型自带联网（官方 API）",
-                    fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                com.aibox.ui.models.WebSearchDialectSelector(
+                    selected = networkUiInfo.webSearchDialect,
+                    onSelect = { vm.setWebSearchDialect(it) },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
                 if (networkUiInfo.nativeSupportsUrl) {
                     SheetRadioRow(
-                        label = "DeepSeek 原生 · 联网搜索 + 阅读链接",
+                        label = "开启供应商联网 · 搜索 + 阅读链接",
                         selected = networkUiInfo.nativeSearchEnabled,
                         onClick = {
                             vm.setNativeWebSearch(true)
@@ -1190,7 +1265,7 @@ fun ChatScreen(
                         }
                     )
                     SheetRadioRow(
-                        label = "DeepSeek 原生 · 仅阅读链接（不主动搜索）",
+                        label = "仅阅读链接（不主动搜索）",
                         selected = !networkUiInfo.nativeSearchEnabled && networkUiInfo.nativeUrlEnabled,
                         onClick = {
                             vm.setDeepSeekNativeReadOnly()
@@ -1198,26 +1273,43 @@ fun ChatScreen(
                         }
                     )
                     Text(
-                        "DeepSeek 官方限制：原生联网/阅读开启时本次对话不混用本地自定义工具（Amap/生图/ZChat 等不在本轮下发）。如需边用本地工具边联网，请选下方 App 搜索工具（引擎支持 DeepSeek 官方搜索）。",
+                        "DeepSeek 官方限制：原生联网/阅读开启时不混用本地自定义工具；如需边用本地工具边联网请用下方 APP 联网搜索。",
                         fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                    )
                 } else {
                     SheetRadioRow(
-                        label = "模型自带联网 · ${networkUiInfo.nativeLabel}",
+                        label = "开启供应商联网 · ${networkUiInfo.nativeLabel.ifBlank { "API 原生搜索" }}",
                         selected = networkUiInfo.nativeEnabled,
                         onClick = {
                             vm.setNativeWebSearch(true)
                             networkDialog = false
                         }
                     )
+                    SheetRadioRow(
+                        label = "关闭供应商联网",
+                        selected = !networkUiInfo.nativeEnabled,
+                        onClick = {
+                            vm.setNativeWebSearch(false)
+                            networkDialog = false
+                        }
+                    )
                 }
-                Text(networkUiInfo.nativeBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
-                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                if (networkUiInfo.nativeBilling.isNotBlank()) {
+                    Text(networkUiInfo.nativeBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+                }
+            } else {
+                Text(
+                    "供应商联网搜索由云端 API 服务端执行，当前为本地模型。使用云端模型时任意供应商均可开启；本地模型请用下方 APP 联网搜索。",
+                    fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
             }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             Text(
-                "联网搜索（App 搜索工具） · 当前引擎：${networkUiInfo.appEngineLabel}",
-                fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "APP 联网搜索（本地工具通道） · 引擎：${networkUiInfo.appEngineLabel}",
+                fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
             listOf(
@@ -1242,6 +1334,32 @@ fun ChatScreen(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
         }
+    }
+}
+
+
+@Composable
+private fun TopBarCircleButton(
+    icon: ImageVector,
+    desc: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f))
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = desc,
+            modifier = Modifier.size(19.dp),
+            tint = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -2661,18 +2779,7 @@ private fun Composer(
     enterToSend: Boolean = false,
     modelName: String = "",
     thinkingLevel: String = "medium",
-    networkMode: NetworkMode = NetworkMode.OFF,
     onThinkingChange: (String) -> Unit = {},
-    onNetworkChange: (NetworkMode) -> Unit = {},
-    nativeWebActive: Boolean = false,
-    nativeWebSupported: Boolean = false,
-    nativeWebLabel: String = "",
-    nativeWebBilling: String = "",
-    appEngineLabel: String = "DuckDuckGo",
-    onNativeWebChange: (Boolean) -> Unit = {},
-    nativeSupportsUrl: Boolean = false,
-    nativeSearchOn: Boolean = true,
-    onNativeReadOnlyChange: () -> Unit = {},
     onOpenModels: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -2709,6 +2816,91 @@ private fun Composer(
     val expandedLayout = input.isNotEmpty() || attachments.isNotEmpty()
     val composerShape = RoundedCornerShape(26.dp)
 
+    // 固定 4 槽位 Layout：槽位 0=input、1=plus、2=modelCapsule、3=action。
+    // 单行胶囊与多行卡片只做测量/摆放切换，BasicTextField 在组合树位置恒定，
+    // 全选删除或敲第一个字时不会销毁重组节点，因此不会断开 IME InputConnection 掉键盘。
+    val composerBody: @Composable () -> Unit = {
+        Layout(
+            content = {
+                Box {
+                    ComposerInput(
+                        input = input,
+                        onValueChange = { input = it },
+                        enabled = enabled,
+                        textStyle = textStyle,
+                        placeholder = placeholder,
+                        enterToSend = enterToSend,
+                        onSend = doSend,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Box(contentAlignment = Alignment.Center) {
+                    ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
+                }
+                Box(contentAlignment = Alignment.Center) {
+                    ModelThinkCapsule(
+                        modelName = modelName,
+                        thinkingLevel = thinkingLevel,
+                        onClick = { capsuleOpen = true }
+                    )
+                }
+                Box(contentAlignment = Alignment.Center) {
+                    ComposerActionButton(
+                        micEnabled = micEnabled,
+                        streaming = streaming,
+                        canSend = canSend,
+                        enabled = enabled,
+                        onSend = doSend,
+                        onStop = onStop,
+                        onMic = onMic
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            measurePolicy = androidx.compose.ui.layout.MeasurePolicy { measurables, constraints ->
+                val w = constraints.maxWidth
+                val hPadCollapsed = 9.dp.roundToPx()
+                val hPadExpanded = 14.dp.roundToPx()
+                val gapCollapsed = 8.dp.roundToPx()
+                val gapExpanded = 6.dp.roundToPx()
+                val btnW = 34.dp.roundToPx()
+                if (!expandedLayout) {
+                    val h = 52.dp.roundToPx()
+                    val maxInputW = (w - 2 * hPadCollapsed - 2 * btnW - 2 * gapCollapsed).coerceAtLeast(0)
+                    val inputP = measurables[0].measure(Constraints(minWidth = 0, maxWidth = maxInputW, minHeight = 0, maxHeight = h))
+                    val plusP = measurables[1].measure(Constraints.fixed(btnW, btnW))
+                    measurables[2].measure(Constraints.fixed(0, 0))
+                    val actionP = measurables[3].measure(Constraints.fixed(btnW, btnW))
+                    layout(w, h) {
+                        val cy = h / 2
+                        plusP.placeRelative(hPadCollapsed, cy - plusP.height / 2)
+                        val inputX = hPadCollapsed + btnW + gapCollapsed
+                        inputP.placeRelative(inputX, cy - inputP.height / 2)
+                        actionP.placeRelative(w - hPadCollapsed - btnW, cy - actionP.height / 2)
+                    }
+                } else {
+                    val topPad = 11.dp.roundToPx()
+                    val bottomTextPad = 4.dp.roundToPx()
+                    val bottomRowH = 43.dp.roundToPx()
+                    val maxInputW = (w - 2 * hPadExpanded).coerceAtLeast(0)
+                    val inputP = measurables[0].measure(Constraints(minWidth = 0, maxWidth = maxInputW, minHeight = 0, maxHeight = 300.dp.roundToPx()))
+                    val inputH = inputP.height + topPad + bottomTextPad
+                    val totalH = inputH + bottomRowH
+                    val plusP = measurables[1].measure(Constraints.fixed(btnW, btnW))
+                    val capsuleP = measurables[2].measure(Constraints(maxWidth = (w - 2 * hPadCollapsed - 2 * btnW - 2 * gapExpanded).coerceAtLeast(0), minWidth = 0, minHeight = 0, maxHeight = bottomRowH))
+                    val actionP = measurables[3].measure(Constraints.fixed(btnW, btnW))
+                    layout(w, totalH) {
+                        inputP.placeRelative(hPadExpanded, topPad)
+                        val cy = inputH + bottomRowH / 2
+                        plusP.placeRelative(10.dp.roundToPx(), cy - plusP.height / 2)
+                        capsuleP.placeRelative(10.dp.roundToPx() + btnW + gapExpanded, cy - capsuleP.height / 2)
+                        actionP.placeRelative(w - 10.dp.roundToPx() - btnW, cy - actionP.height / 2)
+                    }
+                }
+            }
+        )
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -2720,104 +2912,14 @@ private fun Composer(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
         Column(Modifier.fillMaxWidth()) {
-            PendingAttachmentBar(
-                attachments = attachments,
-                onRemove = onRemoveAttachment,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)
-            )
-            if (!expandedLayout) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
-                    Spacer(Modifier.width(4.dp))
-                    ComposerInput(
-                        input = input,
-                        onValueChange = { input = it },
-                        enabled = enabled,
-                        textStyle = textStyle,
-                        placeholder = placeholder,
-                        enterToSend = enterToSend,
-                        onSend = doSend,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 6.dp, end = 4.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    ComposerActionButton(
-                        micEnabled = micEnabled,
-                        streaming = streaming,
-                        canSend = canSend,
-                        enabled = enabled,
-                        onSend = doSend,
-                        onStop = onStop,
-                        onMic = onMic
-                    )
-                }
-            } else {
-                ComposerInput(
-                    input = input,
-                    onValueChange = { input = it },
-                    enabled = enabled,
-                    textStyle = textStyle,
-                    placeholder = placeholder,
-                    enterToSend = enterToSend,
-                    onSend = doSend,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)
+            if (attachments.isNotEmpty()) {
+                PendingAttachmentBar(
+                    attachments = attachments,
+                    onRemove = onRemoveAttachment,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)
                 )
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
-                    Spacer(Modifier.width(6.dp))
-                    ModelThinkCapsule(
-                        modelName = modelName,
-                        thinkingLevel = thinkingLevel,
-                        onClick = { capsuleOpen = true }
-                    )
-                    if (networkMode != NetworkMode.OFF || nativeWebActive) {
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            Modifier
-                                .widthIn(max = 76.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f))
-                                .clickable { capsuleOpen = true }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                if (nativeWebActive) "原生联网" else networkMode.label,
-                                fontFamily = FontFamily.SansSerif,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    ComposerActionButton(
-                        micEnabled = micEnabled,
-                        streaming = streaming,
-                        canSend = canSend,
-                        enabled = enabled,
-                        onSend = doSend,
-                        onStop = onStop,
-                        onMic = onMic
-                    )
-                }
             }
+            composerBody()
         }
     }
 
@@ -2860,74 +2962,6 @@ private fun Composer(
                         }
                     )
                 }
-            HorizontalDivider(
-                Modifier.padding(vertical = 6.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            if (nativeWebSupported) {
-                Text(
-                    "模型自带联网（官方 API）",
-                    fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                if (nativeSupportsUrl) {
-                    SheetRadioRow(
-                        label = "DeepSeek 原生 · 联网搜索 + 阅读链接",
-                        selected = nativeSearchOn,
-                        onClick = {
-                            onNativeWebChange(true)
-                            capsuleOpen = false
-                        }
-                    )
-                    SheetRadioRow(
-                        label = "DeepSeek 原生 · 仅阅读链接（不主动搜索）",
-                        selected = !nativeSearchOn && nativeWebActive,
-                        onClick = {
-                            onNativeReadOnlyChange()
-                            capsuleOpen = false
-                        }
-                    )
-                    Text(
-                        "DeepSeek 官方限制：原生联网/阅读开启时不与本地自定义工具（Amap/生图/ZChat 等）混用；需同时使用本地工具请选下方 App 搜索工具。",
-                        fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    SheetRadioRow(
-                        label = "模型自带联网 · $nativeWebLabel",
-                        selected = nativeWebActive,
-                        onClick = {
-                            onNativeWebChange(true)
-                            capsuleOpen = false
-                        }
-                    )
-                }
-                if (nativeWebActive && nativeWebBilling.isNotBlank()) {
-                    Text(nativeWebBilling, fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            }
-            Text(
-                "联网方式（App 搜索工具） · 引擎：$appEngineLabel",
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
-            listOf(
-                NetworkMode.OFF to "离线（关闭搜索与网页读取）",
-                NetworkMode.READ to "仅链接（只读取你给的网页）",
-                NetworkMode.SEARCH to "可搜索（主动搜索并读链接）"
-            ).forEach { (mode, label) ->
-                SheetRadioRow(
-                    label = label,
-                    selected = !nativeWebActive && networkMode == mode,
-                    onClick = {
-                        if (nativeWebActive) onNativeWebChange(false)
-                        onNetworkChange(mode)
-                        capsuleOpen = false
-                    }
-                )
-            }
             Spacer(Modifier.height(20.dp))
         }
     }

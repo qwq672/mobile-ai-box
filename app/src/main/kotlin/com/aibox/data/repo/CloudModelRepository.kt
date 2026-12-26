@@ -35,6 +35,8 @@ data class CloudModelProfile(
     val supportsAudio: Boolean = false,
     val builtinWebSearch: Boolean = false,
     val builtinUrlReader: Boolean = false,
+    /** 供应商联网参数方言（默认 auto，DataStore JSON 反序列化兼容旧数据）。 */
+    val webSearchDialect: String = "auto",
     // ==== Provider 化新增字段（全部带默认值，向后兼容历史配置/备份）====
     /** 供应商 id（deepseek / openrouter / openai / custom …），用于分组与余额端点探测。 */
     val providerId: String = "custom",
@@ -213,7 +215,8 @@ class CloudModelRepository(private val context: Context) {
         supportsVision = profile.supportsVision,
         supportsAudio = profile.supportsAudio,
         builtinWebSearch = profile.builtinWebSearch,
-        builtinUrlReader = profile.builtinUrlReader
+        builtinUrlReader = profile.builtinUrlReader,
+        webSearchDialect = profile.webSearchDialect
     )
 
     private fun decryptKey(raw: String): String {

@@ -337,15 +337,27 @@ class PluginManager(
         val backendAdapter = PluginBackendAdapter(iface, descriptor, pluginInfo)
         val descriptorAdapter = PluginDescriptorAdapter(descriptor, pluginInfo)
 
-        // 8. 注册到 BackendManagerV2
+        // v3 工具提供者提前探测：非推理/工具型插件（如 Linux 沙盒）可能 loadModel unsupported 或名称不一致，
+        // 推理后端注册失败不应解绑并阻断 moduleToolBridge，否则插件工具永远注册不上。
+        val toolProvider = runCatching {
+            iface.toolProviderBinder?.let {
+                com.aibox.plugin.IModuleToolProvider.Stub.asInterface(it)
+            }
+        }.getOrNull()
+
+        // 8. 注册到 BackendManagerV2（仅推理后端要求；工具型插件失败不阻断）
         try {
             backendManager.registerBackend(backendAdapter, descriptorAdapter)
-        } catch (e: IllegalArgumentException) {
-            // registerBackend 可能因 name 不一致抛 IllegalArgumentException
-            try { context.unbindService(bind.connection) } catch (_: Throwable) {}
-            val reason = "BackendManagerV2.registerBackend rejected: ${e.message}"
-            LogSystem.warn(logTag, reason, e)
-            return Outcome.Failure(reason, e)
+        } catch (e: Throwable) {
+            if (toolProvider != null) {
+                LogSystem.warn(logTag, "Backend register failed for tool-capable plugin $packageName (non-fatal, continue tool bridge): ${e.message}")
+                runCatching { backendManager.unregisterBackend(backendAdapter.getName()) }
+            } else {
+                try { context.unbindService(bind.connection) } catch (_: Throwable) {}
+                val reason = "BackendManagerV2.registerBackend rejected: ${e.message}"
+                LogSystem.warn(logTag, reason, e)
+                return Outcome.Failure(reason, e)
+            }
         }
 
         // 9. 持久化"已启用"
@@ -364,12 +376,7 @@ class PluginManager(
                 com.aibox.plugin.IModelImporter.Stub.asInterface(it)
             }
         }.getOrNull()
-        // v3 可选扩展：模块向 agent 暴露工具（旧插件 unknown transaction → runCatching 回退 null）
-        val toolProvider = runCatching {
-            iface.toolProviderBinder?.let {
-                com.aibox.plugin.IModuleToolProvider.Stub.asInterface(it)
-            }
-        }.getOrNull()
+        // toolProvider 已在步骤 8 前探测
 
         val handle = PluginHandle(
             info = pluginInfo,

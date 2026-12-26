@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Memory
@@ -151,7 +152,8 @@ fun AppDrawerSheet(
                 DrawerNavEntry(Dest.Home.route, "工作台", Icons.Outlined.Home),
                 DrawerNavEntry(Dest.Models.route, "模型", Icons.Outlined.Memory),
                 DrawerNavEntry(Dest.Benchmark.route, "实验室", Icons.Outlined.Analytics),
-                DrawerNavEntry(Dest.History.route, "历史话题", Icons.Outlined.History)
+                DrawerNavEntry(Dest.History.route, "历史话题", Icons.Outlined.History),
+                DrawerNavEntry(Dest.Workspace.route, "Linux 工作区", Icons.Outlined.Terminal)
             )
             Column(Modifier.padding(horizontal = 14.dp)) {
                 navEntries.forEach { item ->

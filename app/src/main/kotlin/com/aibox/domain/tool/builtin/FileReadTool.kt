@@ -47,7 +47,7 @@ class FileReadTool(private val sandbox: SessionSandbox? = null) : Tool {
     override val id: String = "file_read"
     override val displayName: String = "读取文件"
     override val description: String =
-        "读取设备上的文件内容(按绝对路径)。需要用户确认。仅允许应用私有目录与已授权路径。"
+        "读取设备上的文件内容。支持绝对路径或工作区相对路径（如 uploads/a.txt、outputs/result.md）。需要用户确认。"
     override val category: ToolCategory = ToolCategory.ADVANCED
     override val icon: String = "📄"
 
@@ -83,9 +83,13 @@ class FileReadTool(private val sandbox: SessionSandbox? = null) : Tool {
             ?: return Outcome.Failure("Missing path")
 
         // 逻辑沙盒白名单：与 FileWrite 一致，拒绝应用私有目录外与 .. 穿越
+        val effectivePath = if (path.startsWith("/")) path else {
+            val ws = com.aibox.domain.linux.LinuxRuntimeProvider.workspace(com.aibox.AIBoxApp.instance).workspaceRoot
+            java.io.File(ws, path).absolutePath
+        }
         val resolved = if (sandbox != null) {
-            sandbox.resolveAllowed(path) ?: return Outcome.Failure(
-                "路径不在允许范围：只能读取应用私有目录（filesDir/cacheDir），且不能包含 .. 穿越。"
+            sandbox.resolveAllowed(effectivePath) ?: return Outcome.Failure(
+                "路径不在允许范围：只能读取应用私有目录（filesDir/cacheDir，含 Linux 工作区 uploads/ 等），且不能包含 .. 穿越。相对路径默认按工作区根目录解析。"
             )
         } else File(path).canonicalFile
 

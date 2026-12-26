@@ -1,5 +1,7 @@
 package com.aibox
 
+import kotlinx.coroutines.launch
+
 import android.app.Application
 import android.os.Build
 import androidx.work.Configuration
@@ -84,6 +86,15 @@ class AIBoxApp : Application(), Configuration.Provider {
         // ===================================================
         runCatching { container.toolBootstrap.registerBuiltinTools() }
             .onFailure { LogSystem.error(TAG, "ToolBootstrap registerBuiltinTools failed", it) }
+
+        // 通用插件工具桥：启动时异步发现所有声明 ACTION_BACKEND_PLUGIN 的插件并自动启用，
+        // 让提供 getToolProviderBinder 的工具型插件（Linux 沙盒等）无需手动进模块页即可注册工具。
+        runCatching {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { container.pluginManager.syncInstalledBackendPlugins() }
+                    .onFailure { LogSystem.warn(TAG, "startup plugin sync failed: ${it.message}") }
+            }
+        }
 
         LogSystem.info(TAG, "AIBox Application onCreate completed, version=${getAppVersion()}, safeMode=${StartupGuard.safeMode}")
         StartupGuard.phase("onCreate-done")

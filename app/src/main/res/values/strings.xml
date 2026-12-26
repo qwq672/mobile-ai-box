@@ -28,4 +28,5 @@
     <string name="nav_reset_settings">重置设置</string>
     <string name="nav_network_download">网络下载模型</string>
     <string name="nav_data_management">数据导入与导出</string>
+    <string name="nav_workspace">Linux 工作区</string>
 </resources>

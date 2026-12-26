@@ -1,0 +1,8 @@
+Bundled pure-Java archive libraries for offline and CI builds (SHA-256 verified from Maven Central):
+- commons-compress-1.21.jar: Apache License 2.0 (org.apache.commons:commons-compress:1.21)
+  sha256 6aecfd5459728a595601cfa07258d131972ffc39b492eb48bdd596577a2f244a
+- xz-1.9.jar: Public Domain (org.tukaani:xz:1.9)
+  sha256 211b306cfc44f8f96df3a0a3ddaf75ba8c5289eed77d60d72f889bb855f535e5
+
+Termux proot binaries in app/src/main/assets/linux/ are GPLv2+ (proot) and MIT/LGPL (libtalloc/libandroid-shmem),
+same source packages already used by linux-plugin.

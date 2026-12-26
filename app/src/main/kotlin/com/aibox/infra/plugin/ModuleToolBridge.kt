@@ -15,6 +15,7 @@ import com.aibox.util.outcome.Outcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -110,7 +111,7 @@ class ModuleToolBridge(
             return try {
                 val json = JSONObject()
                 params.forEach { (k, v) -> json.put(k, v) }
-                val resp = provider.invokeTool(moduleToolId, json.toString())
+                val resp = withContext(Dispatchers.IO) { provider.invokeTool(moduleToolId, json.toString()) }
                 val obj = JSONObject(resp.ifBlank { "{}" })
                 val ok = obj.optBoolean("success", false)
                 val output = obj.optString("output", "")

@@ -96,8 +96,12 @@ class FileWriteTool(private val sandbox: SessionSandbox? = null) : Tool {
         val encoding = (params["encoding"] as? String)?.takeIf { it.isNotBlank() } ?: DEFAULT_ENCODING
 
         // 逻辑沙盒白名单：路径必须在应用私有目录内且无 .. 穿越（Agent 愿景 §4 第一步）
+        val effectivePath = if (path.startsWith("/")) path else {
+            val ws = com.aibox.domain.linux.LinuxRuntimeProvider.workspace(com.aibox.AIBoxApp.instance).workspaceRoot
+            java.io.File(ws, path).absolutePath
+        }
         val resolved = if (sandbox != null) {
-            sandbox.resolveAllowed(path) ?: return Outcome.Failure(
+            sandbox.resolveAllowed(effectivePath) ?: return Outcome.Failure(
                 "路径不在允许范围：只能写入应用私有目录（filesDir/cacheDir），且不能包含 .. 穿越。请改用应用内路径。"
             )
         } else File(path).canonicalFile

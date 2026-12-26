@@ -94,6 +94,7 @@ class SettingsRepository(private val context: Context) {
         val CLOUD_AUDIO     = booleanPreferencesKey("cloud_supports_audio")
         val CLOUD_WEB       = booleanPreferencesKey("cloud_builtin_web_search")
         val CLOUD_URL       = booleanPreferencesKey("cloud_builtin_url_reader")
+        val CLOUD_WEB_DIALECT = stringPreferencesKey("cloud_web_search_dialect")
         // 低电量提示：两级都可被用户永久关闭（默认开启）
         val WARN_LOW_BATTERY      = booleanPreferencesKey("warn_low_battery")
         val WARN_CRITICAL_BATTERY = booleanPreferencesKey("warn_critical_battery")
@@ -212,7 +213,8 @@ class SettingsRepository(private val context: Context) {
             supportsVision = p[Keys.CLOUD_VISION] ?: false,
             supportsAudio = p[Keys.CLOUD_AUDIO] ?: false,
             builtinWebSearch = p[Keys.CLOUD_WEB] ?: false,
-            builtinUrlReader = p[Keys.CLOUD_URL] ?: false
+            builtinUrlReader = p[Keys.CLOUD_URL] ?: false,
+            webSearchDialect = p[Keys.CLOUD_WEB_DIALECT] ?: "auto"
         )
     }
 
@@ -253,6 +255,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.CLOUD_AUDIO] = c.supportsAudio
             p[Keys.CLOUD_WEB] = c.builtinWebSearch
             p[Keys.CLOUD_URL] = c.builtinUrlReader
+            p[Keys.CLOUD_WEB_DIALECT] = c.webSearchDialect
             // 明文一律不落盘
             p.remove(Keys.CLOUD_API_KEY)
             if (encrypted.isNotBlank()) {
@@ -534,7 +537,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun resetCloud() = context.dataStore.edit { p ->
         listOf(
             Keys.CLOUD_ENABLED, Keys.CLOUD_BASE_URL, Keys.CLOUD_API_KEY, Keys.CLOUD_MODEL,
-            Keys.CLOUD_VISION, Keys.CLOUD_AUDIO, Keys.CLOUD_WEB, Keys.CLOUD_URL,
+            Keys.CLOUD_VISION, Keys.CLOUD_AUDIO, Keys.CLOUD_WEB, Keys.CLOUD_URL, Keys.CLOUD_WEB_DIALECT,
             Keys.CLOUD_MAX_TOKENS
         ).forEach { p.remove(it) }
         LogSystem.info("aibox.settings", "resetCloud done")

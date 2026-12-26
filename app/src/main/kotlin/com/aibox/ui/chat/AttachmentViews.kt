@@ -128,7 +128,7 @@ fun MessageAttachments(
 ) {
     if (attachments.isEmpty()) return
     val images = attachments.filter { it.kind == "image" }
-    val files = attachments.filter { it.kind == "text" }
+    val files = attachments.filter { it.kind != "image" }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (images.isNotEmpty()) {
             Row(

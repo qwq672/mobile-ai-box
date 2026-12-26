@@ -45,7 +45,9 @@ data class CloudConfig(
     /** 供应商自带联网搜索（无需本地 web_search 工具）。 */
     val builtinWebSearch: Boolean = false,
     /** 供应商自带 URL 阅读（无需本地 url_reader 工具）。 */
-    val builtinUrlReader: Boolean = false
+    val builtinUrlReader: Boolean = false,
+    /** 供应商联网搜索参数方言（auto / enable_search / web_search_options / openrouter / zhipu / kimi / deepseek）。 */
+    val webSearchDialect: String = WebSearchDialects.AUTO
 ) {
     /** 配置是否可用于发起请求。 */
     val usable: Boolean

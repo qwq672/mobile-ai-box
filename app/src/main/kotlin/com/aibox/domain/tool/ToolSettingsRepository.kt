@@ -333,7 +333,9 @@ class ToolSettingsRepository(private val context: Context) {
         "url_reader",
         "image_search",
         "map_search",
-        "device_info_basic"
+        "device_info_basic",
+        "linux_exec",
+        "workspace_list"
     ) + NEW_V24_TOOLS
 
     companion object {

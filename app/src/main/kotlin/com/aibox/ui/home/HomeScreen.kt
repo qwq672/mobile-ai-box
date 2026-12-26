@@ -433,7 +433,10 @@ private fun dispatchShortcutClick(
         ShortcutTargetType.IMAGE_GEN -> onOpenImageGen(shortcut)
         ShortcutTargetType.ASR -> onOpenASR()
         ShortcutTargetType.TTS -> onOpenTTS()
-        ShortcutTargetType.TRANSLATE -> onOpenTranslate()
+        ShortcutTargetType.TRANSLATE -> {
+            com.aibox.ui.translate.TranslatePresetBridge.set(shortcut.presetConfig.sourceLanguage, shortcut.presetConfig.targetLanguage)
+            onOpenTranslate()
+        }
         ShortcutTargetType.BENCHMARK -> onOpenBenchmark()
         ShortcutTargetType.PLUGIN_PAGE -> {
             // 模块管理页入口（2026-11-25：从"添加到主页"创建的快捷方式点此进入）

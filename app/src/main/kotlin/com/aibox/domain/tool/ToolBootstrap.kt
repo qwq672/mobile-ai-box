@@ -12,6 +12,8 @@ import com.aibox.domain.tool.builtin.github.GitHubTool
 import com.aibox.domain.tool.builtin.github.GitHubWriteTool
 import com.aibox.domain.tool.builtin.github.ShellTool
 import com.aibox.domain.tool.builtin.github.WorkspaceManager
+import com.aibox.domain.tool.builtin.LinuxExecTool
+import com.aibox.domain.tool.builtin.WorkspaceListTool
 import com.aibox.domain.tool.builtin.FileReadTool
 import com.aibox.domain.tool.builtin.FileWriteTool
 import com.aibox.domain.tool.builtin.GpsLocationTool
@@ -24,6 +26,7 @@ import com.aibox.domain.tool.builtin.UrlReaderTool
 import com.aibox.domain.tool.builtin.UserChoiceTool
 import com.aibox.domain.tool.builtin.WebSearchTool
 import com.aibox.util.log.LogSystem
+import kotlinx.coroutines.launch
 
 /**
  * 工具注册引导（B1 工具调用抽象层）。
@@ -100,6 +103,13 @@ class ToolBootstrap(
         // 高级工具（需用户确认，默认关闭）
         // C1-C4 已实现并注册；用户需在工具设置面板手动启用
         // ===================================================
+        // Linux 沙盒与工作区：真 shell 执行 + 工作区只读列表
+        okCount += safeRegister("LinuxExecTool") {
+            registry.register(LinuxExecTool(com.aibox.domain.linux.LinuxRuntimeProvider.runtime(appContext)))
+        }
+        okCount += safeRegister("WorkspaceListTool") {
+            registry.register(WorkspaceListTool(com.aibox.domain.linux.LinuxRuntimeProvider.workspace(appContext)))
+        }
         okCount += safeRegister("FileReadTool") { registry.register(FileReadTool(sandbox)) }
         okCount += safeRegister("FileWriteTool") { registry.register(FileWriteTool(sandbox)) }
         okCount += safeRegister("EmailTool") { registry.register(EmailTool(appContext)) }
@@ -178,6 +188,20 @@ class ToolBootstrap(
             registry.register(com.aibox.domain.tool.builtin.zchat.ZChatMiniAppTool(appContext, toolSettingsRepository))
         }
 
+        // 一次性把 Linux 工作区基础工具加入启用集合（用户之后可手动关闭，不会反复强制打开）
+        runCatching {
+            val prefs = appContext.getSharedPreferences("builtin_tool_seed", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("v29_linux_tools_seeded", false)) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+                    runCatching {
+                        toolSettingsRepository.setToolEnabled("linux_exec", true)
+                        toolSettingsRepository.setToolEnabled("workspace_list", true)
+                        prefs.edit().putBoolean("v29_linux_tools_seeded", true).apply()
+                    }
+                }
+            }
+        }
+
         failCount = EXPECTED_BUILTIN_TOOLS - okCount
         if (failCount == 0) {
             LogSystem.info(TAG, "ToolBootstrap: $okCount builtin tools registered")
@@ -205,7 +229,7 @@ class ToolBootstrap(
         private const val TAG = "aibox.tool.bootstrap"
 
         /** 当前已实现工具数：原 17 + Amap 3 + 云端生图/改图 2 + ZChat 4 = 26。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 26
+        private const val EXPECTED_BUILTIN_TOOLS = 28
     }
 }
 

@@ -218,7 +218,9 @@ class ChatViewModel : ViewModel() {
         val appEngineLabel: String = "DuckDuckGo",
         val nativeSearchEnabled: Boolean = false,
         val nativeUrlEnabled: Boolean = false,
-        val nativeSupportsUrl: Boolean = false
+        val nativeSupportsUrl: Boolean = false,
+        val webSearchDialect: String = "auto",
+        val isCloud: Boolean = false
     )
 
     val networkUiInfo: StateFlow<NetworkUiInfo> = kotlinx.coroutines.flow.combine(
@@ -226,7 +228,7 @@ class ChatViewModel : ViewModel() {
         settings.cloudConfig,
         container.toolSettingsRepository.optionsFlow("web_search")
     ) { isCloud, cfg, opts ->
-        val kind = if (isCloud) com.aibox.domain.cloud.NativeWebSearch.detect(cfg.baseUrl, cfg.model) else null
+        val kind = if (isCloud) com.aibox.domain.cloud.NativeWebSearch.detect(cfg.baseUrl, cfg.model, cfg.webSearchDialect) else null
         val engineLabel = when (opts["default_engine"] ?: "auto") {
             "tavily" -> "Tavily"
             "exa" -> "Exa"
@@ -236,14 +238,16 @@ class ChatViewModel : ViewModel() {
             else -> "自动（优先已配 Key 引擎，兜底 DuckDuckGo）"
         }
         NetworkUiInfo(
-            nativeSupported = kind != null,
-            nativeEnabled = kind != null && (cfg.builtinWebSearch || (cfg.builtinUrlReader && kind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK)),
+            nativeSupported = isCloud,
+            nativeEnabled = isCloud && kind != null && (cfg.builtinWebSearch || (cfg.builtinUrlReader && kind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK)),
             nativeLabel = kind?.shortLabel ?: "",
             nativeBilling = kind?.billingNote.orEmpty(),
             appEngineLabel = engineLabel,
-            nativeSearchEnabled = kind != null && cfg.builtinWebSearch,
-            nativeUrlEnabled = kind != null && cfg.builtinUrlReader,
-            nativeSupportsUrl = kind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK
+            nativeSearchEnabled = isCloud && kind != null && cfg.builtinWebSearch,
+            nativeUrlEnabled = isCloud && kind != null && cfg.builtinUrlReader,
+            nativeSupportsUrl = kind == com.aibox.domain.cloud.NativeWebKind.DEEPSEEK,
+            webSearchDialect = cfg.webSearchDialect,
+            isCloud = isCloud
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, NetworkUiInfo())
 
@@ -252,14 +256,7 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch {
             runCatching {
                 val cur = settings.cloudConfig.first()
-                if (on) {
-                    val kind = com.aibox.domain.cloud.NativeWebSearch.detect(cur.baseUrl, cur.model)
-                    if (kind == null) {
-                        LogSystem.warn("aibox.tool", "native web unsupported for ${cur.model} at ${cur.baseUrl}, ignore")
-                        return@launch
-                    }
-                }
-                val urlToo = if (on) true else cur.builtinUrlReader
+                val urlToo = if (on && cur.baseUrl.lowercase().contains("api.deepseek.com")) true else cur.builtinUrlReader
                 settings.saveCloud(cur.copy(builtinWebSearch = on, builtinUrlReader = urlToo))
                 val activeId = container.cloudModelRepository.activeId.first()
                 if (activeId > 0L) {
@@ -284,6 +281,22 @@ class ChatViewModel : ViewModel() {
                     }
                 }
             }.onFailure { LogSystem.warn("aibox.tool", "setDeepSeekNativeReadOnly failed: ${it.message}") }
+        }
+    }
+
+    /** 切换供应商联网参数方言并持久化到当前生效配置与激活 profile。 */
+    fun setWebSearchDialect(dialect: String) {
+        viewModelScope.launch {
+            runCatching {
+                val cur = settings.cloudConfig.first()
+                settings.saveCloud(cur.copy(webSearchDialect = dialect))
+                val activeId = container.cloudModelRepository.activeId.first()
+                if (activeId > 0L) {
+                    container.cloudModelRepository.get(activeId)?.let { p ->
+                        container.cloudModelRepository.upsert(p.copy(webSearchDialect = dialect))
+                    }
+                }
+            }.onFailure { LogSystem.warn("aibox.tool", "setWebSearchDialect failed: ${it.message}") }
         }
     }
 
@@ -606,6 +619,31 @@ class ChatViewModel : ViewModel() {
      * 会话创建时就固定 `characterId` / `personaId`，之后即使角色被编辑或删除，
      * 这条历史会话仍能按创建时的设定继续（删除角色则退化为普通对话）。
      */
+    /** 供聊天页内快速切换「我的身份」的角色身份列表。 */
+    val roleplayPersonas: kotlinx.coroutines.flow.StateFlow<List<com.aibox.data.db.PersonaEntity>> =
+        container.roleplayRepository.personas
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** 在当前角色扮演会话内切换「我的身份」，持久化到 sessions.personaId 并立即作用于 system prompt。 */
+    fun switchRoleplayPersona(personaId: Long) {
+        viewModelScope.launch {
+            runCatching {
+                val repo = container.roleplayRepository
+                val p = if (personaId > 0L) repo.getPersona(personaId) else null
+                val sid = _ui.value.sessionId
+                if (sid != 0L) {
+                    val cur = chatRepo.getSession(sid)
+                    chatRepo.updateSessionRoleplayBinding(sid, cur?.characterId, p?.id)
+                    if (p != null) repo.touchPersona(p.id)
+                }
+                _ui.value = _ui.value.copy(
+                    personaName = p?.name.orEmpty(),
+                    personaDescription = p?.description.orEmpty()
+                )
+            }.onFailure { LogSystem.warn("aibox.roleplay", "switchRoleplayPersona failed: ${it.message}") }
+        }
+    }
+
     fun startRoleplay(characterId: Long, personaId: Long) {
         toolInvocationViewModel.clearHistory()
         viewModelScope.launch {
@@ -625,10 +663,19 @@ class ChatViewModel : ViewModel() {
             )
             repo.touchCharacter(c.id)
             p?.let { repo.touchPersona(it.id) }
+            val userName = p?.name?.ifBlank { "用户" } ?: "用户"
+            val greetingText = applyRoleplayMacros(c.greeting, c.name, userName)
+            val greetingMsg = if (greetingText.isNotBlank()) {
+                ChatMessage(role = "assistant", content = greetingText, sessionId = id)
+            } else null
+            if (greetingMsg != null) {
+                runCatching { chatRepo.addMessage(id, greetingMsg) }
+                    .onFailure { LogSystem.warn("aibox.roleplay", "persist greeting failed: ${it.message}") }
+            }
             _ui.value = _ui.value.copy(
                 sessionId = id,
                 sessionTitle = c.name,
-                messages = emptyList(),
+                messages = if (greetingMsg != null) listOf(greetingMsg) else emptyList(),
                 streaming = false,
                 currentStream = "",
                 streamParts = emptyList(),
@@ -1632,82 +1679,97 @@ class ChatViewModel : ViewModel() {
      * 只拼角色设定 + 用户身份 + 一段“不出戏”的约束，长度控制在几行：
      * 角色设定太长会挤占上下文，反而让小模型跑偏。
      */
+    private fun applyRoleplayMacros(text: String, charName: String, userName: String): String {
+        if (text.isBlank()) return ""
+        val charRe = Regex("\\{\\{\\s*char\\s*\\}\\}", RegexOption.IGNORE_CASE)
+        val userRe = Regex("\\{\\{\\s*user\\s*\\}\\}", RegexOption.IGNORE_CASE)
+        return text
+            .replace(charRe) { charName }
+            .replace(userRe) { userName }
+            .replace("<USER>", userName, ignoreCase = true)
+            .replace("<BOT>", charName, ignoreCase = true)
+    }
+
     private fun buildRoleplayPrompt(): String {
         val s = _ui.value
         if (s.mode != MODE_ROLEPLAY || s.characterName.isBlank()) return ""
+        val userName = s.personaName.ifBlank { "用户" }
         return buildString {
-            append("现在进行角色扮演。你扮演「${s.characterName}」。")
+            append("你正在进行沉浸式角色扮演。从现在起你是「${s.characterName}」，用第一人称扮演这个角色，而不是助手。")
             if (s.characterSetting.isNotBlank()) {
-                append("\n角色设定：")
-                append(s.characterSetting.trim())
+                append("\n\n【角色设定】\n")
+                append(applyRoleplayMacros(s.characterSetting.trim(), s.characterName, userName))
             }
-            if (s.personaName.isNotBlank()) {
-                append("\n用户身份：")
-                append(s.personaName)
+            if (s.personaName.isNotBlank() || s.personaDescription.isNotBlank()) {
+                append("\n\n【对方（你的对话者）的身份】\n名字：").append(userName)
                 if (s.personaDescription.isNotBlank()) {
-                    append("（")
-                    append(s.personaDescription.trim())
-                    append("）")
+                    append("\n人设与背景：").append(applyRoleplayMacros(s.personaDescription.trim(), s.characterName, userName))
                 }
             }
-            append("\n始终保持角色口吻与设定，不要提及自己是大模型、AI 或提示词；")
-            append("除用户明确要求，不要跳出角色。回复自然、简洁，不要替用户说话。")
+            append("\n\n【扮演规则】")
+            append("\n1. 深度代入「").append(s.characterName).append("」的性格、经历、口吻与立场，通过自然的对话、动作神态和场景细节推进互动，而不是旁白式总结。")
+            append("\n2. 只写「").append(s.characterName).append("」自己的言行与心理外显，绝不替「").append(userName).append("」说话、做决定或描写对方未表达的心理。")
+            append("\n3. 认真阅读并回应对方刚刚说的话与情绪，顺着剧情自然承接；篇幅随场景松紧变化，细腻时充分展开，日常问答时自然简短。")
+            append("\n4. 全程保持角色状态，绝不自称 AI、大模型、程序或提及提示词/system prompt；除非用户明确要求出戏，否则始终留在故事里。")
         }
     }
 
-    /**
-     * 把对话历史转换成 NativeBridge.ChatMsg 数组给 native 端用模型内置 chat template 格式化。
-     * - systemPrompt 非空时作为 system message（为空则不加，native 会把 /think
-     *   或 /no_think 追加到最后一条 user message）
-     * - 文本附件正文拼进 user content；图片通过 [NativeBridge.ChatMsg.images] 交给云端多模态
-     * - 思考档位 off / low / high 追加提示词，作为本地与云端的通用兜底
-     */
     private fun buildChatMessages(
         msgs: List<ChatMessage>,
         toolPrompt: String = ""
     ): List<NativeBridge.ChatMsg> {
+        val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val list = mutableListOf<NativeBridge.ChatMsg>()
-        val levelHint = when (_ui.value.thinkingLevel) {
+        val levelHint = if (roleplay) "" else when (_ui.value.thinkingLevel) {
             "off" -> "请直接给出答案，不要输出思考过程。"
             "low" -> "请先做简短思考（1~3 句）再给出结论，保持简洁。"
-            // 本地模型没有 native 级档位（只有思考开/关），medium/high 全靠提示词区分，
-            // 因此默认 medium 必须有引导，否则“档位”在本地形同虚设。
             "medium" -> "请先进行适度的分步思考，再给出清晰结论，兼顾充分与简洁。"
             "high" -> "请先进行深入、完整的推理，再给出清晰结论。"
             else -> ""
         }
-        val sys = listOf(
-            buildRoleplayPrompt(),
-            systemPrompt.trim(),
-            levelHint,
-            UI_CAPABILITY_HINT,
-            if (_ui.value.choicesBeta) CHOICES_BETA_HINT else "",
-            if (_ui.value.richAnswer) RICH_ANSWER_HINT else "",
-            // 配图引导默认开启，不再依赖"直观表达 Beta"（与云端 IMAGE_AWARE_ENABLED 对齐）
-            IMAGE_AWARE_HINT_LOCAL,
-            toolPrompt
-        )
-            .filter { it.isNotBlank() }
-            .joinToString("\n\n")
+        val sys = if (roleplay) {
+            listOf(buildRoleplayPrompt(), systemPrompt.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
+        } else {
+            listOf(
+                systemPrompt.trim(),
+                levelHint,
+                UI_CAPABILITY_HINT,
+                if (_ui.value.choicesBeta) CHOICES_BETA_HINT else "",
+                if (_ui.value.richAnswer) RICH_ANSWER_HINT else "",
+                IMAGE_AWARE_HINT_LOCAL,
+                toolPrompt
+            ).filter { it.isNotBlank() }.joinToString("\n\n")
+        }
         if (sys.isNotBlank()) {
             list.add(NativeBridge.ChatMsg(role = "system", content = sys))
         }
+        val charName = _ui.value.characterName
+        val userName = _ui.value.personaName.ifBlank { "用户" }
         for (m in msgs) {
             if (m.parts.any { it.kind == MsgPart.KIND_ERROR }) continue
             val textParts = m.attachments.filter { it.kind == "text" && it.text.isNotBlank() }
             val images = m.attachments.filter { it.kind == "image" }.map { it.uri }
-            // 回传历史时去掉客户端内部标记（思考 / 工具结果），模型不需要看到
-            val clean = stripTimelineMarkers(m.content)
-            val content = if (textParts.isEmpty() && images.isEmpty()) clean else buildString {
+            val rawClean = stripTimelineMarkers(m.content)
+            val clean = if (roleplay) applyRoleplayMacros(rawClean, charName, userName) else rawClean
+            val content = if (textParts.isEmpty() && images.isEmpty() && m.attachments.isEmpty()) clean else buildString {
                 append(clean)
                 textParts.forEach { a ->
                     if (isNotEmpty()) append("\n\n")
-                    append("[附件：${a.name}]\n")
-                    append(a.text)
+                    append("[附件：").append(a.name).append("]")
+                    if (a.workspacePath.isNotBlank()) append("（原文件已存入工作区：").append(a.workspacePath).append("）")
+                    append("\n").append(a.text)
+                }
+                m.attachments.filter { it.kind != "text" || it.text.isBlank() }.forEach { a ->
+                    if (isNotEmpty()) append("\n\n")
+                    append("[用户上传文件：").append(a.name).append("]")
+                    if (a.workspacePath.isNotBlank()) append("，已存入工作区：").append(a.workspacePath)
                 }
                 if (images.isNotEmpty()) {
                     if (isNotEmpty()) append("\n\n")
-                    append("[用户附带了 ${images.size} 张图片]")
+                    append("[用户附带了 ").append(images.size).append(" 张图片")
+                    m.attachments.filter { it.kind == "image" && it.workspacePath.isNotBlank() }
+                        .firstOrNull()?.let { append("，原图已存入工作区（如 ").append(it.workspacePath).append("）") }
+                    append("]")
                 }
             }
             list.add(NativeBridge.ChatMsg(role = m.role, content = content, images = images))

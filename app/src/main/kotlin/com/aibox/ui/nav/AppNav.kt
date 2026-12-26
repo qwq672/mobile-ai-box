@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Thermostat
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -125,6 +126,7 @@ sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
     data object Benchmark : Dest("benchmark", R.string.nav_benchmark, Icons.Filled.Analytics)
     data object AutoTune : Dest("autotune", R.string.nav_autotune, Icons.Filled.Tune)
     data object Translate : Dest("translate", R.string.nav_translate, Icons.Filled.Public)
+    data object Workspace : Dest("linux_workspace", R.string.nav_workspace, Icons.Outlined.Terminal)
     data object ImageGen : Dest("image_gen", R.string.nav_image_gen, Icons.Outlined.Image)
     data object Roleplay : Dest("roleplay", R.string.nav_roleplay, Icons.Outlined.SmartToy)
     data object DebugChat : Dest("debug_chat", R.string.nav_debug_chat, Icons.Filled.Tune)
@@ -401,6 +403,9 @@ private fun MainNav() {
                         onOpenToolSettings = { nav.navigate(Dest.ToolSettings.route) },
                         onOpenModels = { nav.navigate(Dest.Models.route) },
                         onOpenCloudModelEdit = { id -> nav.navigate("cloud_model_edit/$id") },
+                        onOpenRoleplay = { nav.navigate(Dest.Roleplay.route) },
+                        onOpenTranslate = { nav.navigate(Dest.Translate.route) },
+                        onOpenWorkspace = { nav.navigate(Dest.Workspace.route) },
                         onOpenShortcutEditor = {
                             // E 主页 Hybrid：ChatScreen "保存为快捷方式" 菜单
                             // 草稿已通过 ShortcutEditorLauncher.setPendingDraft 传递，编辑器 init{} 自动消费
@@ -584,13 +589,27 @@ private fun MainNav() {
                     )
                 }
                 composable(Dest.Translate.route) {
-                    // 翻译页占位:目前显示"需要安装翻译模块"提示
-                    // 后续接入 Translate 模块后改为真实 TranslateScreen
-                    TranslatePlaceholderScreen(onBack = { nav.popBackStack() })
+                    com.aibox.ui.translate.TranslateScreen(onBack = { nav.popBackStack() })
+                }
+                composable(Dest.Workspace.route) {
+                    com.aibox.ui.workspace.LinuxWorkspaceScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenModules = { nav.navigate(Dest.Modules.route) }
+                    )
                 }
                 composable(Dest.ImageGen.route) {
                     // 图像生成页框架（参数表单 / 模块发现 / 队列占位；推理后端待接入）
                     ImageGenScreen(onBack = { nav.popBackStack() })
+                }
+                composable("roleplay_identity") {
+                    RoleplayScreen(
+                        onBack = { nav.popBackStack() },
+                        onStartChat = { characterId, personaId ->
+                            RoleplayLauncher.setPending(characterId, personaId)
+                            nav.navigate(Dest.Chat.route)
+                        },
+                        initialFocusPersona = true
+                    )
                 }
                 composable(Dest.Roleplay.route) {
                     RoleplayScreen(
@@ -629,120 +648,6 @@ private fun MainNav() {
     InAppNoticeHost()
     // 任务条（Popup 悬浮，展示模型加载等任务的进度与取消）
     com.aibox.ui.components.TaskBarHost()
-}
-
-/**
- * 翻译页占位:目前无 Translate 模块时显示。
- * 等 Translate 模块 APK 安装后,宿主扫描发现模块,本页面替换为真实 TranslateScreen。
- *
- * 改进:动态扫描已安装模块,告知用户"已安装 / 尚未安装"两种状态。
- * (宿主尚未实现 TranslateScreen 真实集成,即使模块安装,也只能告知用户"已检测到")
- */
-@Composable
-private fun TranslatePlaceholderScreen(onBack: () -> Unit) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val installedModule = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.aibox.domain.module.DiscoveredModule?>(null) }
-    val scanning = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        scope.launch {
-            scanning.value = true
-            try {
-                val modules = com.aibox.domain.module.ModuleDiscoveryService(ctx).discoverAll()
-                installedModule.value = modules.firstOrNull { it.type == com.aibox.domain.module.ModuleType.TRANSLATE_MODULE }
-            } finally {
-                scanning.value = false
-            }
-        }
-    }
-
-    androidx.compose.material3.Scaffold(
-        topBar = {
-            androidx.compose.material3.TopAppBar(
-                title = { androidx.compose.material3.Text("翻译") },
-                navigationIcon = {
-                    androidx.compose.material3.IconButton(onClick = onBack) {
-                        androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Filled.ArrowBack,
-                            contentDescription = "返回"
-                        )
-                    }
-                },
-                actions = {
-                    androidx.compose.material3.IconButton(onClick = {
-                        scope.launch {
-                            scanning.value = true
-                            try {
-                                val modules = com.aibox.domain.module.ModuleDiscoveryService(ctx).discoverAll()
-                                installedModule.value = modules.firstOrNull { it.type == com.aibox.domain.module.ModuleType.TRANSLATE_MODULE }
-                            } finally {
-                                scanning.value = false
-                            }
-                        }
-                    }, enabled = !scanning.value) {
-                        androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Outlined.Refresh,
-                            contentDescription = "重新扫描"
-                        )
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        androidx.compose.foundation.layout.Box(
-            modifier = androidx.compose.ui.Modifier
-                .padding(padding)
-                .fillMaxSize(),
-            contentAlignment = androidx.compose.ui.Alignment.Center
-        ) {
-            androidx.compose.foundation.layout.Column(
-                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
-            ) {
-                androidx.compose.material3.Icon(
-                    androidx.compose.material.icons.Icons.Filled.Public,
-                    contentDescription = null,
-                    modifier = androidx.compose.ui.Modifier.size(48.dp),
-                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(16.dp))
-                val module = installedModule.value
-                if (scanning.value) {
-                    androidx.compose.material3.Text(
-                        "正在扫描已安装模块…",
-                        style = androidx.compose.material3.MaterialTheme.typography.titleMedium
-                    )
-                } else if (module != null) {
-                    androidx.compose.material3.Text(
-                        "已检测到翻译模块: ${module.displayName}",
-                        style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.primary
-                    )
-                    androidx.compose.material3.Text(
-                        "版本 ${module.version} · ${module.packageName}",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(8.dp))
-                    androidx.compose.material3.Text(
-                        "宿主集成开发中,目前仅检测到模块,尚未提供翻译 UI 入口",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    androidx.compose.material3.Text(
-                        "翻译模块尚未安装",
-                        style = androidx.compose.material3.MaterialTheme.typography.titleMedium
-                    )
-                    androidx.compose.material3.Text(
-                        "请到「模块管理」或插件市场安装 Translate 模块 APK",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
 }
 
 /**

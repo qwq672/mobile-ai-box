@@ -42,8 +42,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 26122528
-        versionName = "v261225-28"
+        versionCode = 26122629
+        versionName = "v261226-29"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())
@@ -288,6 +288,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Linux 沙盒 rootfs 解压（纯 Java，1.21 离线缓存已就绪）+ 本地入库的 xz-1.9（公共领域，SHA-256 校验）
+    implementation(files("libs/commons-compress-1.21.jar"))
+    implementation(files("libs/xz-1.9.jar"))
     debugImplementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-moshi:2.11.0")

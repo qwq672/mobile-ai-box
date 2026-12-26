@@ -218,12 +218,8 @@ object CloudProbe {
             throw CloudProbeFailure(CloudProbeError(CloudProbeErrorKind.OTHER, null, "Base URL 不能为空"))
         }
         try {
-            val raw = fetchModels(base, config.apiKey)
-            val host = runCatching { java.net.URI(base).host.orEmpty().lowercase() }.getOrDefault("")
-            // Agnes 媒体模型走专属生图/视频接口，混入聊天模型列表会导致调用报错；按域名统一过滤
-            if (host.contains("agnes-ai")) {
-                raw.filterNot { it.contains("image", ignoreCase = true) || it.contains("video", ignoreCase = true) }
-            } else raw
+            // 默认返回接口给出的全部模型（含多模态/生图/向量等），不在拉取层做白名单过滤
+            fetchModels(base, config.apiKey)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -284,11 +280,14 @@ object CloudProbe {
             else -> throw BadResponseException("模型列表格式未知")
         }
         return array.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["name"] as? JsonPrimitive)?.contentOrNull
-            id?.takeIf { it.isNotBlank() }
-        }.distinct().sorted()
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull
+                is JsonObject -> (el["id"] as? JsonPrimitive)?.contentOrNull
+                    ?: (el["name"] as? JsonPrimitive)?.contentOrNull
+                    ?: (el["model"] as? JsonPrimitive)?.contentOrNull
+                else -> null
+            }?.trim()?.takeIf { it.isNotBlank() }
+        }.distinct()
     }
 
     // ---------- 错误归类 ----------
