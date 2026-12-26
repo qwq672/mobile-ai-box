@@ -169,26 +169,75 @@ object StartupGuard {
     private fun dumpExitInfo(context: Context, info: ApplicationExitInfo) {
         ioScope.launch {
             runCatching {
+                val raw = runCatching { info.traceInputStream?.use { it.readBytes() } }.getOrNull()
                 val sb = StringBuilder()
                 sb.appendLine("timestamp=${info.timestamp}")
                 sb.appendLine("reason=${info.reasonName()}")
                 sb.appendLine("description=${info.description}")
                 sb.appendLine("importance=${info.importance} pss=${info.pss} rss=${info.rss}")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val trace = info.traceInputStream?.bufferedReader()?.use { it.readText() }
-                    if (!trace.isNullOrBlank()) {
+                if (!raw.isNullOrEmpty()) {
+                    val head = raw.copyOfRange(0, minOf(64, raw.size))
+                    val binary = head.any { it == 0.toByte() }
+                    if (binary) {
+                        // Android 12+ 对 native crash 返回二进制 tombstone.protobuf，
+                        // 直接按 UTF-8 读会得到不可诊断的乱码；保存原始字节并提取可读字段。
+                        val binFile = File(context.filesDir, "startup_last_abnormal_exit_trace.bin")
+                        binFile.writeBytes(raw)
+                        sb.appendLine("---- trace: binary tombstone (${raw.size} bytes, saved to ${binFile.absolutePath}) ----")
+                        sb.appendLine("---- readable strings ----")
+                        sb.appendLine(extractReadableStrings(raw))
+                    } else {
                         sb.appendLine("---- trace ----")
-                        sb.appendLine(trace.take(60_000))
+                        sb.appendLine(String(raw, Charsets.UTF_8).take(60_000))
                     }
+                }
+                // 附上应用自己写的 native 崩溃报告（含符号化栈），启动日志里直接可读
+                val nativeCrash = findRecentNativeCrash(context)
+                if (nativeCrash != null) {
+                    sb.appendLine("---- native crash report: ${nativeCrash.name} ----")
+                    sb.appendLine(runCatching { nativeCrash.readText().take(20_000) }.getOrDefault("(读取失败)"))
                 }
                 val file = File(context.filesDir, "startup_last_abnormal_exit.txt")
                 file.writeText(sb.toString())
                 LogSystem.error(
                     TAG,
-                    "上一次异常退出已落盘：${file.absolutePath}\n${sb.take(4_000)}"
+                    "上一次异常退出已落盘：${file.absolutePath}\n${sb.take(10_000)}"
                 )
             }
         }
+    }
+
+    /** 从二进制 tombstone（protobuf）中提取可读 ASCII 片段，按首次出现去重。 */
+    private fun extractReadableStrings(raw: ByteArray, maxChars: Int = 8_000): String {
+        val out = StringBuilder()
+        val cur = StringBuilder()
+        val seen = HashSet<String>()
+        fun flush() {
+            if (cur.length >= 4) {
+                val s = cur.toString()
+                if (seen.add(s) && out.length + s.length + 1 <= maxChars) out.appendLine(s)
+            }
+            cur.setLength(0)
+        }
+        for (b in raw) {
+            val v = b.toInt() and 0xFF
+            if (v in 0x20..0x7E || v == 0x09 || v == 0x0A || v == 0x0D) cur.append(v.toChar())
+            else flush()
+            if (out.length >= maxChars) break
+        }
+        flush()
+        return out.toString()
+    }
+
+    private fun findRecentNativeCrash(context: Context): File? {
+        val dirs = ArrayList<File>()
+        runCatching { context.getExternalFilesDir(null)?.let { dirs.add(File(it, "aibox/logs/crashes")) } }
+        dirs.add(File(context.cacheDir, "native_crashes"))
+        val now = System.currentTimeMillis()
+        return dirs.flatMap { runCatching { it.listFiles()?.toList() }.getOrDefault(emptyList()) }
+            .filter { it.isFile && it.name.startsWith("native_crash_") && it.name.endsWith(".txt") }
+            .filter { it.lastModified() >= now - RECENT_MS }
+            .maxByOrNull { it.lastModified() }
     }
 
     private fun Int.isBadStartupExit(): Boolean = when (this) {

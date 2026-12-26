@@ -1,4 +1,4 @@
-// crash_handler.cpp —— Native 信号崩溃捕获
+// crash_handler.cpp —— Native 信号崩溃捕获（带 /proc/self/maps 符号化）
 //
 // 解决的问题：Java 的 UncaughtExceptionHandler 捕获不到 SIGSEGV/SIGABRT 等 native 信号，
 // 用户遇到 native crash 时崩溃日志根本写不到文件，只能 adb logcat 抓取。
@@ -7,16 +7,17 @@
 // 1. 在 JNI 加载时通过 installNativeCrashHandler 安装 signal handler
 // 2. 捕获 SIGSEGV/SIGABRT/SIGFPE/SIGILL/SIGBUS
 // 3. signal handler 触发时：
-//    a. 用 async-signal-safe 函数写 native 栈回溯到 /data/data/<pkg>/cache/native_crash_<pid>.txt
-//    b. 通过 JNI 调用 CrashHandler.onNativeCrash（如果可行，否则跳过）
-//    c. 重新触发信号让系统走默认流程
+//    a. 用 async-signal-safe 函数写 native 栈回溯到 crashDir/native_crash_<pid>_<time>.txt
+//    b. 每一帧 pc 通过 /proc/self/maps 换算成 <lib.so>+0x<offset>，便于直接定位崩溃库
+//    c. 额外标注 fault address 所属映射（SIGBUS/SIGSEGV 定位 mmap 文件的关键）
+//    d. 重新触发信号让系统走默认流程
 // 4. 文件路径通过 setCrashDir 传入
 //
 // 重要约束（POSIX signal handler）：
-// - 只能用 async-signal-safe 函数（open/write/close/_exit 等）
+// - 只能用 async-signal-safe 函数（open/read/write/close/_exit 等）
 // - 不能用 malloc、std::string、std::ostringstream、printf 等
 // - 不能调用 JNI（不安全）
-// - 用栈缓冲 + write 即可
+// - 用静态缓冲 + write 即可，绝不占用大栈
 
 #include <jni.h>
 #include <signal.h>
@@ -26,10 +27,10 @@
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <android/log.h>
-#include <dlfcn.h>
 #include <unwind.h>  // 替代 execinfo.h,Android NDK 26+ 默认未暴露 execinfo
 
 #define TAG "AIBox-Crash"
@@ -42,7 +43,8 @@ static void safe_write(int fd, const char* s) {
     if (fd >= 0 && s) {
         size_t len = 0;
         while (s[len]) len++;
-        write(fd, s, len);
+        ssize_t ignored = write(fd, s, len);
+        (void)ignored;
     }
 }
 
@@ -52,15 +54,166 @@ static void safe_write_int(int fd, int v) {
     safe_write(fd, buf);
 }
 
-static void safe_write_hex(int fd, void* ptr) {
+static void safe_write_hex(int fd, uintptr_t ptr) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "%p", ptr);
+    snprintf(buf, sizeof(buf), "0x%lx", (unsigned long)ptr);
     safe_write(fd, buf);
+}
+
+static const char* si_code_name(int sig, int code) {
+    switch (code) {
+#ifdef SI_TKILL
+        case SI_TKILL: return "SI_TKILL (raise/tgkill)";
+#endif
+#ifdef SI_USER
+        case SI_USER: return "SI_USER (kill)";
+#endif
+#ifdef SI_KERNEL
+        case SI_KERNEL: return "SI_KERNEL";
+#endif
+#ifdef SI_QUEUE
+        case SI_QUEUE: return "SI_QUEUE";
+#endif
+        default: break;
+    }
+    // BUS_* 与 SEGV_* 的数值在 Linux 上重叠，必须按信号分别解释
+    if (sig == SIGBUS) {
+        switch (code) {
+#ifdef BUS_ADRALN
+            case BUS_ADRALN: return "BUS_ADRALN (alignment)";
+#endif
+#ifdef BUS_ADRERR
+            case BUS_ADRERR: return "BUS_ADRERR (mmap/page I/O error)";
+#endif
+#ifdef BUS_OBJERR
+            case BUS_OBJERR: return "BUS_OBJERR";
+#endif
+            default: return "BUS other";
+        }
+    }
+    if (sig == SIGSEGV) {
+        switch (code) {
+#ifdef SEGV_MAPERR
+            case SEGV_MAPERR: return "SEGV_MAPERR (unmapped)";
+#endif
+#ifdef SEGV_ACCERR
+            case SEGV_ACCERR: return "SEGV_ACCERR (permission)";
+#endif
+            default: return "SEGV other";
+        }
+    }
+    return "other";
+}
+
+// ---------------------------------------------------------------------------
+// /proc/self/maps 解析：把裸 pc 映射到 <库名>+0x<文件偏移>
+// 全部使用静态缓冲，保证 signal handler 内零动态分配、极小栈占用
+// ---------------------------------------------------------------------------
+struct MapEntry {
+    uintptr_t start;
+    uintptr_t end;
+    uintptr_t offset;
+    char path[240];
+};
+
+static MapEntry g_maps[1400];
+static int g_mapCount = 0;
+static char g_mapsBuf[262144];
+
+static uintptr_t parse_hex(const char*& p) {
+    uintptr_t v = 0;
+    while (*p) {
+        char c = *p;
+        unsigned int d;
+        if (c >= '0' && c <= '9') d = (unsigned int)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (unsigned int)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (unsigned int)(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+        p++;
+    }
+    return v;
+}
+
+static void load_proc_maps() {
+    g_mapCount = 0;
+    int fd = open("/proc/self/maps", O_RDONLY);
+    if (fd < 0) return;
+    size_t n = 0;
+    while (n + 4096 <= sizeof(g_mapsBuf)) {
+        ssize_t r = read(fd, g_mapsBuf + n, sizeof(g_mapsBuf) - n - 1);
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    close(fd);
+    g_mapsBuf[n] = '\0';
+
+    const char* p = g_mapsBuf;
+    while (*p && g_mapCount < (int)(sizeof(g_maps) / sizeof(g_maps[0]))) {
+        const char* lineStart = p;
+        while (*p && *p != '\n') p++;
+        const char* lineEnd = p;
+        if (*p == '\n') p++;
+
+        const char* q = lineStart;
+        uintptr_t start = parse_hex(q);
+        if (q == lineStart || *q != '-') continue;
+        q++;
+        uintptr_t end = parse_hex(q);
+        if (q == lineStart || *q != ' ') continue;
+        while (*q == ' ') q++;
+        // 跳过权限字段（rwxp/s）。
+        while (*q && *q != ' ') q++;
+        while (*q == ' ') q++;
+        uintptr_t fileOff = parse_hex(q);
+        while (*q && *q != ' ') q++;
+        // 跳过 dev 与 inode
+        while (*q && *q != ' ') q++;
+        while (*q == ' ') q++;
+        while (*q && *q != ' ') q++;
+        while (*q == ' ') q++;
+
+        MapEntry& e = g_maps[g_mapCount];
+        e.start = start;
+        e.end = end;
+        e.offset = fileOff;
+        size_t len = (size_t)(lineEnd - q);
+        if (len >= sizeof(e.path)) len = sizeof(e.path) - 1;
+        for (size_t i = 0; i < len; i++) e.path[i] = q[i];
+        e.path[len] = '\0';
+        g_mapCount++;
+    }
+}
+
+static const char* base_name(const char* path) {
+    if (!path || !path[0]) return nullptr;
+    const char* slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static void write_symbolized(int fd, const char* prefix, uintptr_t pc) {
+    safe_write(fd, prefix);
+    safe_write_hex(fd, pc);
+    for (int i = 0; i < g_mapCount; i++) {
+        if (g_maps[i].start <= pc && pc < g_maps[i].end) {
+            safe_write(fd, " ");
+            const char* base = base_name(g_maps[i].path);
+            if (base && base[0]) {
+                safe_write(fd, base);
+                safe_write(fd, "+0x");
+                safe_write_hex(fd, g_maps[i].offset + (pc - g_maps[i].start));
+            } else {
+                safe_write(fd, "[anonymous]");
+            }
+            return;
+        }
+    }
+    safe_write(fd, " [unmapped]");
 }
 
 // ============ unwind callback 必须在函数外定义(C 不支持嵌套函数) ============
 struct BacktraceContext {
-    int fd;
+    uintptr_t pcs[64];
     int count;
 };
 
@@ -68,20 +221,14 @@ static _Unwind_Reason_Code aibox_unwind_callback(struct _Unwind_Context* ctx, vo
     auto* btCtx = static_cast<BacktraceContext*>(data);
     if (btCtx->count >= 64) return _URC_END_OF_STACK;
     void* pc = (void*)_Unwind_GetIP(ctx);
-    if (pc) {
-        safe_write(btCtx->fd, "  #");
-        safe_write_int(btCtx->fd, btCtx->count);
-        safe_write(btCtx->fd, " pc ");
-        safe_write_hex(btCtx->fd, pc);
-        safe_write(btCtx->fd, "\n");
-        btCtx->count++;
-    }
+    if (pc) btCtx->pcs[btCtx->count++] = (uintptr_t)pc;
     return _URC_NO_REASON;
 }
 // ===========================================================================
 
 // 写崩溃信息到文件（async-signal-safe）
 static void write_native_crash(int sig, siginfo_t* info, void* context) {
+    (void)context;
     if (g_crash_dir[0] == 0) return;
 
     time_t now = time(NULL);
@@ -96,9 +243,12 @@ static void write_native_crash(int sig, siginfo_t* info, void* context) {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
 
+    load_proc_maps();
+
     safe_write(fd, "=== AIBox Native Crash Report ===\n");
     safe_write(fd, "Time: "); safe_write(fd, time_str); safe_write(fd, "\n");
     safe_write(fd, "PID: "); safe_write_int(fd, getpid()); safe_write(fd, "\n");
+    safe_write(fd, "TID: "); safe_write_int(fd, gettid()); safe_write(fd, "\n");
     safe_write(fd, "Signal: "); safe_write_int(fd, sig); safe_write(fd, "\n");
 
     const char* sig_name = "unknown";
@@ -110,26 +260,30 @@ static void write_native_crash(int sig, siginfo_t* info, void* context) {
         case SIGBUS:  sig_name = "SIGBUS";  break;
     }
     safe_write(fd, "Signal Name: "); safe_write(fd, sig_name); safe_write(fd, "\n");
-    safe_write(fd, "Code: "); safe_write_int(fd, info ? info->si_code : 0); safe_write(fd, "\n");
-    safe_write(fd, "Fault Address: "); safe_write_hex(fd, info ? info->si_addr : NULL); safe_write(fd, "\n");
-    safe_write(fd, "\n");
+    int code = info ? info->si_code : 0;
+    safe_write(fd, "Code: "); safe_write_int(fd, code); safe_write(fd, " (");
+    safe_write(fd, si_code_name(sig, code)); safe_write(fd, ")\n");
+    safe_write(fd, "Fault Address: ");
+    write_symbolized(fd, "", (uintptr_t)(info ? info->si_addr : NULL));
+    safe_write(fd, "\n\n");
 
-    safe_write(fd, "=== Native Stack Trace (approx) ===\n");
-    // Android NDK 26+ 不再默认暴露 execinfo.h,改用 _Unwind_Backtrace (libunwind)
-    // 这是 async-signal-safe 的,在 signal handler 中可安全调用
-    // aibox_unwind_callback 已在文件顶部定义(不能嵌套在函数内)
-    BacktraceContext btCtx = { fd, 0 };
+    safe_write(fd, "=== Native Stack Trace (symbolized via /proc/self/maps) ===\n");
+    BacktraceContext btCtx = {{0}, 0};
     _Unwind_Backtrace(aibox_unwind_callback, &btCtx);
     if (btCtx.count == 0) {
         safe_write(fd, "(stack trace unavailable)\n");
     }
-    safe_write(fd, "\n");
-
-    safe_write(fd, "=== End of Native Crash Report ===\n");
+    for (int i = 0; i < btCtx.count; i++) {
+        char prefix[24];
+        snprintf(prefix, sizeof(prefix), "  #%d pc ", i);
+        write_symbolized(fd, prefix, btCtx.pcs[i]);
+        safe_write(fd, "\n");
+    }
+    safe_write(fd, "\n=== End of Native Crash Report ===\n");
     close(fd);
 
     // 同时输出到 logcat
-    __android_log_print(ANDROID_LOG_FATAL, TAG, "Native crash signal=%d written to %s", sig, path);
+    __android_log_print(ANDROID_LOG_FATAL, TAG, "Native crash signal=%d code=%d written to %s", sig, code, path);
 }
 
 static void aibox_signal_handler(int sig, siginfo_t* info, void* context) {
@@ -146,7 +300,7 @@ extern "C" {
 JNIEXPORT void JNICALL
 Java_com_aibox_infra_crash_NativeCrashHandler_installNativeCrashHandler(
     JNIEnv* env, jclass clazz, jstring crashDirJ) {
-
+    (void)clazz;
     const char* crash_dir = env->GetStringUTFChars(crashDirJ, NULL);
     if (crash_dir) {
         strncpy(g_crash_dir, crash_dir, sizeof(g_crash_dir) - 1);
