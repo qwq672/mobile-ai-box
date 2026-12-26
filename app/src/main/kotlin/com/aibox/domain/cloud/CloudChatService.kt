@@ -218,7 +218,8 @@ class CloudChatService(
         var rounds = 0
         // 动态轮次上限：撞到 MAX_TOOL_ROUNDS 时询问用户是否继续；
         // 用户选继续则在本轮基础上再放宽 ROUNDS_PER_EXTEND 轮，最多累计 MAX_ROUNDS_HARD 轮防止无限循环。
-        var roundLimit = MAX_TOOL_ROUNDS
+        var roundLimit = appContext.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
+            .getInt("tool_round_limit", 8).coerceIn(2, MAX_ROUNDS_HARD)
 
         suspend fun callTurn(toolList: List<com.aibox.domain.tool.ToolFunctionSchema>): CloudTurn? {
             val sentChars = history.sumOf { it.content.length + it.images.size * 1000 }
@@ -566,7 +567,7 @@ class CloudChatService(
         /** 用户每次选「继续检索」追加的轮数。 */
         const val ROUNDS_PER_EXTEND = 2
         /** 累计轮次硬上限，防止用户一直点继续导致无限循环。 */
-        const val MAX_ROUNDS_HARD = 12
+        const val MAX_ROUNDS_HARD = 32
         const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
         /** 中途看图：单轮工具结果最多注入几张图，控制 token 成本。 */
         const val MAX_TOOL_IMAGES = 3

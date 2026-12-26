@@ -45,7 +45,7 @@ class LinuxExecTool(private val runtime: ProotLinuxRuntime) : Tool {
         val timeoutMs = (params["timeout_ms"] as? Number)?.toLong()
             ?: (params["timeout_ms"] as? String)?.toLongOrNull() ?: 60_000L
 
-        val r = runtime.exec(command, cwd, timeoutMs)
+        val r = runtime.exec(command, cwd, timeoutMs.coerceIn(1_000L, 300_000L))
         val out = buildString {
             append("[运行环境] ").append(r.modeLabel)
             append("  [退出码] ").append(r.exitCode)

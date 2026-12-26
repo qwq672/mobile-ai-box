@@ -61,6 +61,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -97,6 +99,7 @@ import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -180,6 +183,7 @@ import com.aibox.ui.theme.Type
 import com.aibox.ui.theme.squircleShape
 import com.aibox.ui.tool.ToolConfirmDialog
 import com.aibox.util.skinFeel
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -206,7 +210,9 @@ fun ChatScreen(
     onOpenCloudModelEdit: (Long) -> Unit = {},
     onOpenRoleplay: () -> Unit = {},
     onOpenWorkspace: () -> Unit = {},
-    onOpenTranslate: () -> Unit = {}
+    onOpenTranslate: () -> Unit = {},
+    onOpenSkills: () -> Unit = {},
+    onOpenMcp: () -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val enabledTools by vm.enabledToolIds.collectAsStateWithLifecycle()
@@ -329,6 +335,7 @@ fun ChatScreen(
     var thinkingDialog by remember { mutableStateOf(false) }
     var networkDialog by remember { mutableStateOf(false) }
     var roleplaySheetOpen by remember { mutableStateOf(false) }
+    var skillSheetOpen by remember { mutableStateOf(false) }
     // 用户消息编辑：编辑前的内容会作为历史版本保留
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -1160,6 +1167,24 @@ fun ChatScreen(
                         onOpenTranslate()
                     }
                 )
+                SheetActionRow(
+                    icon = Icons.Outlined.MenuBook,
+                    title = "技能挂载与 Skill 管理",
+                    subtitle = if (ui.mode == "ROLEPLAY") "角色扮演会话不注入技能（保持人设纯粹）" else "手动挂载技能正文到本次对话，或导入/编辑 SKILL.md",
+                    onClick = {
+                        sheetOpen = false
+                        skillSheetOpen = true
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.Hub,
+                    title = "MCP 服务器",
+                    subtitle = "连接远程 MCP 工具服务器（Streamable HTTP / SSE）",
+                    onClick = {
+                        sheetOpen = false
+                        onOpenMcp()
+                    }
+                )
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -1232,6 +1257,56 @@ fun ChatScreen(
                 }
             )
             Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (skillSheetOpen) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val skillMgr = remember { com.aibox.domain.skill.SkillProvider.manager(context) }
+        val allSkills by skillMgr.skills.collectAsStateWithLifecycle()
+        var mounted by remember { mutableStateOf(vm.getMountedSkills()) }
+        LaunchedEffect(Unit) { skillMgr.refresh() }
+        AIBoxSheet(
+            onDismiss = { skillSheetOpen = false },
+            title = "技能（Skill）挂载到本次对话",
+            actions = {
+                TextButton(onClick = { skillSheetOpen = false }) { Text("完成") }
+            }
+        ) {
+            Text(
+                if (ui.mode == "ROLEPLAY") "当前是角色扮演会话，为保持人设纯粹不会向模型注入技能内容。" else "已勾选的技能正文会在每轮直接注入上下文（无需模型再判断）；未挂载的已启用技能会出现在索引里供 skill_load 按需读取。",
+                fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            if (allSkills.isEmpty()) {
+                Text("暂无技能，点击下方「管理技能库」新建或导入 SKILL.md。", fontSize = 13.sp)
+            }
+            allSkills.forEach { s ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.name, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(s.description, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    }
+                    Checkbox(
+                        checked = s.slug in mounted,
+                        enabled = s.enabled && ui.mode != "ROLEPLAY",
+                        onCheckedChange = { checked ->
+                            vm.setSkillMounted(s.slug, checked)
+                            mounted = vm.getMountedSkills()
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { skillSheetOpen = false; onOpenSkills() }) {
+                    Text("管理技能库（导入 / 新建）", color = MaterialTheme.colorScheme.primary)
+                }
+            }
         }
     }
 

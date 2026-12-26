@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -153,7 +155,9 @@ fun AppDrawerSheet(
                 DrawerNavEntry(Dest.Models.route, "模型", Icons.Outlined.Memory),
                 DrawerNavEntry(Dest.Benchmark.route, "实验室", Icons.Outlined.Analytics),
                 DrawerNavEntry(Dest.History.route, "历史话题", Icons.Outlined.History),
-                DrawerNavEntry(Dest.Workspace.route, "Linux 工作区", Icons.Outlined.Terminal)
+                DrawerNavEntry(Dest.Workspace.route, "Linux 工作区", Icons.Outlined.Terminal),
+                DrawerNavEntry(Dest.Skills.route, "技能（Skills）", Icons.Outlined.MenuBook),
+                DrawerNavEntry(Dest.Mcp.route, "MCP 服务器", Icons.Outlined.Hub)
             )
             Column(Modifier.padding(horizontal = 14.dp)) {
                 navEntries.forEach { item ->

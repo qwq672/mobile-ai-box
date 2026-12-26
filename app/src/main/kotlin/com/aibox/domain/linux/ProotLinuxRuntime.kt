@@ -49,7 +49,8 @@ data class LinuxExecResult(
     val stderr: String,
     val elapsedMs: Long,
     val modeLabel: String,
-    val timedOut: Boolean = false
+    val timedOut: Boolean = false,
+    val cancelled: Boolean = false
 ) {
     val success: Boolean get() = exitCode == 0 && !timedOut
 }
@@ -71,9 +72,12 @@ class ProotLinuxRuntime(
 ) {
     private val runtimeRoot: File by lazy { File(appContext.filesDir, "linux-runtime") }
     private val prootDir: File get() = File(runtimeRoot, "proot")
-    private val prootBin: File get() = File(prootDir, "proot")
-    private val prootLoader: File get() = File(prootDir, "proot-loader")
+    // Android 10+（targetSdk >= 29）SELinux 禁止 execve 应用私有 files 目录内的文件（app_data_file，报 error=13）。
+    // proot / proot-loader 以 libproot.so / libproot-loader.so 名义放入 jniLibs，由安装器解压到 nativeLibraryDir 执行。
+    private val prootBin: File get() = File(appContext.applicationInfo.nativeLibraryDir, "libproot.so")
+    private val prootLoader: File get() = File(appContext.applicationInfo.nativeLibraryDir, "libproot-loader.so")
     private val prootLibDir: File get() = File(prootDir, "lib")
+    private val skillsBindDir: File get() = File(appContext.filesDir, "skills")
     private val prootTmpDir: File get() = File(runtimeRoot, "tmp")
     private val archiveCacheDir: File get() = File(runtimeRoot, "archives")
 
@@ -101,7 +105,7 @@ class ProotLinuxRuntime(
         return LinuxRuntimeStatus(
             activeDistro = active,
             installedIds = installed,
-            prootReady = runCatching { prootBin.exists() && prootBin.canExecute() }.getOrDefault(false)
+            prootReady = isProotReady()
         )
     }
 
@@ -110,7 +114,7 @@ class ProotLinuxRuntime(
         _status.value = prev.copy(
             activeDistro = resolveActiveDistro(),
             installedIds = specs.filter { isInstalled(it.id) }.map { it.id }.toSet(),
-            prootReady = runCatching { prootBin.exists() && prootBin.canExecute() }.getOrDefault(false)
+            prootReady = isProotReady()
         )
     }
 
@@ -139,15 +143,21 @@ class ProotLinuxRuntime(
 
     fun rootfsDir(distroId: String): File = File(runtimeRoot, "rootfs-$distroId")
 
+    fun isProotReady(): Boolean = runCatching {
+        prootBin.isFile && prootBin.canExecute() && prootLoader.isFile
+    }.getOrDefault(false)
+
     suspend fun prepareProotBinaries(): Unit = withContext(Dispatchers.IO) {
-        prootDir.mkdirs()
         prootLibDir.mkdirs()
         prootTmpDir.mkdirs()
-        copyAssetIfNeeded("linux/proot", prootBin, 0x755)
-        copyAssetIfNeeded("linux/proot-loader", prootLoader, 0x755)
+        skillsBindDir.mkdirs()
         copyAssetIfNeeded("linux/libtalloc.so.2", File(prootLibDir, "libtalloc.so.2"), 0x644)
         copyAssetIfNeeded("linux/libandroid-shmem.so", File(prootLibDir, "libandroid-shmem.so"), 0x644)
+        runCatching { android.system.Os.chmod(prootTmpDir.absolutePath, 0x1ff) }
         prootTmpDir.setWritable(true, false)
+        if (!prootBin.isFile || !prootLoader.isFile) {
+            throw IllegalStateException("proot 可执行文件未在安装包 nativeLibraryDir 中找到（需 arm64-v8a 真机安装包）：${prootBin.absolutePath}")
+        }
         refreshStatus()
     }
 
@@ -249,6 +259,63 @@ class ProotLinuxRuntime(
                         lastError = "${t.javaClass.simpleName}: ${t.message ?: "未知错误"}"
                     )
                 }
+                Result.failure(t)
+            }
+        }
+    }
+
+    /** 从本地 SAF URI 导入用户自备 rootfs 压缩包（支持 .tar.gz / .tgz / .tar.xz，按 magic bytes 识别 xz）。 */
+    suspend fun importBaseArchive(distroId: String, uri: android.net.Uri): Result<Unit> = installMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val spec = specs.firstOrNull { it.id == distroId }
+                ?: return@withContext Result.failure(IllegalArgumentException("未知发行版：$distroId"))
+            updateStatus { it.copy(installing = true, progress = 0.02f, stage = "正在读取本地压缩包…", lastError = null) }
+            var tempExtractDir: File? = null
+            try {
+                prepareProotBinaries()
+                archiveCacheDir.mkdirs()
+                val tmpArchive = File(archiveCacheDir, "$distroId-import.part")
+                if (tmpArchive.exists()) tmpArchive.delete()
+                appContext.contentResolver.openInputStream(uri)?.use { ins ->
+                    tmpArchive.outputStream().use { out -> ins.copyTo(out, 256 * 1024) }
+                } ?: throw IllegalStateException("无法打开所选文件")
+                val isXz = runCatching {
+                    val head = ByteArray(6)
+                    FileInputStream(tmpArchive).use { it.read(head) }
+                    head[0] == 0xFD.toByte() && head[1] == 0x37.toByte() && head[2] == 0x7A.toByte() && head[3] == 0x58.toByte()
+                }.getOrDefault(false)
+                val archiveFile = File(archiveCacheDir, "$distroId-import.${if (isXz) "tar.xz" else "tar.gz"}")
+                if (archiveFile.exists()) archiveFile.delete()
+                tmpArchive.renameTo(archiveFile)
+
+                val newDir = File(runtimeRoot, "rootfs-$distroId.new")
+                if (newDir.exists()) newDir.deleteRecursively()
+                newDir.mkdirs()
+                tempExtractDir = newDir
+                updateStatus { it.copy(stage = "正在解压本地底座包…", progress = 0.4f) }
+                extractRootfs(archiveFile, newDir, isXz) { extractedBytes ->
+                    val approxTotal = if (isXz) 300_000_000L else 100_000_000L
+                    val frac = (0.4 + 0.5 * (extractedBytes.toDouble() / approxTotal).coerceAtMost(1.0)).toFloat()
+                    updateStatus { it.copy(progress = frac) }
+                }
+                updateStatus { it.copy(stage = "配置 DNS、软件源与权限…", progress = 0.93f) }
+                configureRootfs(newDir, spec)
+                val finalDir = rootfsDir(distroId)
+                if (finalDir.exists()) finalDir.deleteRecursively()
+                if (!newDir.renameTo(finalDir)) throw IllegalStateException("目录重命名失败")
+                tempExtractDir = null
+                prefs.edit().putString("active_distro", spec.id).apply()
+                updateStatus {
+                    it.copy(activeDistro = spec.id, installing = false, progress = 1f,
+                        stage = "${spec.label} 本地导入完成", lastError = null)
+                }
+                refreshStatus()
+                Result.success(Unit)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { tempExtractDir?.deleteRecursively() }
+                updateStatus { it.copy(installing = false, stage = "导入失败", lastError = "${t.javaClass.simpleName}: ${t.message ?: "未知错误"}") }
                 Result.failure(t)
             }
         }
@@ -424,17 +491,17 @@ class ProotLinuxRuntime(
                 val sources = File(rootfs, "etc/apt/sources.list")
                 deleteExisting(sources)
                 sources.writeText(
-                    "deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm main contrib non-free-firmware\n" +
-                        "deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm-updates main contrib non-free-firmware\n" +
-                        "deb https://mirrors.tuna.tsinghua.edu.cn/debian-security bookworm-security main contrib non-free-firmware\n"
+                    "deb http://mirrors.tuna.tsinghua.edu.cn/debian bookworm main contrib non-free-firmware\n" +
+                        "deb http://mirrors.tuna.tsinghua.edu.cn/debian bookworm-updates main contrib non-free-firmware\n" +
+                        "deb http://mirrors.tuna.tsinghua.edu.cn/debian-security bookworm-security main contrib non-free-firmware\n"
                 )
             }
             "alpine" -> {
                 val repos = File(rootfs, "etc/apk/repositories")
                 deleteExisting(repos)
                 repos.writeText(
-                    "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main\n" +
-                        "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/community\n"
+                    "http://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main\n" +
+                        "http://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/community\n"
                 )
             }
         }
@@ -456,7 +523,50 @@ class ProotLinuxRuntime(
                     "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
             )
         }
+        // 禁止 apt 安装软件包时自动启动后台守护进程（dbus/udev 等在 proot 里会因失败导致包配置 exit 非 0）
+        val policyRc = File(rootfs, "usr/sbin/policy-rc.d")
+        policyRc.parentFile?.mkdirs()
+        policyRc.writeText("#!/bin/sh\nexit 101\n")
+        policyRc.setExecutable(true, false)
+        runCatching { android.system.Os.chmod(policyRc.absolutePath, 0x755) }
+
         File(rootfs, MARKER).writeText("distro=${spec.id}\ninstalledAt=${System.currentTimeMillis()}\n")
+    }
+
+    /** 供已安装旧底座在首次装包前补齐源与 policy-rc.d（修复早期 https 源在无 ca-certificates 时失败的问题）。 */
+    fun ensurePackagePrereqs(distroId: String) {
+        val rootfs = rootfsDir(distroId)
+        val spec = specs.firstOrNull { it.id == distroId } ?: return
+        val sources = File(rootfs, "etc/apt/sources.list")
+        if (distroId == "debian") {
+            val current = runCatching { if (sources.exists()) sources.readText() else "" }.getOrDefault("")
+            if (current.contains("https://mirrors.tuna") || !current.contains("tuna")) {
+                sources.writeText(
+                    "deb http://mirrors.tuna.tsinghua.edu.cn/debian bookworm main contrib non-free-firmware\n" +
+                        "deb http://mirrors.tuna.tsinghua.edu.cn/debian bookworm-updates main contrib non-free-firmware\n" +
+                        "deb http://mirrors.tuna.tsinghua.edu.cn/debian-security bookworm-security main contrib non-free-firmware\n"
+                )
+            }
+        } else if (distroId == "alpine") {
+            val repos = File(rootfs, "etc/apk/repositories")
+            val current = runCatching { if (repos.exists()) repos.readText() else "" }.getOrDefault("")
+            if (current.contains("https://mirrors.tuna") || !current.contains("tuna")) {
+                repos.writeText(
+                    "http://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main\n" +
+                        "http://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/community\n"
+                )
+            }
+        }
+        val policyRc = File(rootfs, "usr/sbin/policy-rc.d")
+        policyRc.parentFile?.mkdirs()
+        if (!policyRc.exists()) policyRc.writeText("#!/bin/sh\nexit 101\n")
+        policyRc.setExecutable(true, false)
+        runCatching { android.system.Os.chmod(policyRc.absolutePath, 0x755) }
+        @Suppress("UNUSED_VARIABLE")
+        val unused = spec
+        File(rootfs, "tmp").mkdirs()
+        runCatching { android.system.Os.chmod(File(rootfs, "tmp").absolutePath, 0x1ff) }
+        File(rootfs, "run").mkdirs()
     }
 
     /** 判断当前命令将在什么环境执行：已装底座返回 proot，否则返回宿主 shell 兜底。 */
@@ -472,10 +582,12 @@ class ProotLinuxRuntime(
     suspend fun exec(
         command: String,
         cwd: String = "",
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        shouldCancel: (() -> Boolean)? = null,
+        distroId: String? = null
     ): LinuxExecResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
-        val safeTimeout = timeoutMs.coerceIn(1_000L, 300_000L)
+        val safeTimeout = timeoutMs.coerceIn(1_000L, 1_800_000L)
         workspaceManager.ensureLayout()
         val relCwd = workspaceManager.normalizeRelative(cwd)
         val hostCwd = workspaceManager.resolveSafe(relCwd)
@@ -485,13 +597,19 @@ class ProotLinuxRuntime(
             return@withContext LinuxExecResult(-1, "", "cwd 不是目录：$cwd", System.currentTimeMillis() - started, currentModeLabel())
         }
 
-        val active = resolveActiveDistro()
-        val modeLabel = currentModeLabel()
+        val requested = distroId?.takeIf { it.isNotBlank() && isInstalled(it) }
+        val active = requested ?: resolveActiveDistro()
+        val modeLabel = when (active) {
+            "alpine" -> "Alpine 3.21 Linux（proot）"
+            "debian" -> "Debian 12 Linux（proot）"
+            else -> "宿主 Android Shell 兜底（未装底座）"
+        }
         val insideCwd = if (relCwd.isBlank()) "/workspace" else "/workspace/$relCwd"
 
         val pb: ProcessBuilder
         if (active != null && isInstalled(active)) {
-            try { prepareProotBinaries() } catch (_: Throwable) {}
+            prepareProotBinaries()
+            skillsBindDir.mkdirs()
             val rootfs = rootfsDir(active).absolutePath
             val args = listOf(
                 prootBin.absolutePath,
@@ -503,6 +621,7 @@ class ProotLinuxRuntime(
                 "-b", "/proc",
                 "-b", "/sys",
                 "-b", "${workspaceManager.workspaceRoot.absolutePath}:/workspace",
+                "-b", "${skillsBindDir.absolutePath}:/skills",
                 "-w", insideCwd,
                 "/bin/sh", "-c", command
             )
@@ -542,7 +661,14 @@ class ProotLinuxRuntime(
             val tOut = Thread { drainStream(p.inputStream, outBuf) }.apply { isDaemon = true; start() }
             val tErr = Thread { drainStream(p.errorStream, errBuf) }.apply { isDaemon = true; start() }
 
-            val finished = p.waitFor(safeTimeout, TimeUnit.MILLISECONDS)
+            val deadline = started + safeTimeout
+            var finished = false
+            var cancelled = false
+            while (true) {
+                if (shouldCancel?.invoke() == true) { cancelled = true; break }
+                if (System.currentTimeMillis() >= deadline) break
+                if (p.waitFor(200, TimeUnit.MILLISECONDS)) { finished = true; break }
+            }
             if (!finished) {
                 runCatching { p.destroyForcibly() }
                 runCatching { p.waitFor(3, TimeUnit.SECONDS) }
@@ -557,7 +683,8 @@ class ProotLinuxRuntime(
                 stderr = errBuf.string(),
                 elapsedMs = elapsed,
                 modeLabel = modeLabel,
-                timedOut = !finished
+                timedOut = !finished && !cancelled,
+                cancelled = cancelled
             )
         } catch (ce: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -567,6 +694,42 @@ class ProotLinuxRuntime(
             runCatching { process?.destroyForcibly() }
             LinuxExecResult(-99, "", "进程启动或执行失败：${t.message ?: t.javaClass.simpleName}", System.currentTimeMillis() - started, modeLabel)
         }
+    }
+
+    /** 启动容器内长驻守护进程（如桌面栈），由调用方持有 Process 并负责销毁与排空输出流。 */
+    suspend fun startBackgroundProcess(distroId: String?, shellCommand: String): Process = withContext(Dispatchers.IO) {
+        prepareProotBinaries()
+        val active = distroId?.takeIf { it.isNotBlank() && isInstalled(it) } ?: resolveActiveDistro()
+            ?: throw IllegalStateException("未安装 Linux 底座，无法启动桌面会话")
+        workspaceManager.ensureLayout()
+        skillsBindDir.mkdirs()
+        val rootfs = rootfsDir(active).absolutePath
+        val pb = ProcessBuilder(
+            listOf(
+                prootBin.absolutePath,
+                "--link2symlink", "--kill-on-exit", "-0",
+                "-r", rootfs,
+                "-b", "/dev", "-b", "/proc", "-b", "/sys",
+                "-b", "${workspaceManager.workspaceRoot.absolutePath}:/workspace",
+                "-b", "${skillsBindDir.absolutePath}:/skills",
+                "-w", "/workspace",
+                "/bin/sh", "-c", shellCommand
+            )
+        )
+        val env = LinkedHashMap<String, String>()
+        System.getenv().forEach { (k, v) -> if (k != "LD_PRELOAD") env[k] = v }
+        env["PROOT_LOADER"] = prootLoader.absolutePath
+        env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
+        env["LD_LIBRARY_PATH"] = prootLibDir.absolutePath
+        env["HOME"] = "/root"
+        env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        env["TERM"] = "xterm-256color"
+        env["LANG"] = "C.UTF-8"
+        pb.environment().clear()
+        pb.environment().putAll(env)
+        pb.directory(workspaceManager.workspaceRoot)
+        pb.redirectErrorStream(true)
+        pb.start()
     }
 
     private class BoundedBuffer(private val cap: Int) {

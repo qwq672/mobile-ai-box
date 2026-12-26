@@ -107,6 +107,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name="com.aibox.domain.linux.LinuxDesktopService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- App 实现了 Configuration.Provider，手动初始化 WorkManager，
              需移除默认的 WorkManagerInitializer (pocket-llm 风格) -->
         <provider

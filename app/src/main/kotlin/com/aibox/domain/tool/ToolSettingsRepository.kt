@@ -335,7 +335,8 @@ class ToolSettingsRepository(private val context: Context) {
         "map_search",
         "device_info_basic",
         "linux_exec",
-        "workspace_list"
+        "workspace_list",
+        "skill_load"
     ) + NEW_V24_TOOLS
 
     companion object {

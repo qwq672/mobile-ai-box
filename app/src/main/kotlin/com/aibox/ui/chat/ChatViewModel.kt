@@ -571,6 +571,16 @@ class ChatViewModel : ViewModel() {
         _ui.value = _ui.value.copy(cloudContextRatio = computeCloudContextRatio(visibleMessages(_ui.value.messages)))
     }
 
+    fun getMountedSkills(): Set<String> =
+        com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance).getMountedSlugs(_ui.value.sessionId)
+
+    fun setSkillMounted(slug: String, mounted: Boolean) {
+        val mgr = com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance)
+        val cur = mgr.getMountedSlugs(_ui.value.sessionId).toMutableSet()
+        if (mounted) cur.add(slug) else cur.remove(slug)
+        mgr.setMountedSlugs(_ui.value.sessionId, cur)
+    }
+
     fun loadSession(sessionId: Long) {
         // 切换会话时清掉上一个会话遗留的工具卡片与云端 token 缓存
         toolInvocationViewModel.clearHistory()
@@ -761,6 +771,7 @@ class ChatViewModel : ViewModel() {
                 )
                 val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
                 sid = chatRepo.createSession(defaultTitle, modelPath)
+                com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance).migrateDraftMounts(sid)
                 _ui.value = _ui.value.copy(sessionId = sid, sessionTitle = defaultTitle)
                 // 云端 + 全局开关时才尝试 AI 命名：仅首次建会话触发，失败降级，
                 // 且只在标题仍等于默认值（用户没手动改名）时写回，绝不覆盖已有标题。
@@ -881,6 +892,8 @@ class ChatViewModel : ViewModel() {
         }.onFailure { LogSystem.warn("aibox.ui.chat", "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
         val toolPrompt = if (roleplay) "" else buildToolPrompt(tools)
+        val maxToolRounds = AIBoxApp.instance.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
+            .getInt("tool_round_limit", 8).coerceIn(2, 32)
 
         // 内联报错卡绝不喂给模型上下文（云端与本地都走这里的 conv）
         val conv = history.filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }.toMutableList()
@@ -922,7 +935,7 @@ class ChatViewModel : ViewModel() {
         typewriter?.start()
 
         try {
-            while (rounds <= MAX_TOOL_ROUNDS) {
+            while (rounds <= maxToolRounds) {
                 val turn = StringBuilder()
                 val roundBase = rawAll.toString()
                 baseLen = roundBase.length
@@ -1737,6 +1750,7 @@ class ChatViewModel : ViewModel() {
                 if (_ui.value.choicesBeta) CHOICES_BETA_HINT else "",
                 if (_ui.value.richAnswer) RICH_ANSWER_HINT else "",
                 IMAGE_AWARE_HINT_LOCAL,
+                com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance).buildContextHint(_ui.value.sessionId),
                 toolPrompt
             ).filter { it.isNotBlank() }.joinToString("\n\n")
         }

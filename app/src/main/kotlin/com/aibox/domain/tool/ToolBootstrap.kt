@@ -110,6 +110,9 @@ class ToolBootstrap(
         okCount += safeRegister("WorkspaceListTool") {
             registry.register(WorkspaceListTool(com.aibox.domain.linux.LinuxRuntimeProvider.workspace(appContext)))
         }
+        okCount += safeRegister("SkillLoadTool") {
+            registry.register(com.aibox.domain.tool.builtin.SkillLoadTool(com.aibox.domain.skill.SkillProvider.manager(appContext)))
+        }
         okCount += safeRegister("FileReadTool") { registry.register(FileReadTool(sandbox)) }
         okCount += safeRegister("FileWriteTool") { registry.register(FileWriteTool(sandbox)) }
         okCount += safeRegister("EmailTool") { registry.register(EmailTool(appContext)) }
@@ -188,6 +191,24 @@ class ToolBootstrap(
             registry.register(com.aibox.domain.tool.builtin.zchat.ZChatMiniAppTool(appContext, toolSettingsRepository))
         }
 
+        // v30 一次性默认开启 skill_load 并预热技能库（用户之后手动关闭不强制重开）
+        runCatching {
+            val prefs = appContext.getSharedPreferences("builtin_tool_seed", Context.MODE_PRIVATE)
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { com.aibox.domain.skill.SkillProvider.manager(appContext).refresh() }
+                runCatching {
+                    val mcpScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+                    com.aibox.domain.mcp.McpProvider.manager(appContext).bootstrapAsync(mcpScope)
+                }
+                if (!prefs.getBoolean("v30_skill_tool_seeded", false)) {
+                    runCatching {
+                        toolSettingsRepository.setToolEnabled("skill_load", true)
+                        prefs.edit().putBoolean("v30_skill_tool_seeded", true).apply()
+                    }
+                }
+            }
+        }
+
         // 一次性把 Linux 工作区基础工具加入启用集合（用户之后可手动关闭，不会反复强制打开）
         runCatching {
             val prefs = appContext.getSharedPreferences("builtin_tool_seed", Context.MODE_PRIVATE)
@@ -228,8 +249,8 @@ class ToolBootstrap(
     companion object {
         private const val TAG = "aibox.tool.bootstrap"
 
-        /** 当前已实现工具数：原 17 + Amap 3 + 云端生图/改图 2 + ZChat 4 = 26。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 28
+        /** 当前已实现内置工具数（不含 MCP 动态注册工具）：v29 28 + skill_load 1 = 29。 */
+        private const val EXPECTED_BUILTIN_TOOLS = 29
     }
 }
 

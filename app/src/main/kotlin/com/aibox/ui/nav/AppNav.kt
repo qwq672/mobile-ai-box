@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Public
@@ -127,6 +129,8 @@ sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
     data object AutoTune : Dest("autotune", R.string.nav_autotune, Icons.Filled.Tune)
     data object Translate : Dest("translate", R.string.nav_translate, Icons.Filled.Public)
     data object Workspace : Dest("linux_workspace", R.string.nav_workspace, Icons.Outlined.Terminal)
+    data object Skills : Dest("skills", R.string.nav_skills, Icons.Outlined.MenuBook)
+    data object Mcp : Dest("mcp_servers", R.string.nav_mcp, Icons.Outlined.Hub)
     data object ImageGen : Dest("image_gen", R.string.nav_image_gen, Icons.Outlined.Image)
     data object Roleplay : Dest("roleplay", R.string.nav_roleplay, Icons.Outlined.SmartToy)
     data object DebugChat : Dest("debug_chat", R.string.nav_debug_chat, Icons.Filled.Tune)
@@ -406,6 +410,8 @@ private fun MainNav() {
                         onOpenRoleplay = { nav.navigate(Dest.Roleplay.route) },
                         onOpenTranslate = { nav.navigate(Dest.Translate.route) },
                         onOpenWorkspace = { nav.navigate(Dest.Workspace.route) },
+                        onOpenSkills = { nav.navigate(Dest.Skills.route) },
+                        onOpenMcp = { nav.navigate(Dest.Mcp.route) },
                         onOpenShortcutEditor = {
                             // E 主页 Hybrid：ChatScreen "保存为快捷方式" 菜单
                             // 草稿已通过 ShortcutEditorLauncher.setPendingDraft 传递，编辑器 init{} 自动消费
@@ -596,6 +602,12 @@ private fun MainNav() {
                         onBack = { nav.popBackStack() },
                         onOpenModules = { nav.navigate(Dest.Modules.route) }
                     )
+                }
+                composable(Dest.Skills.route) {
+                    com.aibox.ui.skill.SkillScreen(onBack = { nav.popBackStack() })
+                }
+                composable(Dest.Mcp.route) {
+                    com.aibox.ui.mcp.McpSettingsScreen(onBack = { nav.popBackStack() })
                 }
                 composable(Dest.ImageGen.route) {
                     // 图像生成页框架（参数表单 / 模块发现 / 队列占位；推理后端待接入）

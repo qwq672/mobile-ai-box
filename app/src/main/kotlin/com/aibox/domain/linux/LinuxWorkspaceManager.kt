@@ -175,4 +175,17 @@ object LinuxRuntimeProvider {
         rt ?: synchronized(this) {
             rt ?: ProotLinuxRuntime(context.applicationContext, workspace(context)).also { rt = it }
         }
+
+    @Volatile private var comp: LinuxComponentManager? = null
+    @Volatile private var desk: LinuxDesktopSession? = null
+
+    fun components(context: Context): LinuxComponentManager =
+        comp ?: synchronized(this) {
+            comp ?: LinuxComponentManager(context.applicationContext, runtime(context), workspace(context)).also { comp = it }
+        }
+
+    fun desktop(context: Context): LinuxDesktopSession =
+        desk ?: synchronized(this) {
+            desk ?: LinuxDesktopSession(context.applicationContext, runtime(context), workspace(context)).also { desk = it }
+        }
 }

@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -66,6 +69,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.viewinterop.AndroidView
+import android.annotation.SuppressLint
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -80,6 +87,7 @@ import com.aibox.domain.linux.LinuxDistroSpec
 import com.aibox.domain.linux.LinuxRuntimeProvider
 import com.aibox.domain.module.ModuleDiscoveryService
 import com.aibox.domain.linux.ProotLinuxRuntime
+import com.aibox.domain.linux.LinuxDesktopService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -136,8 +144,8 @@ fun LinuxWorkspaceScreen(
         }
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner)) {
-            TabRow(selectedTabIndex = selectedTab, containerColor = MaterialTheme.colorScheme.background) {
-                listOf("概览与底座", "终端", "文件工作区").forEachIndexed { idx, title ->
+            ScrollableTabRow(selectedTabIndex = selectedTab, containerColor = MaterialTheme.colorScheme.background, edgePadding = 8.dp) {
+                listOf("概览与底座", "组件中心", "终端", "文件工作区", "桌面").forEachIndexed { idx, title ->
                     Tab(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
@@ -156,10 +164,21 @@ fun LinuxWorkspaceScreen(
                             .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
                     },
                     onPrepareProot = { scope.launch(Dispatchers.IO) { runCatching { runtime.prepareProotBinaries() } } },
-                    onOpenModules = onOpenModules
+                    onOpenModules = onOpenModules,
+                    onOpenComponents = { selectedTab = 1 },
+                    onReload = { reloadTick++ }
                 )
-                1 -> TerminalTab(status = status)
-                else -> FilesTab(ws = ws, reloadTick = reloadTick, onReload = { reloadTick++ })
+                1 -> ComponentsTab(
+                    activeDistro = status.activeDistro,
+                    onOpenOverview = { selectedTab = 0 },
+                    onOpenDesktop = { selectedTab = 4 }
+                )
+                2 -> TerminalTab(status = status)
+                3 -> FilesTab(ws = ws, reloadTick = reloadTick, onReload = { reloadTick++ })
+                else -> DesktopTab(
+                    activeDistro = status.activeDistro,
+                    onOpenComponents = { selectedTab = 1 }
+                )
             }
         }
     }
@@ -190,7 +209,9 @@ private fun OverviewTab(
     onUninstall: (LinuxDistroSpec) -> Unit,
     onSetActive: (LinuxDistroSpec) -> Unit,
     onPrepareProot: () -> Unit,
-    onOpenModules: () -> Unit
+    onOpenModules: () -> Unit,
+    onOpenComponents: () -> Unit = {},
+    onReload: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -201,6 +222,14 @@ private fun OverviewTab(
     var modules by remember { mutableStateOf<List<com.aibox.domain.module.DiscoveredModule>>(emptyList()) }
     var activePlugins by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pluginMsg by remember { mutableStateOf<String?>(null) }
+    var importSpec by remember { mutableStateOf<LinuxDistroSpec?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val spec = importSpec
+        if (uri != null && spec != null) {
+            scope.launch { runtime.importBaseArchive(spec.id, uri); onReload() }
+        }
+        importSpec = null
+    }
 
     LaunchedEffect(reloadTick, status.installedIds) {
         val list = withContext(Dispatchers.IO) { runCatching { ModuleDiscoveryService(context).discoverAll() }.getOrDefault(emptyList()) }
@@ -232,6 +261,11 @@ private fun OverviewTab(
                 Text("proot 运行时：${if (status.prootReady) "已就绪" else "未释放"}", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("工作区：${ws.workspaceRoot.absolutePath}", fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("工作区文件：${stats.first} 个 · ${"%.2f".format(stats.second / 1048576.0)} MB", fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onOpenComponents,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                ) { Text("按需组件中心（工具 / Chromium / 桌面）", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
                 if (status.activeDistro == null) {
                     Text("未安装底座也可直接在「终端」页执行宿主 shell 命令；点下方一键安装 Alpine（3.8MB）即可获得完整 Linux 环境。", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.primary)
                 }
@@ -291,7 +325,7 @@ private fun OverviewTab(
                         }
                     }
                     Text(spec.subtitle, fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = { onInstall(spec) },
                             enabled = !status.installing,
@@ -303,6 +337,11 @@ private fun OverviewTab(
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) { Text("设为当前", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
                         }
+                        OutlinedButton(
+                            onClick = { importSpec = spec; importLauncher.launch(arrayOf("*/*")) },
+                            enabled = !status.installing,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) { Text("导入本地包", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, maxLines = 1) }
                         if (installed) {
                             TextButton(onClick = { onUninstall(spec) }, enabled = !status.installing) {
                                 Text("卸载底座", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -416,9 +455,9 @@ private fun TerminalTab(status: com.aibox.domain.linux.LinuxRuntimeStatus) {
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("工作目录：/workspace" + if (cwd.isNotBlank()) "/$cwd" else "", fontFamily = FontFamily.SansSerif, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("" to "根目录", "uploads" to "uploads（上传）", "outputs" to "outputs（产物）").forEach { (id, label) ->
-                        FilterChip(selected = cwd == id, onClick = { cwd = id }, label = { Text(label, fontFamily = FontFamily.SansSerif, fontSize = 11.sp) })
+                        FilterChip(selected = cwd == id, onClick = { cwd = id }, label = { Text(label, fontFamily = FontFamily.SansSerif, fontSize = 11.sp, maxLines = 1) })
                     }
                 }
                 val modeText = when (status.activeDistro) {
@@ -430,8 +469,8 @@ private fun TerminalTab(status: com.aibox.domain.linux.LinuxRuntimeStatus) {
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("pwd; ls -la", "uname -a", "cat /etc/os-release", "ls -la uploads").forEach { cmd ->
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("pwd; ls -la", "uname -a", "cat /etc/os-release", "ls -la uploads", "python3 --version").forEach { cmd ->
                 FilterChip(selected = false, onClick = { command = cmd }, label = { Text(cmd, fontSize = 10.5.sp, maxLines = 1) })
             }
         }
@@ -672,4 +711,271 @@ private fun formatFileSize(n: Long): String = when {
     n < 1024 -> "$n B"
     n < 1024 * 1024 -> "%.1f KB".format(n / 1024.0)
     else -> "%.2f MB".format(n / 1048576.0)
+}
+
+
+@Composable
+private fun ComponentsTab(
+    activeDistro: String?,
+    onOpenOverview: () -> Unit,
+    onOpenDesktop: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val runtime = remember { LinuxRuntimeProvider.runtime(context) }
+    val compMgr = remember { LinuxRuntimeProvider.components(context) }
+    val compState by compMgr.state.collectAsStateWithLifecycle()
+    val rtStatus by runtime.status.collectAsStateWithLifecycle()
+
+    var targetDistro by remember { mutableStateOf(activeDistro ?: rtStatus.activeDistro ?: "debian") }
+    var uninstallSpec by remember { mutableStateOf<com.aibox.domain.linux.LinuxComponentSpec?>(null) }
+
+    LaunchedEffect(activeDistro, rtStatus.activeDistro) {
+        if (activeDistro != null) targetDistro = activeDistro
+    }
+    LaunchedEffect(targetDistro, rtStatus.installedIds) {
+        compMgr.syncDistro(targetDistro)
+        if (targetDistro in rtStatus.installedIds && !compState.installing) {
+            compMgr.verifyInstalled(targetDistro)
+        }
+    }
+
+    if (rtStatus.installedIds.isEmpty()) {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("先安装 Linux 系统底座", fontFamily = FontFamily.SansSerif, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text("工作区已内置且开箱可用；工具、Chromium 浏览器、桌面环境都属于按需组件，需要先装进一个 Linux 系统底座（Alpine 3.8MB 或 Debian 12 95MB）里。", fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onOpenOverview) { Text("去安装 Linux 底座", fontFamily = FontFamily.SansSerif) }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("组件安装到哪个系统底座", fontFamily = FontFamily.SansSerif, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ProotLinuxRuntime.specs.filter { it.id in rtStatus.installedIds }.forEach { spec ->
+                FilterChip(
+                    selected = targetDistro == spec.id,
+                    onClick = { if (!compState.installing) targetDistro = spec.id },
+                    label = { Text(spec.id, fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                )
+            }
+            OutlinedButton(onClick = { scope.launch { compMgr.verifyInstalled(targetDistro) } }, enabled = !compState.installing && !compState.verifying) {
+                Text(if (compState.verifying) "自检中" else "自检状态", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+            }
+        }
+
+        Text(
+            "全部组件按需在线安装，不占 APK 体积；安装过程不删工作区与上传文件。浏览器/桌面组件下载量较大，建议在 Wi-Fi 下进行。",
+            fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        if (compState.installing || compState.stage.isNotBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(compState.stage, fontFamily = FontFamily.SansSerif, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
+                    if (compState.installing) {
+                        LinearProgressIndicator(progress = { compState.progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        TextButton(onClick = { compMgr.requestCancel() }) {
+                            Text("取消安装并终止进程", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    if (compState.logTail.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                compState.logTail.takeLast(1800),
+                                fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        compState.lastError?.let { err ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SelectionContainer {
+                    Text("失败详情：\n$err", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(14.dp))
+                }
+            }
+        }
+
+        com.aibox.domain.linux.LinuxComponentManager.specs.forEach { spec ->
+            val installed = spec.id in compState.installedIds
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (installed) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(spec.title, fontFamily = FontFamily.SansSerif, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(
+                            if (installed) "已安装 · 自检通过" else "未安装",
+                            fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp,
+                            color = if (installed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(spec.subtitle, fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("包体积参考：" + spec.downloadLabel(targetDistro), fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (!installed) {
+                            Button(
+                                onClick = { scope.launch { compMgr.installComponents(listOf(spec.id), targetDistro) } },
+                                enabled = !compState.installing,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                            ) { Text("按需安装", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { scope.launch { compMgr.installComponents(listOf(spec.id), targetDistro) } },
+                                enabled = !compState.installing,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) { Text("重新安装/补齐", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                        }
+                        if (installed) {
+                            TextButton(onClick = { uninstallSpec = spec }, enabled = !compState.installing) {
+                                Text("卸载组件", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (spec.id == "desktop" && installed) {
+                            OutlinedButton(onClick = onOpenDesktop, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                                Text("去启动桌面", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    uninstallSpec?.let { spec ->
+        AlertDialog(
+            onDismissRequest = { uninstallSpec = null },
+            title = { Text("卸载「${spec.title}」？") },
+            text = { Text("只通过包管理器移除这些软件包，不删除工作区目录里的用户文件。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    uninstallSpec = null
+                    scope.launch { compMgr.uninstallComponent(spec.id, targetDistro) }
+                }) { Text("卸载", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { uninstallSpec = null }) { Text("取消") } }
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun DesktopTab(
+    activeDistro: String?,
+    onOpenComponents: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val session = remember { LinuxRuntimeProvider.desktop(context) }
+    val dState by session.state.collectAsStateWithLifecycle()
+    var reloadTick by remember { mutableIntStateOf(0) }
+    var lastLoadedUrl by remember { mutableStateOf("") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(dState.statusText, fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                if (dState.starting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { LinuxDesktopService.start(context, activeDistro) },
+                        enabled = !dState.starting,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) { Text(if (dState.running) "重启桌面" else "启动桌面", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { session.stop() },
+                        enabled = dState.running || dState.starting,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) { Text("停止桌面", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                    if (dState.running) {
+                        OutlinedButton(onClick = { reloadTick++ }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                            Text("重载画面", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                        }
+                    }
+                    TextButton(onClick = onOpenComponents) { Text("组件中心", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                }
+                if (dState.running) {
+                    Text(
+                        "noVNC 仅本机回环监听：127.0.0.1:${dState.webPort} · 连接密码 ${dState.password} · Chromium CDP 9222（仅回环）",
+                        fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                dState.lastError?.let {
+                    Text(it, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        if (dState.running && dState.url.isNotBlank()) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            webViewClient = WebViewClient()
+                            webViewRef = this
+                        }
+                    },
+                    update = { wv ->
+                        val key = "${dState.url}#$reloadTick"
+                        if (lastLoadedUrl != key) {
+                            lastLoadedUrl = key
+                            wv.loadUrl(dState.url)
+                        }
+                    }
+                )
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    onDispose {
+                        runCatching { webViewRef?.stopLoading(); webViewRef?.destroy() }
+                        webViewRef = null
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("桌面按需运行 · 用完可停", fontFamily = FontFamily.SansSerif, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    Text("1. 首次使用先到「组件中心」安装「Chromium 浏览器栈」与「轻桌面环境 + 远程画面」；\n2. 回到本页点「启动桌面」（自动拉起前台服务保活）；\n3. 下方内嵌 WebView 直接显示 Linux 桌面，支持触控操作。", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
 }

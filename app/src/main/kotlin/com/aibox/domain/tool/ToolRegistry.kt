@@ -179,6 +179,6 @@ fun Tool.toFunctionSchema(): ToolFunctionSchema {
     return ToolFunctionSchema(
         name = id,
         description = description,
-        parameters = getParameterSchema().toJsonSchema()
+        parameters = rawJsonSchema ?: getParameterSchema().toJsonSchema()
     )
 }

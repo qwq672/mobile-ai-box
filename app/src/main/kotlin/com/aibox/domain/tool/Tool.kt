@@ -59,6 +59,13 @@ interface Tool {
     fun getParameterSchema(): ToolParameterSchema
 
     /**
+     * 原始 JSON Schema 字符串（可选）：MCP 等外部动态工具含嵌套 items/properties，
+     * 用此字段直通而不丢失结构；默认 null 走 [getParameterSchema] 保持内置工具零影响。
+     */
+    val rawJsonSchema: String?
+        get() = null
+
+    /**
      * 工具自己的选项（用户级，非 LLM 参数）。
      *
      * 例如联网搜索的默认搜索引擎、URL 阅读的最大长度。
