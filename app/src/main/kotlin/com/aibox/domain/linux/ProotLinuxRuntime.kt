@@ -151,8 +151,8 @@ class ProotLinuxRuntime(
         prootLibDir.mkdirs()
         prootTmpDir.mkdirs()
         skillsBindDir.mkdirs()
-        copyAssetIfNeeded("linux/libtalloc.so.2", File(prootLibDir, "libtalloc.so.2"), 0x644)
-        copyAssetIfNeeded("linux/libandroid-shmem.so", File(prootLibDir, "libandroid-shmem.so"), 0x644)
+        copyAssetIfNeeded("linux/libtalloc.so.2", File(prootLibDir, "libtalloc.so.2"), 0x1a4) // 0644
+        copyAssetIfNeeded("linux/libandroid-shmem.so", File(prootLibDir, "libandroid-shmem.so"), 0x1a4) // 0644
         runCatching { android.system.Os.chmod(prootTmpDir.absolutePath, 0x1ff) }
         prootTmpDir.setWritable(true, false)
         if (!prootBin.isFile || !prootLoader.isFile) {
@@ -409,6 +409,8 @@ class ProotLinuxRuntime(
         val rootCanonical = dest.canonicalFile
         val rawIn = BufferedInputStream(FileInputStream(archive))
         val decompressed: InputStream = if (isXz) XZCompressorInputStream(rawIn) else GZIPInputStream(rawIn)
+        val dirModes = ArrayList<Pair<File, Int>>()
+        val pendingLinks = ArrayList<Triple<File, File, Int>>()
         TarArchiveInputStream(decompressed).use { tar ->
             var entry = tar.nextTarEntry
             var bytesCopied = 0L
@@ -426,7 +428,10 @@ class ProotLinuxRuntime(
                 ) continue
 
                 when {
-                    e.isDirectory -> target.mkdirs()
+                    e.isDirectory -> {
+                        target.mkdirs()
+                        dirModes.add(target to e.mode)
+                    }
                     e.isSymbolicLink -> {
                         target.parentFile?.mkdirs()
                         deleteExisting(target)
@@ -436,14 +441,8 @@ class ProotLinuxRuntime(
                     }
                     e.isLink -> {
                         target.parentFile?.mkdirs()
-                        val linkRel = e.linkName.removePrefix("./")
-                        val linkTarget = File(rootCanonical, linkRel)
-                        runCatching {
-                            deleteExisting(target)
-                            if (linkTarget.exists() && linkTarget.canonicalFile.path.startsWith(rootCanonical.path)) {
-                                java.nio.file.Files.createLink(target.toPath(), linkTarget.toPath())
-                            }
-                        }
+                        val linkRel = e.linkName.removePrefix("./").trimEnd('/')
+                        pendingLinks.add(Triple(target, File(rootCanonical, linkRel), e.mode))
                     }
                     e.isFile -> {
                         target.parentFile?.mkdirs()
@@ -458,11 +457,25 @@ class ProotLinuxRuntime(
                 }
             }
         }
+        // 延后创建硬链接（兼容目标文件在归档后面才出现的顺序），再自底向上恢复目录权限（含 sticky bit）
+        for ((target, linkTarget, mode) in pendingLinks) {
+            runCatching {
+                deleteExisting(target)
+                if (linkTarget.exists() && linkTarget.canonicalFile.path.startsWith(rootCanonical.path)) {
+                    java.nio.file.Files.createLink(target.toPath(), linkTarget.toPath())
+                    applyEntryPermissions(target, mode)
+                }
+            }
+        }
+        dirModes.sortByDescending { it.first.path.length }
+        for ((dir, mode) in dirModes) {
+            applyEntryPermissions(dir, mode)
+        }
     }
 
     private fun applyEntryPermissions(file: File, mode: Int) {
         runCatching {
-            val cleanMode = (mode and 0x1ff)
+            val cleanMode = (mode and 0x3ff)
             android.system.Os.chmod(file.absolutePath, cleanMode)
         }.onFailure {
             file.setReadable((mode and 0x24) != 0, false)
@@ -510,7 +523,7 @@ class ProotLinuxRuntime(
         File(rootfs, "root").mkdirs()
         File(rootfs, "run").mkdirs()
         val tmp = File(rootfs, "tmp").apply { mkdirs() }
-        runCatching { android.system.Os.chmod(tmp.absolutePath, 0x1ff) } // 01777 -> 0777
+        runCatching { android.system.Os.chmod(tmp.absolutePath, 0x3ff) } // 01777 -> 0777
 
         File(rootfs, "etc/hostname").apply { writeText("aibox\n") }
         listOf("root/.profile", "root/.bashrc").forEach { rel ->
@@ -528,7 +541,7 @@ class ProotLinuxRuntime(
         policyRc.parentFile?.mkdirs()
         policyRc.writeText("#!/bin/sh\nexit 101\n")
         policyRc.setExecutable(true, false)
-        runCatching { android.system.Os.chmod(policyRc.absolutePath, 0x755) }
+        runCatching { android.system.Os.chmod(policyRc.absolutePath, 0x1ed) }
 
         File(rootfs, MARKER).writeText("distro=${spec.id}\ninstalledAt=${System.currentTimeMillis()}\n")
     }
@@ -561,12 +574,64 @@ class ProotLinuxRuntime(
         policyRc.parentFile?.mkdirs()
         if (!policyRc.exists()) policyRc.writeText("#!/bin/sh\nexit 101\n")
         policyRc.setExecutable(true, false)
-        runCatching { android.system.Os.chmod(policyRc.absolutePath, 0x755) }
+        runCatching { android.system.Os.chmod(policyRc.absolutePath, 0x1ed) }
         @Suppress("UNUSED_VARIABLE")
         val unused = spec
         File(rootfs, "tmp").mkdirs()
-        runCatching { android.system.Os.chmod(File(rootfs, "tmp").absolutePath, 0x1ff) }
+        runCatching { android.system.Os.chmod(File(rootfs, "tmp").absolutePath, 0x3ff) }
         File(rootfs, "run").mkdirs()
+    }
+
+    fun isNoSeccompEnabled(): Boolean = prefs.getBoolean("proot_no_seccomp", false)
+
+    fun setNoSeccompEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("proot_no_seccomp", enabled).apply()
+    }
+
+    private fun buildProotEnv(noSeccomp: Boolean): MutableMap<String, String> {
+        val env = LinkedHashMap<String, String>()
+        System.getenv().forEach { (k, v) -> if (k != "LD_PRELOAD" && k != "LD_LIBRARY_PATH") env[k] = v }
+        env["PROOT_LOADER"] = prootLoader.absolutePath
+        env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
+        if (noSeccomp) env["PROOT_NO_SECCOMP"] = "1" else env.remove("PROOT_NO_SECCOMP")
+        env["HOME"] = "/root"
+        env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        env["TERM"] = "xterm-256color"
+        env["LANG"] = "C.UTF-8"
+        return env
+    }
+
+    /** 旧解压器曾把所有目录建为 0700（Android umask=077），导致非 root 的 _apt 无法读取包列表；此处对已装底座免重下一次修复。 */
+    private fun ensureRootfsModesOnce(distroId: String) {
+        val key = "rootfs_modes_v2_" + distroId
+        if (prefs.getBoolean(key, false)) return
+        val rootfs = rootfsDir(distroId)
+        if (!rootfs.isDirectory) return
+        runCatching {
+            val rootPath = rootfs.toPath()
+            java.nio.file.Files.walk(rootPath).use { stream ->
+                stream.filter { java.nio.file.Files.isDirectory(it) && !java.nio.file.Files.isSymbolicLink(it) }
+                    .forEach { path ->
+                        runCatching {
+                            val f = path.toFile()
+                            val st = android.system.Os.stat(f.absolutePath)
+                            val cur = st.st_mode and 0x1ff
+                            val rel = rootPath.relativize(path).toString()
+                            val newMode = when {
+                                rel.isEmpty() -> null
+                                rel == "tmp" || rel == "var/tmp" -> 0x3ff // 01777
+                                rel == "root" || rel.startsWith("root/") -> null
+                                cur and 0x5 != 0x5 -> 0x1ed // 0755：补齐目录对其他用户的读与进入权限
+                                else -> null
+                            }
+                            if (newMode != null && (cur != newMode and 0x1ff || rel == "tmp" || rel == "var/tmp")) {
+                                android.system.Os.chmod(f.absolutePath, newMode)
+                            }
+                        }
+                    }
+            }
+        }
+        prefs.edit().putBoolean(key, true).apply()
     }
 
     /** 判断当前命令将在什么环境执行：已装底座返回 proot，否则返回宿主 shell 兜底。 */
@@ -579,44 +644,25 @@ class ProotLinuxRuntime(
         }
     }
 
-    suspend fun exec(
+    private fun buildProotProcessBuilder(
+        rootfsPath: String,
+        insideCwd: String,
         command: String,
-        cwd: String = "",
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-        shouldCancel: (() -> Boolean)? = null,
-        distroId: String? = null
-    ): LinuxExecResult = withContext(Dispatchers.IO) {
-        val started = System.currentTimeMillis()
-        val safeTimeout = timeoutMs.coerceIn(1_000L, 1_800_000L)
-        workspaceManager.ensureLayout()
-        val relCwd = workspaceManager.normalizeRelative(cwd)
-        val hostCwd = workspaceManager.resolveSafe(relCwd)
-            ?: return@withContext LinuxExecResult(-1, "", "cwd 路径越界或无效：$cwd", System.currentTimeMillis() - started, currentModeLabel())
-        if (!hostCwd.exists()) hostCwd.mkdirs()
-        if (!hostCwd.isDirectory) {
-            return@withContext LinuxExecResult(-1, "", "cwd 不是目录：$cwd", System.currentTimeMillis() - started, currentModeLabel())
+        noSeccomp: Boolean,
+        verbose: Int
+    ): ProcessBuilder {
+        val args = ArrayList<String>()
+        args.add(prootBin.absolutePath)
+        if (verbose > 0) {
+            args.add("-v")
+            args.add(verbose.toString())
         }
-
-        val requested = distroId?.takeIf { it.isNotBlank() && isInstalled(it) }
-        val active = requested ?: resolveActiveDistro()
-        val modeLabel = when (active) {
-            "alpine" -> "Alpine 3.21 Linux（proot）"
-            "debian" -> "Debian 12 Linux（proot）"
-            else -> "宿主 Android Shell 兜底（未装底座）"
-        }
-        val insideCwd = if (relCwd.isBlank()) "/workspace" else "/workspace/$relCwd"
-
-        val pb: ProcessBuilder
-        if (active != null && isInstalled(active)) {
-            prepareProotBinaries()
-            skillsBindDir.mkdirs()
-            val rootfs = rootfsDir(active).absolutePath
-            val args = listOf(
-                prootBin.absolutePath,
+        args.addAll(
+            listOf(
                 "--link2symlink",
                 "--kill-on-exit",
                 "-0",
-                "-r", rootfs,
+                "-r", rootfsPath,
                 "-b", "/dev",
                 "-b", "/proc",
                 "-b", "/sys",
@@ -625,35 +671,30 @@ class ProotLinuxRuntime(
                 "-w", insideCwd,
                 "/bin/sh", "-c", command
             )
-            pb = ProcessBuilder(args)
-            val env = LinkedHashMap<String, String>()
-            System.getenv().forEach { (k, v) -> if (k != "LD_PRELOAD") env[k] = v }
-            env["PROOT_LOADER"] = prootLoader.absolutePath
-            env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
-            env["LD_LIBRARY_PATH"] = listOf(appContext.applicationInfo.nativeLibraryDir, prootLibDir.absolutePath, env["LD_LIBRARY_PATH"])
-                .filterNotNull().filter { it.isNotBlank() }.joinToString(":")
-            env["HOME"] = "/root"
-            env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-            env["TERM"] = "xterm-256color"
-            env["LANG"] = "C.UTF-8"
-            pb.environment().clear()
-            pb.environment().putAll(env)
-            pb.directory(workspaceManager.workspaceRoot)
-        } else {
-            pb = ProcessBuilder("/system/bin/sh", "-c", command)
-            val env = LinkedHashMap<String, String>()
-            env["HOME"] = hostCwd.absolutePath
-            env["PATH"] = "/system/bin:/system/xbin"
-            env["TERM"] = "xterm-256color"
-            env["LANG"] = "C.UTF-8"
-            pb.environment().clear()
-            pb.environment().putAll(env)
-            pb.directory(hostCwd)
-        }
+        )
+        val pb = ProcessBuilder(args)
+        pb.environment().clear()
+        pb.environment().putAll(buildProotEnv(noSeccomp))
+        pb.directory(workspaceManager.workspaceRoot)
         pb.redirectErrorStream(false)
+        return pb
+    }
 
+    private fun isProotSignalCrash(r: LinuxExecResult): Boolean {
+        if (r.timedOut || r.cancelled || r.exitCode == -99) return false
+        return r.stderr.contains("terminated with signal") ||
+            r.exitCode == 131 || r.exitCode == 132 || r.exitCode == 134 || r.exitCode == 139
+    }
+
+    private fun runProcessBlocking(
+        pb: ProcessBuilder,
+        timeoutMs: Long,
+        started: Long,
+        modeLabel: String,
+        shouldCancel: (() -> Boolean)?
+    ): LinuxExecResult {
         var process: Process? = null
-        try {
+        return try {
             val p = pb.start()
             process = p
             val outBuf = BoundedBuffer(MAX_CAPTURE_BYTES)
@@ -661,7 +702,7 @@ class ProotLinuxRuntime(
             val tOut = Thread { drainStream(p.inputStream, outBuf) }.apply { isDaemon = true; start() }
             val tErr = Thread { drainStream(p.errorStream, errBuf) }.apply { isDaemon = true; start() }
 
-            val deadline = started + safeTimeout
+            val deadline = started + timeoutMs
             var finished = false
             var cancelled = false
             while (true) {
@@ -696,6 +737,145 @@ class ProotLinuxRuntime(
         }
     }
 
+    /** 失败时跑 -v 5 详细 trace，完整日志写入工作区 logs/，返回 (stderr 尾部, 相对工作区路径)。 */
+    private fun runProotVerboseDiagnostic(
+        rootfsPath: String,
+        insideCwd: String,
+        command: String,
+        noSeccomp: Boolean,
+        timeoutMs: Long,
+        modeLabel: String
+    ): Triple<LinuxExecResult, String, String> {
+        val started = System.currentTimeMillis()
+        val logsDir = File(workspaceManager.workspaceRoot, "logs").apply { mkdirs() }
+        val logFile = File(logsDir, "proot-trace-${System.currentTimeMillis()}.log")
+        val pb = buildProotProcessBuilder(rootfsPath, insideCwd, command, noSeccomp, verbose = 5)
+        pb.redirectErrorStream(true)
+        var p: Process? = null
+        var exitCode = -1
+        var finished = false
+        var copyThread: Thread? = null
+        try {
+            val proc = pb.start()
+            p = proc
+            val fos = java.io.FileOutputStream(logFile)
+            copyThread = Thread {
+                runCatching {
+                    proc.inputStream.use { input -> fos.use { output -> input.copyTo(output, 16384) } }
+                }
+            }.apply { isDaemon = true; start() }
+
+            val deadline = started + timeoutMs
+            while (true) {
+                if (System.currentTimeMillis() >= deadline) break
+                if (proc.waitFor(200, TimeUnit.MILLISECONDS)) { finished = true; break }
+            }
+            if (!finished) {
+                runCatching { proc.destroyForcibly() }
+                runCatching { proc.waitFor(3, TimeUnit.SECONDS) }
+            }
+            copyThread.join(3000L)
+            exitCode = if (finished) runCatching { proc.exitValue() }.getOrDefault(-1) else -1
+        } catch (t: Throwable) {
+            runCatching { p?.destroyForcibly() }
+        }
+        var tail = ""
+        runCatching {
+            val raf = java.io.RandomAccessFile(logFile, "r")
+            raf.use {
+                val len = minOf(it.length(), 16 * 1024L)
+                it.seek(it.length() - len)
+                val bytes = ByteArray(len.toInt())
+                it.readFully(bytes)
+                tail = String(bytes, Charsets.UTF_8)
+            }
+        }
+        val relPath = "logs/" + logFile.name
+        val r = LinuxExecResult(exitCode, "", tail, System.currentTimeMillis() - started, modeLabel)
+        return Triple(r, tail, relPath)
+    }
+
+    suspend fun exec(
+        command: String,
+        cwd: String = "",
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        shouldCancel: (() -> Boolean)? = null,
+        distroId: String? = null
+    ): LinuxExecResult = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        val safeTimeout = timeoutMs.coerceIn(1_000L, 1_800_000L)
+        workspaceManager.ensureLayout()
+        val relCwd = workspaceManager.normalizeRelative(cwd)
+        val hostCwd = workspaceManager.resolveSafe(relCwd)
+            ?: return@withContext LinuxExecResult(-1, "", "cwd 路径越界或无效：$cwd", System.currentTimeMillis() - started, currentModeLabel())
+        if (!hostCwd.exists()) hostCwd.mkdirs()
+        if (!hostCwd.isDirectory) {
+            return@withContext LinuxExecResult(-1, "", "cwd 不是目录：$cwd", System.currentTimeMillis() - started, currentModeLabel())
+        }
+
+        val requested = distroId?.takeIf { it.isNotBlank() && isInstalled(it) }
+        val active = requested ?: resolveActiveDistro()
+        val modeLabel = when (active) {
+            "alpine" -> "Alpine 3.21 Linux（proot）"
+            "debian" -> "Debian 12 Linux（proot）"
+            else -> "宿主 Android Shell 兜底（未装底座）"
+        }
+
+        if (active == null || !isInstalled(active)) {
+            val pb = ProcessBuilder("/system/bin/sh", "-c", command)
+            val env = LinkedHashMap<String, String>()
+            env["HOME"] = hostCwd.absolutePath
+            env["PATH"] = "/system/bin:/system/xbin"
+            env["TERM"] = "xterm-256color"
+            env["LANG"] = "C.UTF-8"
+            pb.environment().clear()
+            pb.environment().putAll(env)
+            pb.directory(hostCwd)
+            pb.redirectErrorStream(false)
+            return@withContext runProcessBlocking(pb, safeTimeout, started, modeLabel, shouldCancel)
+        }
+
+        prepareProotBinaries()
+        skillsBindDir.mkdirs()
+        ensureRootfsModesOnce(active)
+        val rootfsPath = rootfsDir(active).absolutePath
+        val insideCwd = if (relCwd.isBlank()) "/workspace" else "/workspace/$relCwd"
+
+        val firstNoSeccomp = isNoSeccompEnabled()
+        val r1 = runProcessBlocking(
+            buildProotProcessBuilder(rootfsPath, insideCwd, command, firstNoSeccomp, verbose = 0),
+            safeTimeout, started, modeLabel, shouldCancel
+        )
+        if (!isProotSignalCrash(r1)) return@withContext r1
+
+        // 首次出现信号 4 等信号终止：自动尝试相反的 seccomp 模式
+        val altNoSeccomp = !firstNoSeccomp
+        val r2 = runProcessBlocking(
+            buildProotProcessBuilder(rootfsPath, insideCwd, command, altNoSeccomp, verbose = 0),
+            safeTimeout, started, modeLabel, shouldCancel
+        )
+        if (!isProotSignalCrash(r2)) {
+            setNoSeccompEnabled(altNoSeccomp)
+            return@withContext r2.copy(
+                stderr = ("[proot] 原模式触发信号崩溃，已自动切换并记住兼容模式（PROOT_NO_SECCOMP=" + (if (altNoSeccomp) "1" else "0") + "）\n" + r2.stderr)
+            )
+        }
+
+        if (r1.cancelled || r2.cancelled) return@withContext r1
+        // 两种模式都以信号死亡：跑一次 -v 5 抓详细现场并落盘到工作区 logs/
+        val diag = runProotVerboseDiagnostic(
+            rootfsPath, insideCwd, "uname -m; echo PROOT_DIAG_OK",
+            altNoSeccomp, minOf(safeTimeout, 45_000L), modeLabel
+        )
+        val combinedErr = buildString {
+            append("[默认模式 stderr]\n").append(r1.stderr.takeLast(2000)).append('\n')
+            append("[备选模式 noSeccomp=").append(if (altNoSeccomp) "1" else "0").append(" stderr]\n").append(r2.stderr.takeLast(2000)).append('\n')
+            append("--- proot -v 5 详细诊断日志尾部（完整文件：文件工作区 → ").append(diag.third).append("）---\n")
+            append(diag.second)
+        }.takeLast(MAX_CAPTURE_BYTES)
+        return@withContext r1.copy(stderr = combinedErr)
+    }
+
     /** 启动容器内长驻守护进程（如桌面栈），由调用方持有 Process 并负责销毁与排空输出流。 */
     suspend fun startBackgroundProcess(distroId: String?, shellCommand: String): Process = withContext(Dispatchers.IO) {
         prepareProotBinaries()
@@ -703,6 +883,7 @@ class ProotLinuxRuntime(
             ?: throw IllegalStateException("未安装 Linux 底座，无法启动桌面会话")
         workspaceManager.ensureLayout()
         skillsBindDir.mkdirs()
+        ensureRootfsModesOnce(active)
         val rootfs = rootfsDir(active).absolutePath
         val pb = ProcessBuilder(
             listOf(
@@ -716,17 +897,8 @@ class ProotLinuxRuntime(
                 "/bin/sh", "-c", shellCommand
             )
         )
-        val env = LinkedHashMap<String, String>()
-        System.getenv().forEach { (k, v) -> if (k != "LD_PRELOAD") env[k] = v }
-        env["PROOT_LOADER"] = prootLoader.absolutePath
-        env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
-        env["LD_LIBRARY_PATH"] = appContext.applicationInfo.nativeLibraryDir + ":" + prootLibDir.absolutePath
-        env["HOME"] = "/root"
-        env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        env["TERM"] = "xterm-256color"
-        env["LANG"] = "C.UTF-8"
         pb.environment().clear()
-        pb.environment().putAll(env)
+        pb.environment().putAll(buildProotEnv(isNoSeccompEnabled()))
         pb.directory(workspaceManager.workspaceRoot)
         pb.redirectErrorStream(true)
         pb.start()

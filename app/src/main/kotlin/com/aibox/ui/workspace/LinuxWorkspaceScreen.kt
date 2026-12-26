@@ -54,6 +54,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -430,6 +431,7 @@ private fun TerminalTab(status: com.aibox.domain.linux.LinuxRuntimeStatus) {
     var command by remember { mutableStateOf("") }
     var cwd by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var noSeccomp by remember { mutableStateOf(runtime.isNoSeccompEnabled()) }
     val runs = remember { androidx.compose.runtime.mutableStateListOf<TerminalRun>() }
 
     fun runCommand(cmd: String) {
@@ -466,6 +468,12 @@ private fun TerminalTab(status: com.aibox.domain.linux.LinuxRuntimeStatus) {
                     else -> "宿主 /system/bin/sh 兜底（可在「概览与底座」安装 Alpine 进入完整 Linux）"
                 }
                 Text(modeText, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (status.activeDistro != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("兼容模式（禁用 seccomp 加速；遇 signal 4 会自动尝试切换）", fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Switch(checked = noSeccomp, onCheckedChange = { v -> noSeccomp = v; runtime.setNoSeccompEnabled(v) })
+                    }
+                }
             }
         }
 
