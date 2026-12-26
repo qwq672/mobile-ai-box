@@ -175,7 +175,7 @@ object StartupGuard {
                 sb.appendLine("reason=${info.reasonName()}")
                 sb.appendLine("description=${info.description}")
                 sb.appendLine("importance=${info.importance} pss=${info.pss} rss=${info.rss}")
-                if (!raw.isNullOrEmpty()) {
+                if (raw != null && raw.isNotEmpty()) {
                     val head = raw.copyOfRange(0, minOf(64, raw.size))
                     val binary = head.any { it == 0.toByte() }
                     if (binary) {
@@ -234,10 +234,17 @@ object StartupGuard {
         runCatching { context.getExternalFilesDir(null)?.let { dirs.add(File(it, "aibox/logs/crashes")) } }
         dirs.add(File(context.cacheDir, "native_crashes"))
         val now = System.currentTimeMillis()
-        return dirs.flatMap { runCatching { it.listFiles()?.toList() }.getOrDefault(emptyList()) }
-            .filter { it.isFile && it.name.startsWith("native_crash_") && it.name.endsWith(".txt") }
-            .filter { it.lastModified() >= now - RECENT_MS }
-            .maxByOrNull { it.lastModified() }
+        var best: File? = null
+        for (dir in dirs) {
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (f in files) {
+                if (!f.isFile || !f.name.startsWith("native_crash_") || !f.name.endsWith(".txt")) continue
+                if (f.lastModified() < now - RECENT_MS) continue
+                val cur = best
+                if (cur == null || f.lastModified() > cur.lastModified()) best = f
+            }
+        }
+        return best
     }
 
     private fun Int.isBadStartupExit(): Boolean = when (this) {
