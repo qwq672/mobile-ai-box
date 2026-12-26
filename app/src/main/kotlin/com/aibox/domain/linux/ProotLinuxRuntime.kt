@@ -630,7 +630,7 @@ class ProotLinuxRuntime(
             System.getenv().forEach { (k, v) -> if (k != "LD_PRELOAD") env[k] = v }
             env["PROOT_LOADER"] = prootLoader.absolutePath
             env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
-            env["LD_LIBRARY_PATH"] = listOf(prootLibDir.absolutePath, env["LD_LIBRARY_PATH"])
+            env["LD_LIBRARY_PATH"] = listOf(appContext.applicationInfo.nativeLibraryDir, prootLibDir.absolutePath, env["LD_LIBRARY_PATH"])
                 .filterNotNull().filter { it.isNotBlank() }.joinToString(":")
             env["HOME"] = "/root"
             env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -720,7 +720,7 @@ class ProotLinuxRuntime(
         System.getenv().forEach { (k, v) -> if (k != "LD_PRELOAD") env[k] = v }
         env["PROOT_LOADER"] = prootLoader.absolutePath
         env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
-        env["LD_LIBRARY_PATH"] = prootLibDir.absolutePath
+        env["LD_LIBRARY_PATH"] = appContext.applicationInfo.nativeLibraryDir + ":" + prootLibDir.absolutePath
         env["HOME"] = "/root"
         env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         env["TERM"] = "xterm-256color"
