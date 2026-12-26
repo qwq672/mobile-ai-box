@@ -98,3 +98,6 @@ skills/
 
 # Built-in proot shared library assets (loaded from filesDir for LD_LIBRARY_PATH; proot executables live in jniLibs)
 !app/src/main/assets/linux/libandroid-shmem.so
+
+# proot build scratch
+tools/proot/.work/

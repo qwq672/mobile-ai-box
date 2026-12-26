@@ -1,0 +1,83 @@
+--- a/src/arch.h
++++ b/src/arch.h
+@@ -78,7 +78,7 @@
+     #define OFFSETOF_STAT_GID_32 28
+ 
+     #define LOADER_ADDRESS 0x600000000000
+-    #define HAS_LOADER_32BIT true
++    /* disabled in AIBox build: 64-bit only */
+ 
+     #define EXEC_PIC_ADDRESS   0x500000000000
+     #define INTERP_PIC_ADDRESS 0x6f0000000000
+@@ -150,7 +150,7 @@
+     #define INTERP_PIC_ADDRESS 0x5900000000
+     #define HAS_POKEDATA_WORKAROUND true
+ 
+-    #define HAS_LOADER_32BIT true
++    /* disabled in AIBox build: 64-bit only */
+     #define EXEC_PIC_ADDRESS_32   0x0f000000
+     #define INTERP_PIC_ADDRESS_32 0x1f000000
+ 
+--- a/src/extension/ashmem_memfd/ashmem_memfd.c
++++ b/src/extension/ashmem_memfd/ashmem_memfd.c
+@@ -1,3 +1,4 @@
++#include <string.h>
+ #if defined(__ANDROID__) || defined(__BIONIC__)
+ 
+ #include <stdlib.h>
+--- a/src/tracee/event.c
++++ b/src/tracee/event.c
+@@ -887,6 +887,35 @@
+ 		}
+ 
+ 		default:
++			/* AIBox diagnostic: capture exact fault PC/registers before signal delivery */
++			if (signal == SIGILL || signal == SIGSEGV || signal == SIGBUS || signal == SIGSYS || signal == SIGABRT || signal == SIGFPE) {
++				siginfo_t si;
++				memset(&si, 0, sizeof(si));
++				ptrace(PTRACE_GETSIGINFO, tracee->pid, NULL, &si);
++				{
++					struct user_regs_struct saved_regs = tracee->_regs[CURRENT];
++					bool saved_regs_flag = tracee->regs_fetched_at_stop;
++					if (fetch_regs(tracee) == 0) {
++						word_t pc = peek_reg(tracee, CURRENT, INSTR_POINTER);
++						word_t sp = peek_reg(tracee, CURRENT, STACK_POINTER);
++						long insn_pc = ptrace(PTRACE_PEEKDATA, tracee->pid, (void *) pc, NULL);
++						long insn_prev = ptrace(PTRACE_PEEKDATA, tracee->pid, (void *) (pc - 4), NULL);
++						note(tracee, INFO, INTERNAL,
++							"FAULT-DIAG vpid=%llu sig=%d si_code=%d si_addr=0x%llx pc=0x%llx sp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x8=0x%llx insn@pc=0x%08x insn@pc-4=0x%08x",
++							(unsigned long long) tracee->vpid, signal, (int) si.si_code,
++							(unsigned long long) (uintptr_t) si.si_addr,
++							(unsigned long long) pc, (unsigned long long) sp,
++							(unsigned long long) peek_reg(tracee, CURRENT, SYSARG_1),
++							(unsigned long long) peek_reg(tracee, CURRENT, SYSARG_2),
++							(unsigned long long) peek_reg(tracee, CURRENT, SYSARG_3),
++							(unsigned long long) peek_reg(tracee, CURRENT, SYSARG_NUM),
++							(unsigned) (insn_pc & 0xffffffffL),
++							(unsigned) (insn_prev & 0xffffffffL));
++					}
++					tracee->_regs[CURRENT] = saved_regs;
++					tracee->regs_fetched_at_stop = saved_regs_flag;
++				}
++			}
+ 			/* Deliver this signal as-is,
+ 			 * unless we're chaining syscall.  */
+ 			if (tracee->chain.syscalls != NULL || tracee->restore_original_regs_after_seccomp_event) {
+--- a/src/execve/exit.c
++++ b/src/execve/exit.c
+@@ -328,6 +328,15 @@
+ 	/* Sanity check.  */
+ 	assert((uintptr_t) cursor - (uintptr_t) buffer == script_size);
+ 
++	{
++		const Mapping *im = tracee->load_info->interp != NULL ? tracee->load_info->interp->mappings : tracee->load_info->mappings;
++		note(tracee, INFO, INTERNAL,
++			"LOADER-DIAG page_size=0x%lx initial_sp=0x%lx script_sp=0x%lx entry_point=0x%lx map0=0x%lx needs_exec_stack=%d",
++			(unsigned long) page_size, (unsigned long) stack_pointer,
++			(unsigned long) (stack_pointer - buffer_size), (unsigned long) entry_point,
++			(unsigned long) (im != NULL ? im[0].addr : 0), (int) needs_executable_stack);
++	}
++
+ 	/* Convert the load script to the expected format.  */
+ 	if (is_32on64_mode(tracee)) {
+ 		int i;

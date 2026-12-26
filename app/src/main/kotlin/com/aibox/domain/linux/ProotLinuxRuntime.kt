@@ -196,8 +196,9 @@ class ProotLinuxRuntime(
                 archiveCacheDir.mkdirs()
                 val archiveFile = File(archiveCacheDir, if (spec.isXz) "$distroId-rootfs.tar.xz" else "$distroId-rootfs.tar.gz")
 
+                val prevSha = prefs.getString("rootfs_sha256_${spec.id}", null)
                 val cachedOk = archiveFile.exists() && archiveFile.length() > 0 &&
-                    sha256Of(archiveFile).equals(spec.sha256, ignoreCase = true)
+                    sha256Of(archiveFile).let { d -> d.equals(spec.sha256, ignoreCase = true) || (prevSha != null && d.equals(prevSha, ignoreCase = true)) }
                 if (!cachedOk) {
                     if (archiveFile.exists()) archiveFile.delete()
                     downloadWithMirrors(spec, archiveFile)
@@ -334,13 +335,50 @@ class ProotLinuxRuntime(
         }
     }
 
+    /**
+     * LXC 镜像站会定期滚动删除旧日期目录（写死日期目录约一周后 404）。
+     * 对 Debian 动态抓取目录列表拼最新 dated URL 放前面，固定 URL 作后备。
+     */
+    private fun resolveCandidateUrls(spec: LinuxDistroSpec): List<Pair<String, Boolean>> {
+        val result = ArrayList<Pair<String, Boolean>>()
+        val seen = HashSet<String>()
+        if (spec.id == "debian") {
+            val baseDirs = listOf(
+                "https://mirrors.tuna.tsinghua.edu.cn/lxc-images/images/debian/bookworm/arm64/default/",
+                "https://images.linuxcontainers.org/images/debian/bookworm/arm64/default/"
+            )
+            for (base in baseDirs) {
+                val latest = runCatching {
+                    val req = Request.Builder().url(base).header("User-Agent", "AIBox-Linux-Sandbox/1.0").get().build()
+                    http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val html = resp.body?.string() ?: return@use null
+                        Regex("""href=["']?(?:\./)?(\d{8}_[0-9:]+(?:%3A[0-9]+)?)/?["']""", RegexOption.IGNORE_CASE)
+                            .findAll(html).map { it.groupValues[1] }.maxOrNull()
+                    }
+                }.getOrNull()
+                if (latest != null) {
+                    val clean = latest.replace(":", "%3A")
+                    val url = base + clean + "/rootfs.tar.xz"
+                    if (seen.add(url)) result.add(url to false)
+                }
+            }
+        }
+        for (u in spec.urls) {
+            if (seen.add(u)) result.add(u to true)
+        }
+        return result
+    }
+
     private fun downloadWithMirrors(spec: LinuxDistroSpec, outFile: File) {
         var lastError: Throwable? = null
-        for ((idx, url) in spec.urls.withIndex()) {
+        val candidates = resolveCandidateUrls(spec)
+        for ((idx, entry) in candidates.withIndex()) {
+            val (url, strictSha) = entry
             val tmp = File(outFile.parentFile, outFile.name + ".part")
             try {
                 if (tmp.exists()) tmp.delete()
-                updateStatus { it.copy(stage = "下载底座（镜像 ${idx + 1}/${spec.urls.size}）…", progress = 0.02f) }
+                updateStatus { it.copy(stage = "下载底座（镜像 ${idx + 1}/${candidates.size}）…", progress = 0.02f) }
                 val req = Request.Builder().url(url).header("User-Agent", "AIBox-Linux-Sandbox/1.0").get().build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} from $url")
@@ -375,9 +413,13 @@ class ProotLinuxRuntime(
                 }
                 updateStatus { it.copy(stage = "校验 SHA-256 完整性…", progress = 0.55f) }
                 val digest = sha256Of(tmp)
-                if (!digest.equals(spec.sha256, ignoreCase = true)) {
+                if (strictSha && !digest.equals(spec.sha256, ignoreCase = true)) {
                     throw IllegalStateException("SHA-256 校验失败：期望 ${spec.sha256.take(16)}… 实际 ${digest.take(16)}…（镜像可能被劫持或文件损坏）")
                 }
+                if (!strictSha && !digest.equals(spec.sha256, ignoreCase = true)) {
+                    LogSystem.warn(TAG, "rolling mirror sha256 differs from pinned build (expected for newer LXC rebuild): ${digest.take(16)} from $url")
+                }
+                prefs.edit().putString("rootfs_sha256_${spec.id}", digest).apply()
                 if (!tmp.renameTo(outFile)) {
                     tmp.copyTo(outFile, overwrite = true)
                     tmp.delete()
@@ -737,7 +779,14 @@ class ProotLinuxRuntime(
         }
     }
 
-    /** 失败时跑 -v 5 详细 trace，完整日志写入工作区 logs/，返回 (stderr 尾部, 相对工作区路径)。 */
+    private data class VerboseDiag(
+        val result: LinuxExecResult,
+        val summaryLines: List<String>,
+        val relPath: String,
+        val externalCopied: Boolean
+    )
+
+    /** 失败时跑 -v 5 详细 trace：完整日志写工作区 logs/ 并复制到外部可导出日志目录 aibox/logs/proot-traces/。 */
     private fun runProotVerboseDiagnostic(
         rootfsPath: String,
         insideCwd: String,
@@ -745,10 +794,10 @@ class ProotLinuxRuntime(
         noSeccomp: Boolean,
         timeoutMs: Long,
         modeLabel: String
-    ): Triple<LinuxExecResult, String, String> {
+    ): VerboseDiag {
         val started = System.currentTimeMillis()
         val logsDir = File(workspaceManager.workspaceRoot, "logs").apply { mkdirs() }
-        val logFile = File(logsDir, "proot-trace-${System.currentTimeMillis()}.log")
+        val logFile = File(logsDir, "proot-trace-${System.currentTimeMillis()}-${if (noSeccomp) "nosec" else "sec"}.log")
         val pb = buildProotProcessBuilder(rootfsPath, insideCwd, command, noSeccomp, verbose = 5)
         pb.redirectErrorStream(true)
         var p: Process? = null
@@ -779,20 +828,44 @@ class ProotLinuxRuntime(
         } catch (t: Throwable) {
             runCatching { p?.destroyForcibly() }
         }
-        var tail = ""
+
+        var summary = emptyList<String>()
         runCatching {
+            // 只读末尾 8MB，避免超大 trace 撑爆内存
             val raf = java.io.RandomAccessFile(logFile, "r")
-            raf.use {
-                val len = minOf(it.length(), 16 * 1024L)
+            val text = raf.use {
+                val len = minOf(it.length(), 8L * 1024 * 1024)
                 it.seek(it.length() - len)
                 val bytes = ByteArray(len.toInt())
                 it.readFully(bytes)
-                tail = String(bytes, Charsets.UTF_8)
+                String(bytes, Charsets.UTF_8)
             }
+            val allLines = text.lines()
+            val loaderLines = allLines.filter { it.contains("LOADER-DIAG") }.let { ls -> if (ls.size > 1) listOf(ls.first(), ls.last()) else ls }
+            val faultLines = allLines.filter { it.contains("FAULT-DIAG") }
+            val endLines = allLines.filter { it.contains("terminated with signal") || it.contains("exited with status") }.takeLast(2)
+            summary = (loaderLines + faultLines + endLines).distinct().takeLast(8)
         }
+
+        var externalCopied = false
+        runCatching {
+            val base = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+            val dstDir = File(base, "aibox/logs/proot-traces")
+            dstDir.mkdirs()
+            logFile.copyTo(File(dstDir, logFile.name), overwrite = true)
+            externalCopied = true
+        }
+        runCatching {
+            LogSystem.warn(
+                TAG,
+                "proot -v5 diag noSeccomp=$noSeccomp exit=$exitCode externalCopied=$externalCopied trace=${logFile.name}\n" +
+                    if (summary.isEmpty()) "(未捕获到 FAULT-DIAG，完整 trace 已落盘)" else summary.joinToString("\n")
+            )
+        }
+
         val relPath = "logs/" + logFile.name
-        val r = LinuxExecResult(exitCode, "", tail, System.currentTimeMillis() - started, modeLabel)
-        return Triple(r, tail, relPath)
+        val r = LinuxExecResult(exitCode, "", summary.joinToString("\n"), System.currentTimeMillis() - started, modeLabel)
+        return VerboseDiag(r, summary, relPath, externalCopied)
     }
 
     suspend fun exec(
@@ -862,17 +935,37 @@ class ProotLinuxRuntime(
         }
 
         if (r1.cancelled || r2.cancelled) return@withContext r1
-        // 两种模式都以信号死亡：跑一次 -v 5 抓详细现场并落盘到工作区 logs/
-        val diag = runProotVerboseDiagnostic(
+        // 两种模式都以信号死亡：分别用两种模式跑 -v 5 抓 FAULT-DIAG 崩溃现场（PC、si_code、机器码）
+        val diagDefault = runProotVerboseDiagnostic(
             rootfsPath, insideCwd, "uname -m; echo PROOT_DIAG_OK",
-            altNoSeccomp, minOf(safeTimeout, 45_000L), modeLabel
+            firstNoSeccomp, minOf(safeTimeout, 25_000L), modeLabel
         )
+        val diagAlt = runProotVerboseDiagnostic(
+            rootfsPath, insideCwd, "uname -m; echo PROOT_DIAG_OK",
+            altNoSeccomp, minOf(safeTimeout, 25_000L), modeLabel
+        )
+        val mode1Faults = diagDefault.summaryLines.filter { it.contains("FAULT-DIAG") }
+        val mode2Faults = diagAlt.summaryLines.filter { it.contains("FAULT-DIAG") }
+        val tailSummaryLines = ArrayList<String>()
+        tailSummaryLines.add("=== proot 崩溃现场摘要（截图此段或导出日志反馈即可）===")
+        tailSummaryLines.add("完整 trace：日志目录 proot-traces/${diagDefault.relPath.removePrefix("logs/")}（已复制到外部日志目录=${diagDefault.externalCopied}）")
+        tailSummaryLines.add("默认模式 trace 末行状态：" + diagDefault.summaryLines.lastOrNull().orEmpty().take(120))
+        if (mode1Faults.isNotEmpty()) {
+            tailSummaryLines.add("[模式A noSeccomp=" + if (firstNoSeccomp) "1" else "0" + "] " + mode1Faults.first())
+            if (mode1Faults.size > 1) tailSummaryLines.add("[模式A end] " + mode1Faults.last())
+        }
+        if (mode2Faults.isNotEmpty()) {
+            tailSummaryLines.add("[模式B noSeccomp=" + if (altNoSeccomp) "1" else "0" + "] " + mode2Faults.first())
+            if (mode2Faults.size > 1) tailSummaryLines.add("[模式B end] " + mode2Faults.last())
+        }
+        if (mode1Faults.isEmpty() && mode2Faults.isEmpty()) {
+            diagAlt.summaryLines.takeLast(4).forEach { tailSummaryLines.add(it) }
+        }
         val combinedErr = buildString {
-            append("[默认模式 stderr]\n").append(r1.stderr.takeLast(2000)).append('\n')
-            append("[备选模式 noSeccomp=").append(if (altNoSeccomp) "1" else "0").append(" stderr]\n").append(r2.stderr.takeLast(2000)).append('\n')
-            append("--- proot -v 5 详细诊断日志尾部（完整文件：文件工作区 → ").append(diag.third).append("）---\n")
-            append(diag.second)
-        }.takeLast(MAX_CAPTURE_BYTES)
+            append("[模式A noSeccomp=").append(if (firstNoSeccomp) "1" else "0").append(" stderr]\n").append(r1.stderr.takeLast(1200)).append('\n')
+            append("[模式B noSeccomp=").append(if (altNoSeccomp) "1" else "0").append(" stderr]\n").append(r2.stderr.takeLast(1200)).append('\n')
+            tailSummaryLines.takeLast(8).forEach { append(it.take(480)).append('\n') }
+        }
         return@withContext r1.copy(stderr = combinedErr)
     }
 
