@@ -104,45 +104,6 @@ struct SignalConfig {
     };
 };
 
-struct HtpPerfInfrastructure {
-    Handle createPowerConfigId;
-    Handle destroyPowerConfigId;
-    Handle setPowerConfig;
-    Handle setMemoryConfig;
-};
-
-struct HtpDeviceInfrastructure {
-    int32_t infraType;
-    union {
-        HtpPerfInfrastructure perfInfra;
-        uint64_t opaque[4];
-    };
-};
-
-struct HtpDcvsV3 {
-    uint32_t contextId;
-    uint32_t setDcvsEnable;
-    uint32_t dcvsEnable;
-    uint32_t powerMode;
-    uint32_t setSleepLatency;
-    uint32_t sleepLatency;
-    uint32_t setSleepDisable;
-    uint32_t sleepDisable;
-    uint32_t setBusParams;
-    uint32_t busVoltageCornerMin;
-    uint32_t busVoltageCornerTarget;
-    uint32_t busVoltageCornerMax;
-    uint32_t setCoreParams;
-    uint32_t coreVoltageCornerMin;
-    uint32_t coreVoltageCornerTarget;
-    uint32_t coreVoltageCornerMax;
-};
-
-struct HtpPowerConfig {
-    uint32_t option;
-    HtpDcvsV3 dcvsV3Config;
-};
-
 // SystemContext BinaryInfo / GraphInfo layouts (LP64).
 // Only the common leading fields of GraphInfoV1/V2/V3 are accessed.
 struct SystemGraphInfo {
@@ -171,7 +132,6 @@ using GraphExecuteFn = ErrorHandle (*)(GraphHandle graph, const Tensor* inputs, 
                                        SignalHandle signal);
 using LogCreateFn = ErrorHandle (*)(void* callback, int32_t maxLogLevel, LogHandle* logger);
 using LogFreeFn = ErrorHandle (*)(LogHandle logger);
-using DeviceGetInfrastructureFn = ErrorHandle (*)(const void* deviceInfra);
 using SignalCreateFn = ErrorHandle (*)(BackendHandle backend, const void* const* config, SignalHandle* signal);
 using SignalTriggerFn = ErrorHandle (*)(SignalHandle signal);
 using SignalFreeFn = ErrorHandle (*)(SignalHandle signal);
@@ -198,7 +158,6 @@ constexpr size_t kFnGraphRetrieve = 160;
 constexpr size_t kFnGraphExecute = 168;
 constexpr size_t kFnLogCreate = 200;
 constexpr size_t kFnLogFree = 216;
-constexpr size_t kFnDeviceGetInfrastructure = 312;
 constexpr size_t kFnSignalCreate = 352;
 constexpr size_t kFnSignalTrigger = 368;
 constexpr size_t kFnSignalFree = 376;
@@ -238,13 +197,6 @@ constexpr int32_t kPriorityHigh = 200;
 constexpr uint32_t kHtpContextWeightSharing = 1;
 constexpr uint32_t kSignalOptionAbort = 1;
 constexpr int32_t kGraphErrorAborted = 6031;
-
-constexpr int32_t kHtpInfraPerf = 0;
-constexpr uint32_t kPowerOptionDcvsV3 = 1;
-constexpr uint32_t kPowerModePerformance = 0x10;
-constexpr uint32_t kPowerModePowerSaver = 0x4;
-constexpr uint32_t kVoltageCornerNom = 0x60;
-constexpr uint32_t kVoltageCornerTurbo = 0x80;
 
 // QnnLog_Level_t
 constexpr int32_t kLogLevelError = 1;

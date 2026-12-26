@@ -399,7 +399,6 @@ struct RuntimeApi {
     aq::ContextFreeFn contextFree = nullptr;
     aq::GraphRetrieveFn graphRetrieve = nullptr;
     aq::GraphExecuteFn graphExecute = nullptr;
-    aq::DeviceGetInfrastructureFn deviceGetInfrastructure = nullptr;
     aq::SignalCreateFn signalCreate = nullptr;
     aq::SignalTriggerFn signalTrigger = nullptr;
     aq::SignalFreeFn signalFree = nullptr;
@@ -536,7 +535,6 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     rt->contextFree = fnAt<aq::ContextFreeFn>(table, aq::kFnContextFree);
                     rt->graphRetrieve = fnAt<aq::GraphRetrieveFn>(table, aq::kFnGraphRetrieve);
                     rt->graphExecute = fnAt<aq::GraphExecuteFn>(table, aq::kFnGraphExecute);
-                    rt->deviceGetInfrastructure = fnAt<aq::DeviceGetInfrastructureFn>(table, aq::kFnDeviceGetInfrastructure);
                     rt->signalCreate = fnAt<aq::SignalCreateFn>(table, aq::kFnSignalCreate);
                     rt->signalTrigger = fnAt<aq::SignalTriggerFn>(table, aq::kFnSignalTrigger);
                     rt->signalFree = fnAt<aq::SignalFreeFn>(table, aq::kFnSignalFree);
@@ -956,9 +954,9 @@ struct GenieRunner : EngineBase {
 // ---------------------------------------------------------------------------
 // Raw QNN graph engine (for non-Genie context binaries)
 // ---------------------------------------------------------------------------
-using CreatePowerIdFn = aq::ErrorHandle (*)(uint32_t, uint32_t, uint32_t*);
-using DestroyPowerIdFn = aq::ErrorHandle (*)(uint32_t);
-using SetPowerConfigFn = aq::ErrorHandle (*)(uint32_t, const aq::HtpPowerConfig**);
+// 注意：不要通过 QnnDevice_Infrastructure_t 里的函数指针做 DVCS/性能配置。
+// 该结构是 clean-room 猜测布局，与 QAIRT 实际 ABI 不一致时会把普通字段当函数指针调用，
+// 直接跳到非法地址（SIGBUS BUS_ADRALN）。性能配置请走 Genie / HTP backend extensions JSON。
 
 struct GraphInst {
     std::string name;
@@ -977,8 +975,6 @@ struct GraphRunner : EngineBase {
     MappedFile embedFile;
     std::vector<std::unique_ptr<GraphInst>> graphs;
     int prefillIdx = -1, decodeIdx = -1;
-    uint32_t powerConfigId = 0;
-    bool hasPowerConfigId = false;
 
     // Per-graph working buffers (inputs & outputs), and shared state keyed by canonical name.
     struct WorkGraph {
@@ -1018,17 +1014,8 @@ struct GraphRunner : EngineBase {
 
     void releaseResources() override {
         if (context && rt && rt->contextFree) { rt->contextFree(context, nullptr); context = nullptr; }
-        if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
         destroySignal();
-        if (hasPowerConfigId && rt && rt->deviceGetInfrastructure) {
-            aq::HtpDeviceInfrastructure infra{};
-            infra.infraType = aq::kHtpInfraPerf;
-            if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
-                auto destroyFn = reinterpret_cast<DestroyPowerIdFn>(infra.perfInfra.destroyPowerConfigId);
-                if (destroyFn) destroyFn(powerConfigId);
-            }
-            hasPowerConfigId = false;
-        }
+        if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
         binFile.closeAll();
         embedFile.closeAll();
         for (auto& w : works) if (w->g) w->g->handle = nullptr;
@@ -1157,30 +1144,6 @@ struct GraphRunner : EngineBase {
         if (rt->backendCreate(nullptr, nullptr, &backend) != aq::kSuccess || !backend) {
             err = "QnnBackend_create 失败（HTP 后端初始化失败，请检查 libQnnHtpVXXStub 与 ADSP_LIBRARY_PATH）";
             return false;
-        }
-        if (rt->deviceGetInfrastructure) {
-            aq::HtpDeviceInfrastructure infra{};
-            infra.infraType = aq::kHtpInfraPerf;
-            if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
-                auto createFn = reinterpret_cast<CreatePowerIdFn>(infra.perfInfra.createPowerConfigId);
-                auto setFn = reinterpret_cast<SetPowerConfigFn>(infra.perfInfra.setPowerConfig);
-                if (createFn && setFn && createFn(0, 0, &powerConfigId) == aq::kSuccess) {
-                    hasPowerConfigId = true;
-                    aq::HtpPowerConfig pc{};
-                    pc.option = aq::kPowerOptionDcvsV3;
-                    pc.dcvsV3Config.powerMode = aq::kPowerModePerformance;
-                    pc.dcvsV3Config.setBusParams = 1;
-                    pc.dcvsV3Config.busVoltageCornerMin = aq::kVoltageCornerNom;
-                    pc.dcvsV3Config.busVoltageCornerTarget = aq::kVoltageCornerNom;
-                    pc.dcvsV3Config.busVoltageCornerMax = aq::kVoltageCornerNom;
-                    pc.dcvsV3Config.setCoreParams = 1;
-                    pc.dcvsV3Config.coreVoltageCornerMin = aq::kVoltageCornerNom;
-                    pc.dcvsV3Config.coreVoltageCornerTarget = aq::kVoltageCornerNom;
-                    pc.dcvsV3Config.coreVoltageCornerMax = aq::kVoltageCornerNom;
-                    const aq::HtpPowerConfig* arr[2] = {&pc, nullptr};
-                    setFn(powerConfigId, arr);
-                }
-            }
         }
 
         aq::ErrorHandle e = rt->contextCreateFromBinary(backend, nullptr, cfgArr, binFile.addr,
@@ -1621,8 +1584,6 @@ struct PipelineRunner : EngineBase {
     aq::BackendHandle backend = nullptr;
     aq::SignalHandle signalH = nullptr;
     std::vector<std::unique_ptr<PStage>> stages;
-    uint32_t powerConfigId = 0;
-    bool hasPowerConfigId = false;
 
     std::string cfgTokenInput, cfgEmbedInput, cfgHiddenInput, cfgHiddenOutput, cfgLogitsOutput;
     std::map<std::string, std::string> cfgStatePairs;
@@ -1693,46 +1654,11 @@ struct PipelineRunner : EngineBase {
             s->mapped.reset();
         }
         stages.clear();
-        if (hasPowerConfigId && rt && rt->deviceGetInfrastructure) {
-            aq::HtpDeviceInfrastructure infra{};
-            infra.infraType = aq::kHtpInfraPerf;
-            if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
-                auto destroyFn = reinterpret_cast<DestroyPowerIdFn>(infra.perfInfra.destroyPowerConfigId);
-                if (destroyFn) destroyFn(powerConfigId);
-            }
-            hasPowerConfigId = false;
-        }
         if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
     }
 
     void interruptImpl() override {
         if (signalH && rt && rt->signalTrigger) rt->signalTrigger(signalH);
-    }
-
-    void setupPower() {
-        if (!rt->deviceGetInfrastructure) return;
-        aq::HtpDeviceInfrastructure infra{};
-        infra.infraType = aq::kHtpInfraPerf;
-        if (rt->deviceGetInfrastructure(&infra) == aq::kSuccess) {
-            auto createFn = reinterpret_cast<CreatePowerIdFn>(infra.perfInfra.createPowerConfigId);
-            auto setFn = reinterpret_cast<SetPowerConfigFn>(infra.perfInfra.setPowerConfig);
-            if (createFn && setFn && createFn(0, 0, &powerConfigId) == aq::kSuccess) {
-                hasPowerConfigId = true;
-                aq::HtpPowerConfig pc{};
-                pc.option = aq::kPowerOptionDcvsV3;
-                pc.dcvsV3Config.powerMode = aq::kPowerModePerformance;
-                pc.dcvsV3Config.setBusParams = 1;
-                pc.dcvsV3Config.busVoltageCornerMin = aq::kVoltageCornerNom;
-                pc.dcvsV3Config.busVoltageCornerTarget = aq::kVoltageCornerNom;
-                pc.dcvsV3Config.busVoltageCornerMax = aq::kVoltageCornerNom;
-                pc.dcvsV3Config.setCoreParams = 1;
-                pc.dcvsV3Config.coreVoltageCornerMin = aq::kVoltageCornerNom;
-                pc.dcvsV3Config.coreVoltageCornerTarget = aq::kVoltageCornerNom;
-                pc.dcvsV3Config.coreVoltageCornerMax = aq::kVoltageCornerNom;
-                const aq::HtpPowerConfig* arr[2] = {&pc, nullptr};
-                setFn(powerConfigId, arr);
-            }
-        }
     }
 
     void makeWorkGraphs(PStage& st) {
@@ -1859,7 +1785,6 @@ struct PipelineRunner : EngineBase {
             err = "QnnBackend_create 失败（HTP 后端初始化失败，请检查 libQnnHtpVXXStub 与 ADSP_LIBRARY_PATH）";
             return false;
         }
-        setupPower();
 
         for (const auto& binPath : binPaths) {
             auto st = std::make_unique<PStage>();
@@ -2498,6 +2423,8 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeLoad(
         if (bins.empty()) { setLastError("没有 context binary (.bin) 路径"); return 0; }
 
         if (mode == "genie") {
+            AQ_LOGI("nativeLoad: mode=genie arch=%d bins=%zu pipeline=0", archVer, bins.size());
+            for (const auto& b : bins) AQ_LOGI("nativeLoad bin: %s", b.c_str());
             auto rt = ensureRuntime(runtimeDir, skelDir, archVer, true, true, err);
             if (!rt) { setLastError(err); return 0; }
             auto eng = std::make_shared<GenieRunner>();
@@ -2521,6 +2448,8 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeLoad(
                 if (lb.find("embed_gather") != std::string::npos || lb.find("lm_head") != std::string::npos) isPipe = true;
             }
             std::shared_ptr<EngineBase> engBase;
+            AQ_LOGI("nativeLoad: mode=%s arch=%d bins=%zu pipeline=%d", mode.c_str(), archVer, bins.size(), isPipe ? 1 : 0);
+            for (const auto& b : bins) AQ_LOGI("nativeLoad bin: %s", b.c_str());
             if (isPipe) {
                 auto eng = std::make_shared<PipelineRunner>();
                 if (!eng->open(rt, bins, graphCfg, embedPath, err)) { setLastError(err); return 0; }

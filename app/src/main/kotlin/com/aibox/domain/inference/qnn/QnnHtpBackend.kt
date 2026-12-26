@@ -63,9 +63,9 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
             return when (val p = mode(context)) {
                 "genie", "graph" -> p
                 else -> {
-                    // 无 genie_config.json 且为 seg/lm_head/embed_gather 分段产物时直接走原生 Graph 流水线，
-                    // 避免在自定义分段 context 上白跑一次 Genie 反序列化
-                    if (bundle.genieConfigFile == null && bundle.isPipelineLayout) "graph" else "genie"
+                    // seg/lm_head/embed_gather 分段产物在 auto 模式下直接走原生 Graph 流水线：
+                    // Genie 只接受完整 dialog 模型，把分段 ctx-bin 塞进去会走到未定义路径（历史上直接 SIGSEGV/SIGBUS）。
+                    if (bundle.isPipelineLayout) "graph" else "genie"
                 }
             }
         }
