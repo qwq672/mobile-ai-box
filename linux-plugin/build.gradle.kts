@@ -1,12 +1,9 @@
 // Top-level build file. Plugin versions are declared here (apply false),
 // the :app module applies them in its own build.gradle.kts.
 //
-// LiteRT-LM 0.18.0 用 Kotlin 2.4 metadata 编译,本工程必须用 Kotlin 2.4.21+ 才能引用
-// AGP 8.5.2 与 Kotlin 2.4.21 兼容(经测试)
-// 与宿主 AIBox 工程(Kotlin 2.0.20)/Easy Chat 模块工程用不同 Kotlin 版本是 OK 的:
-// - 宿主 APK 不引用 litertlm-android,无版本冲突
-// - LiteRT 插件 APK 单独编译,只用 2.4.21 即可
+// linux-plugin 不引用 LiteRT-LM（纯沙盒工具插件），与 plugin-api 3.0.0 及宿主工程
+// 统一使用 Kotlin 2.0.20 + AGP 8.5.2，保证 AIDL 契约元数据一致且支持离线构建。
 plugins {
     id("com.android.application") version "8.5.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.4.21" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.20" apply false
 }

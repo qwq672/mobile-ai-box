@@ -5,17 +5,16 @@ plugins {
 
 android {
     namespace = "com.aibox.linux"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         // 独立 APK 包名，与宿主 com.aibox、LiteRT com.aibox.litert.backend 区分。
-        // 注意：当前包名不在宿主 AndroidManifest <queries> 白名单内 —— 这正是
-        // 「宿主零预留」实验要验证的卡点之一（Android 11+ 包可见性）。
+        // 宿主声明 QUERY_ALL_PACKAGES，可通过通用 BACKEND_PLUGIN action 发现本模块。
         applicationId = "com.aibox.linux.terminal"
         minSdk = 28
-        targetSdk = 35
-        versionCode = 6
-        versionName = "0.4.2-alpha"
+        targetSdk = 34
+        versionCode = 7
+        versionName = "0.5.0"
     }
 
     // 两种分发 flavor：
@@ -64,9 +63,7 @@ android {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
             freeCompilerArgs.addAll(
-                "-Xskip-prerelease-check",
-                "-Xsuppress-warning:OPT_IN_USAGE",
-                "-Xsuppress-warning:UNSUPPORTED_FEATURE"
+                "-Xskip-prerelease-check"
             )
         }
     }
@@ -89,11 +86,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // 断点续传下载 + CDP WebSocket（对齐宿主 OkHttp 4.12 范式）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // 解 tar.xz（Debian rootfs）与 ar（Termux proot .deb）
-    implementation("org.apache.commons:commons-compress:1.21")
-    // commons-compress 的 XZ 解压（XZCompressorInputStream）运行时需要 tukaani xz；
-    // 不加会在真机 resolve SingleXZInputStream 失败（v0.4.0 真机 bug）。
-    implementation("org.tukaani:xz:1.9")
+    // 解 tar.xz（Debian rootfs）与 ar（Termux proot .deb）；
+    // 直接复用仓库内已核对官方 SHA-256 的 jar（与宿主 v29 同源），避免跨工程坐标元数据解析问题。
+    // tukaani xz 随包提供，确保 XZCompressorInputStream 运行时不会缺类。
+    implementation(files("../../app/libs/commons-compress-1.21.jar"))
+    implementation(files("../../app/libs/xz-1.9.jar"))
 }
 
 // 拉取 offline flavor 用的 Debian rootfs（~90MB）到 src/offline/assets/sandbox/rootfs.tar.xz。

@@ -20,7 +20,10 @@ class ProotExecutor(
     private val domain = CapabilityManager.Domain.TERMINAL
 
     override fun describe(): String =
-        "Debian bookworm arm64 + proot (${layout.rootfs.absolutePath})"
+        if (useProot()) "Debian bookworm arm64 + proot (${layout.rootfs.absolutePath})"
+        else "Android 宿主 /system/bin/sh 兜底（未安装 Debian 底座）"
+
+    private fun useProot(): Boolean = layout.installedMarker.exists() && layout.prootBinary.isFile
 
     /** 清理 Android 宿主环境对 proot 的干扰项（Termux-exec 的 LD_PRELOAD 冲突）。 */
     private fun baseEnvironment(): MutableMap<String, String> {
@@ -64,9 +67,6 @@ class ProotExecutor(
         cwd: String? = null,
         timeoutMs: Long = SandboxConfig.DEFAULT_COMMAND_TIMEOUT_MS
     ): ExecResult {
-        if (!layout.installedMarker.exists()) {
-            return ExecResult(-10, "", "沙盒底座未安装，请先下载 rootfs", 0)
-        }
         // 显式授权 + 审计链（§6.1 护栏 2）
         val token = capabilities.issueExecToken(domain, execActor, command)
             ?: return ExecResult(-11, "", "能力域拒绝了 exec 授权", 0)
@@ -74,30 +74,69 @@ class ProotExecutor(
             return ExecResult(-12, "", "能力凭证无效或已过期", 0)
         }
 
+        layout.workspace.mkdirs()
+        layout.tmp.mkdirs()
+        val prootMode = useProot()
         val started = System.currentTimeMillis()
-        // cwd 只允许落在 workspace 内；其他路径回退到 /workspace
-        val cwdInside = cwd?.let { layout.resolveAllowed(it)?.absolutePath }
-            ?.let { "/" + it.removePrefix(layout.workspace.absolutePath).trimStart('/') }
-            ?.takeIf { it != "/" } ?: "/workspace"
+        val safeTimeout = timeoutMs.coerceIn(1_000L, 1_200_000L)
+
+        // cwd 相对 workspace 解析；容器内必须映射为 /workspace/<rel>（修复旧版漏掉 /workspace 前缀）
+        val hostCwd: File = (cwd?.takeIf { it.isNotBlank() }?.let { layout.resolveAllowed(it) })
+            ?.takeIf { it.isDirectory || !it.exists() } ?: layout.workspace
+        val rel = hostCwd.absolutePath.removePrefix(layout.workspace.absolutePath).trimStart('/')
+        val cwdInside = if (rel.isEmpty()) "/workspace" else "/workspace/$rel"
 
         return try {
-            val pb = ProcessBuilder(buildCommand(command, cwdInside))
-            pb.environment().clear()
-            pb.environment().putAll(baseEnvironment())
-            pb.directory(layout.workspace)
+            val pb: ProcessBuilder
+            if (prootMode) {
+                pb = ProcessBuilder(buildCommand(command, cwdInside))
+                pb.environment().clear()
+                pb.environment().putAll(baseEnvironment())
+            } else {
+                // 未安装底座时用宿主 toybox sh 兜底，工作目录仍锁死在模块 workspace 内
+                pb = ProcessBuilder("/system/bin/sh", "-c", command)
+                pb.environment().clear()
+                pb.environment()["HOME"] = hostCwd.absolutePath
+                pb.environment()["PATH"] = "/system/bin:/system/xbin"
+                pb.environment()["TERM"] = "xterm-256color"
+                pb.environment()["LANG"] = "C.UTF-8"
+            }
+            pb.directory(hostCwd)
+            pb.redirectErrorStream(false)
             val process = pb.start()
 
-            val stdout = readAll(process.inputStream)
-            val stderr = readAll(process.errorStream)
-            val done = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            val elapsed = System.currentTimeMillis() - started
-            val result = if (!done) {
+            // 并发排空 stdout / stderr，防止任一管道写满导致进程卡死；持续读到底但只保留上限字符
+            val outBuf = StringBuilder()
+            val errBuf = StringBuilder()
+            val tOut = Thread { drainInto(process.inputStream, outBuf) }.apply { isDaemon = true; start() }
+            val tErr = Thread { drainInto(process.errorStream, errBuf) }.apply { isDaemon = true; start() }
+
+            val finished = process.waitFor(safeTimeout, TimeUnit.MILLISECONDS)
+            if (!finished) {
                 process.destroyForcibly()
-                ExecResult(-1, stdout, stderr + "\n[超时 ${timeoutMs}ms，已强制终止]", elapsed)
-            } else {
-                ExecResult(process.exitValue(), stdout, stderr, elapsed)
+                process.waitFor(3, TimeUnit.SECONDS)
             }
-            capabilities.audit(execActor, domain, "exec", command, result.exitCode)
+            // 给流排空线程少量时间读完尾部缓冲；若后台孙进程仍占着 fd，守护线程不阻塞退出
+            tOut.join(2_000L)
+            tErr.join(2_000L)
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
+
+            val elapsed = System.currentTimeMillis() - started
+            val modeLabel = if (prootMode) "debian-proot" else "android-sh-fallback"
+            val errOut = buildString {
+                if (errBuf.isNotBlank()) append(errBuf.trimEnd())
+                if (!finished) {
+                    if (isNotEmpty()) append('\n')
+                    append("[超时 ${safeTimeout}ms，已强制终止]")
+                }
+            }
+            val result = if (!finished) {
+                ExecResult(-1, outBuf.toString(), errOut, elapsed)
+            } else {
+                ExecResult(process.exitValue(), outBuf.toString(), errOut, elapsed)
+            }
+            capabilities.audit(execActor, domain, "exec", "[$modeLabel] $command", result.exitCode)
             result
         } catch (t: Throwable) {
             val result = ExecResult(-99, "", "执行失败: ${t.message ?: t::class.java.simpleName}",
@@ -121,14 +160,19 @@ class ProotExecutor(
         return pb.start()
     }
 
-    private fun readAll(stream: java.io.InputStream): String =
-        stream.bufferedReader().use { reader ->
-            val sb = StringBuilder()
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                if (sb.isNotEmpty()) sb.append('\n')
-                sb.append(line)
+    private fun drainInto(stream: java.io.InputStream, sb: StringBuilder, maxChars: Int = 262_144) {
+        runCatching {
+            stream.bufferedReader().use { reader ->
+                val buf = CharArray(8192)
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    if (sb.length < maxChars) {
+                        val keep = minOf(n, maxChars - sb.length)
+                        synchronized(sb) { sb.append(buf, 0, keep) }
+                    }
+                }
             }
-            sb.toString()
         }
+    }
 }

@@ -34,10 +34,12 @@ object ArchiveExtractor {
                             .removePrefix("./")
                             .removePrefix("data/data/com.termux/files/usr/")
                         when {
+                            // 修复 v0.4.2 真 bug：原来 bin/proot 被映射成 bin/bin/proot，
+                            // 而 prootBinary 指向 bin/proot，导致安装后找不到 proot 二进制。
                             stripped.startsWith("lib/") -> "lib/" + stripped.removePrefix("lib/")
-                            stripped.startsWith("bin/") ||
-                                stripped.startsWith("libexec/") -> stripped
-                            else -> null // 忽略 man/doc
+                            stripped.startsWith("libexec/") -> stripped
+                            stripped.startsWith("bin/") -> stripped.removePrefix("bin/")
+                            else -> null // 忽略 man/doc/include
                         }
                     }
                 }
@@ -65,34 +67,41 @@ object ArchiveExtractor {
             var entry: TarArchiveEntry?
             while (tar.nextTarEntry.also { entry = it } != null) {
                 val e = entry ?: continue
-                val mapped = mapPath(e.name) ?: continue
+                val mapped = mapPath(e.name)?.trimStart('/') ?: continue
                 if (mapped.isBlank() || mapped == ".") continue
                 val target = File(root, mapped)
-                // 防 tar 路径穿越
-                if (!target.canonicalFile.path.startsWith(root.path + File.separator) &&
-                    target.canonicalFile != root
-                ) continue
+                // 防 tar 路径穿越与符号链接穿透：目标父目录 canonical path 必须在 root 内
+                val parentCanonical = target.parentFile?.canonicalFile ?: continue
+                if (parentCanonical.path != root.path && !parentCanonical.path.startsWith(root.path + File.separator)) continue
+                if (mapped.split('/').any { it == ".." }) continue
 
                 when {
-                    e.isDirectory -> target.mkdirs()
+                    e.isDirectory -> {
+                        if (!target.exists() || target.isDirectory) target.mkdirs()
+                    }
                     e.isSymbolicLink -> {
                         target.parentFile?.mkdirs()
-                        if (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath())) target.delete()
+                        deleteExisting(target)
                         runCatching { java.nio.file.Files.createSymbolicLink(
                             target.toPath(), java.nio.file.Paths.get(e.linkName)
                         ) }
                     }
-                    // 硬链接（tar 常见去重）：尝试硬链接，失败则忽略（不致命）
+                    // 硬链接（tar 常见去重）：目标也校验在 root 内，失败则忽略（不致命）
                     e.isLink -> {
                         target.parentFile?.mkdirs()
-                        val linkTarget = File(root, mapPath(e.linkName) ?: e.linkName.removePrefix("./"))
+                        val linkMapped = mapPath(e.linkName)?.trimStart('/') ?: continue
+                        val linkTarget = File(root, linkMapped)
+                        val ltParent = linkTarget.parentFile?.canonicalFile ?: continue
+                        if (ltParent.path != root.path && !ltParent.path.startsWith(root.path + File.separator)) continue
                         runCatching {
-                            if (target.exists()) target.delete()
+                            deleteExisting(target)
                             java.nio.file.Files.createLink(target.toPath(), linkTarget.toPath())
                         }
                     }
                     e.isFile -> {
                         target.parentFile?.mkdirs()
+                        // 先删同名悬空符号链接，防止跟随旧 symlink 写到错误位置
+                        deleteExisting(target)
                         FileOutputStream(target).use { out -> tar.copyTo(out) }
                         // 0755 / 0711 等可执行位
                         val executable = (e.mode and 0b001_001_001) != 0
@@ -103,5 +112,9 @@ object ArchiveExtractor {
                 }
             }
         }
+    }
+
+    private fun deleteExisting(file: File) {
+        if (file.exists() || java.nio.file.Files.isSymbolicLink(file.toPath())) file.delete()
     }
 }

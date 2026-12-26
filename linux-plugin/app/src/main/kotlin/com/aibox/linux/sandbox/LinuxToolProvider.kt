@@ -22,23 +22,37 @@ class LinuxToolProvider(private val context: Context) : IModuleToolProvider.Stub
     override fun getToolsJson(): String = JSONArray().apply {
         put(JSONObject().apply {
             put("id", "linux_exec")
-            put("name", "Linux 沙盒命令")
-            put("description", "在沙盒的 Debian Linux 里执行 shell 命令（可用 rg/jq/python3/curl 等；工作目录 /workspace；超时 60s）")
+            put("name", "模块 Linux 沙盒命令")
+            put("description", "在模块沙盒执行 shell 命令。已装 Debian 底座时走 proot（/workspace），未装底座时用宿主 sh 在工作区执行。用户导入的文件在 inbox/ 下，超时默认 60s。")
             put("category", "advanced")
-            put("icon", "🐧")
-            put("params", JSONArray().put(JSONObject().apply {
-                put("name", "command")
-                put("type", "string")
-                put("description", "要执行的 shell 命令")
-                put("required", true)
-            }))
+            put("icon", "▮")
+            put("params", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("name", "command")
+                    put("type", "string")
+                    put("description", "要执行的 shell 命令")
+                    put("required", true)
+                })
+                put(JSONObject().apply {
+                    put("name", "cwd")
+                    put("type", "string")
+                    put("description", "工作区内相对目录（如 inbox 或 outbox），默认工作区根目录")
+                    put("required", false)
+                })
+                put(JSONObject().apply {
+                    put("name", "timeout_ms")
+                    put("type", "integer")
+                    put("description", "超时毫秒数（1000~1200000），默认 60000")
+                    put("required", false)
+                })
+            })
         })
         put(JSONObject().apply {
             put("id", "web_dom_snapshot")
             put("name", "网页 DOM 快照")
             put("description", "获取沙盒内 Chromium 当前页面的 DOM HTML（需先在插件 UI 启动桌面会话）")
             put("category", "basic")
-            put("icon", "🌐")
+            put("icon", "▤")
             put("params", JSONArray())
         })
     }.toString()
@@ -54,25 +68,33 @@ class LinuxToolProvider(private val context: Context) : IModuleToolProvider.Stub
     }
 
     private fun linuxExec(paramsJson: String?): String {
-        val command = JSONObject(paramsJson ?: "{}").optString("command").trim()
+        val p = JSONObject(paramsJson ?: "{}")
+        val command = p.optString("command").trim()
         if (command.isEmpty()) return fail("缺少参数 command")
-        if (runtime.state != SandboxRuntime.State.READY) {
-            return fail("沙盒底座未就绪（state=${runtime.state}），请先在插件 UI 安装底座")
-        }
+        val cwd = p.optString("cwd").trim()
+        val timeoutMs = when (val raw = p.opt("timeout_ms")) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull() ?: 60_000L
+            else -> 60_000L
+        }.coerceIn(1_000L, 1_200_000L)
         val r = runtime.executor.execAs(
-            command, CapabilityManager.Actor.AI, timeoutMs = 60_000L
+            command, CapabilityManager.Actor.AI,
+            cwd = cwd.takeIf { it.isNotBlank() }, timeoutMs = timeoutMs
         )
+        val mode = if (SandboxConfig.layout(context.filesDir).prootBinary.let { it.isFile } &&
+            SandboxConfig.layout(context.filesDir).installedMarker.exists()
+        ) "debian-proot" else "android-sh-fallback"
         return JSONObject().apply {
             put("success", r.ok)
             put("output", buildString {
-                if (r.stdout.isNotBlank()) append(r.stdout)
+                append("[mode=$mode]\n")
+                if (r.stdout.isNotBlank()) append(r.stdout.trimEnd()).append('\n')
                 if (r.stderr.isNotBlank()) {
-                    if (isNotEmpty()) append('\n')
-                    append("[stderr] ").append(r.stderr)
+                    append("[stderr] ").append(r.stderr.trimEnd()).append('\n')
                 }
-                append("\n[exit=${r.exitCode}, ${r.elapsedMs}ms]")
-            })
-            if (!r.ok) put("error", "命令退出码 ${r.exitCode}")
+                append("[exit=${r.exitCode}, ${r.elapsedMs}ms]")
+            }.take(16_000))
+            if (!r.ok) put("error", r.stderr.trim().ifBlank { "命令退出码 ${r.exitCode}" }.take(600))
         }.toString()
     }
 

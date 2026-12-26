@@ -50,6 +50,10 @@ class SandboxRuntime(private val appContext: Context) {
             lastError = null
             try {
                 layout.mkdirs()
+                // 先移除旧完成标记，安装中途失败时旧半成品 rootfs 不会被误判为已就绪
+                layout.installedMarker.delete()
+                val nextRootfs = File(layout.root, "rootfs.next")
+                if (nextRootfs.exists()) nextRootfs.deleteRecursively()
                 for (asset in SandboxConfig.CORE_ASSETS) {
                     val dest = File(layout.downloads, asset.fileName)
                     // 内置优先：assets/sandbox/<fileName> 存在就先复制（proot 工具链两个 flavor 都内置；
@@ -63,10 +67,9 @@ class SandboxRuntime(private val appContext: Context) {
                     }
                     when (asset.id) {
                         "rootfs" -> {
-                            onProgress(SandboxDownloader.Progress("rootfs", 1, 1, 100), "解压 Debian rootfs")
-                            // 重装时先清残留，避免半解压文件混入新 rootfs
-                            if (layout.rootfs.exists()) layout.rootfs.deleteRecursively()
-                            ArchiveExtractor.extractRootfs(dest, layout.rootfs)
+                            onProgress(SandboxDownloader.Progress("rootfs", 1, 1, 100), "解压 Debian rootfs（原子切换）")
+                            // 解压到新目录，全部成功后再替换旧 rootfs，失败不破坏旧底座
+                            ArchiveExtractor.extractRootfs(dest, nextRootfs)
                         }
                         else -> {
                             onProgress(SandboxDownloader.Progress(asset.id, 1, 1, 100), "解包 ${asset.id}")
@@ -76,16 +79,31 @@ class SandboxRuntime(private val appContext: Context) {
                 }
 
                 // Termux proot 的 loader / .so 权限与路径对齐
+                if (!layout.prootBinary.isFile) throw IllegalStateException("proot 二进制未正确解出: ${layout.prootBinary.absolutePath}")
+                if (!layout.prootLoader.isFile) throw IllegalStateException("proot loader 未正确解出: ${layout.prootLoader.absolutePath}")
                 layout.prootBinary.setExecutable(true, false)
                 layout.prootLoader.setExecutable(true, false)
                 layout.lib.listFiles()?.forEach { it.setReadable(true, false) }
 
-                configureRootfs()
+                configureRootfs(nextRootfs)
+                // 原子替换 rootfs 目录
+                val oldBackup = File(layout.root, "rootfs.old")
+                if (oldBackup.exists()) oldBackup.deleteRecursively()
+                if (layout.rootfs.exists()) {
+                    if (!layout.rootfs.renameTo(oldBackup)) {
+                        layout.rootfs.deleteRecursively()
+                    }
+                }
+                if (!nextRootfs.renameTo(layout.rootfs)) {
+                    throw IllegalStateException("rootfs 目录切换失败")
+                }
+                if (oldBackup.exists()) oldBackup.deleteRecursively()
                 layout.installedMarker.writeText(
                     "version=${SandboxConfig.VERSION}\ninstalledAt=${System.currentTimeMillis()}\n"
                 )
                 state = State.READY
             } catch (t: Throwable) {
+                File(layout.root, "rootfs.next").deleteRecursively()
                 lastError = t.message ?: t::class.java.simpleName
                 state = State.ERROR
                 throw t
@@ -180,17 +198,17 @@ class SandboxRuntime(private val appContext: Context) {
         size
     }
 
-    private fun configureRootfs() {
+    private fun configureRootfs(rootDir: File = layout.rootfs) {
         // DNS：Android 无 /etc/resolv.conf 稳定挂载，写公共 DNS 到 rootfs。
         // 注意：Debian rootfs 里 etc/resolv.conf 是绝对符号链接（-> /run/systemd/resolve/stub-resolv.conf），
         // 直接 writeText 会跟随 symlink 到 Android 宿主根路径、ENOENT（真机 v0.4.1 踩坑）→ 先删链接再写实体文件。
-        val resolv = File(layout.rootfs, "etc/resolv.conf")
+        val resolv = File(rootDir, "etc/resolv.conf")
         resolv.parentFile?.mkdirs()
         deleteIfExistsOrSymlink(resolv)
         resolv.writeText("nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\n")
 
         // 清华 Debian 镜像源（默认 deb.debian.org 在国内可能慢/不通）
-        val sources = File(layout.rootfs, "etc/apt/sources.list")
+        val sources = File(rootDir, "etc/apt/sources.list")
         sources.parentFile?.mkdirs()
         deleteIfExistsOrSymlink(sources)
         sources.writeText(
@@ -200,9 +218,10 @@ class SandboxRuntime(private val appContext: Context) {
         )
 
         // proot bind 挂载点必须存在（/run 给一些工具存 pid/socket）
-        File(layout.rootfs, "workspace").mkdirs()
-        File(layout.rootfs, "root").mkdirs()
-        File(layout.rootfs, "run").mkdirs()
+        File(rootDir, "workspace").mkdirs()
+        File(rootDir, "root").mkdirs()
+        File(rootDir, "run").mkdirs()
+        File(rootDir, "tmp").mkdirs()
 
         // 自检：确保写入真实文件（不是残余 symlink）
         if (java.nio.file.Files.isSymbolicLink(resolv.toPath()) || !resolv.isFile) {
@@ -211,7 +230,7 @@ class SandboxRuntime(private val appContext: Context) {
 
         // 工作区目录初始化（对齐 12-10 草案）
         layout.mkdirs()
-        File(layout.rootfs, "root/.bashrc").apply {
+        File(rootDir, "root/.bashrc").apply {
             parentFile?.mkdirs()
             if (!exists()) writeText("export PS1='[aibox:\\W]# '\nexport LANG=C.UTF-8\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
         }

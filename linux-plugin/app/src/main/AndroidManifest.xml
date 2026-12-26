@@ -22,7 +22,7 @@
 
     <application
         android:label="AIBox Linux 沙盒"
-        android:icon="@android:drawable/ic_dialog_info"
+        android:icon="@drawable/ic_terminal"
         android:supportsRtl="true"
         android:allowBackup="false"
         android:hasCode="true"
@@ -67,7 +67,16 @@
                 android:value="com.aibox.linux.LinuxDescriptor" />
             <meta-data
                 android:name="aibox.version"
-                android:value="0.4.2" />
+                android:value="0.5.0" />
+            <meta-data
+                android:name="aibox.module.name"
+                android:value="linux-sandbox" />
+            <meta-data
+                android:name="aibox.module.displayName"
+                android:value="Linux 沙盒" />
+            <meta-data
+                android:name="aibox.module.version"
+                android:value="0.5.0" />
             <meta-data
                 android:name="aibox.module.uiActivity"
                 android:value="com.aibox.linux.ui.SandboxActivity" />

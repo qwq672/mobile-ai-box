@@ -36,6 +36,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * 完整沙盒 UI —— 100% 在插件侧，宿主零预留。
@@ -117,12 +118,15 @@ class SandboxActivity : Activity() {
         takeoverBtn = btn("我来接手")
         val handBackBtn = btn("交还 AI")
         vncBtn = btn("复制 VNC 地址")
+        val importBtn = btn("导入文件到 inbox")
+        val openOutboxBtn = btn("outbox 产物")
         runBtn = btn("执行")
 
         row(installBtn, bootBtn, desktopPkgBtn)
         row(p2Btn, uninstallBtn, clearDlBtn)
         row(desktopBtn, screenshotBtn, domBtn)
         row(takeoverBtn, handBackBtn, vncBtn)
+        row(importBtn, openOutboxBtn)
 
         preview = ImageView(this).apply {
             adjustViewBounds = true
@@ -181,6 +185,23 @@ class SandboxActivity : Activity() {
                 .setPrimaryClip(ClipData.newPlainText("aibox-vnc", text))
             Toast.makeText(this, "已复制 VNC 地址：$text", Toast.LENGTH_SHORT).show()
             append("VNC 地址：$text（用外部 VNC 客户端连接本机回环）\n")
+        }
+        importBtn.setOnClickListener {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            runCatching { startActivityForResult(intent, REQ_IMPORT_FILE) }
+                .onFailure { toast("无法打开文件选择器：${it.message}") }
+        }
+        openOutboxBtn.setOnClickListener {
+            val outbox = SandboxConfig.layout(filesDir).outbox.apply { mkdirs() }
+            val files = outbox.listFiles().orEmpty().sortedBy { it.name }
+            if (files.isEmpty()) {
+                append("outbox 暂无产物。提示：可在命令里写文件到 outbox/（如 echo hi > outbox/a.txt）\n")
+            } else {
+                append("outbox 产物列表（${files.size}）：\n" + files.joinToString("\n") { "  ${it.name}  (${it.length()} B)" } + "\n")
+            }
         }
         runBtn.setOnClickListener { onRunCommand() }
         input.setOnEditorActionListener { _, _, _ -> onRunCommand(); true }
@@ -427,6 +448,40 @@ class SandboxActivity : Activity() {
         }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_IMPORT_FILE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val resolver = applicationContext.contentResolver
+                var name = "import_${System.currentTimeMillis()}"
+                resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
+                }
+                val safeName = name.substringAfterLast('/').replace("..", "_").ifBlank { "import.bin" }
+                val inbox = SandboxConfig.layout(filesDir).inbox.apply { mkdirs() }
+                val dest = File(inbox, safeName)
+                var total = 0L
+                resolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > 64L * 1024 * 1024) throw IllegalStateException("文件超过 64MB 上限")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                } ?: throw IllegalStateException("无法读取所选文件")
+                appendOnUi("已导入到工作区 inbox/$safeName（$total 字节），容器内路径 /workspace/inbox/$safeName\n")
+            } catch (t: Throwable) {
+                appendOnUi("导入失败：${t.message}\n")
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         refreshStatus()
@@ -438,6 +493,7 @@ class SandboxActivity : Activity() {
     }
 
     companion object {
+        private const val REQ_IMPORT_FILE = 7301
         private const val MAX_OUTPUT_CHARS = 60_000
     }
 }

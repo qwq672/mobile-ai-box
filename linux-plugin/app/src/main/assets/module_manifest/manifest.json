@@ -1,12 +1,13 @@
 {
   "schema_version": "1.0.0",
   "module_id": "com.aibox.linux.terminal",
-  "version": "0.1.0-alpha",
+  "version": "0.5.0",
   "module_type": "backend_provider",
   "min_host_api": 2,
   "abi_filters": ["arm64-v8a"],
   "exports": ["aibox_linux_terminal_v1"],
-  "capabilities": ["terminal.shell", "self_ui"],
+  "capabilities": ["terminal.shell", "workspace.io", "self_ui"],
   "native_libs_bundled": [],
-  "experiment": "host_zero_reservation"
+  "depends_on_modules": [],
+  "priority": 0
 }
