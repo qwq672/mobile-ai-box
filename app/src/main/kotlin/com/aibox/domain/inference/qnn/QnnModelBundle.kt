@@ -487,7 +487,8 @@ class QnnModelBundle(private val appContext: Context) {
                 for (n in readBinNamesFromGenieConfig(genieCfg)) if (n in localBins && n !in orderedNames) orderedNames.add(n)
             }
             for (n in orderBinsForPipeline(localBins.keys.toList())) if (n !in orderedNames) orderedNames.add(n)
-            if (orderedNames.isEmpty() && f.exists()) orderedNames.add(f.name)
+            // .zip 压缩包绝不能当裸 context binary 交给 QNN（会报 30010）
+            if (orderedNames.isEmpty() && f.exists() && !f.name.endsWith(".zip", ignoreCase = true)) orderedNames.add(f.name)
             for (n in orderedNames) {
                 val bf = localBins[n] ?: File(dir, n)
                 bins.add(bf)
