@@ -79,6 +79,9 @@ fun QnnPanelCard(vm: ModelsViewModel) {
     val pickInspectBins = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) vm.qnnInspectPickedFiles(uris)
     }
+    val pickProbeBins = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) vm.qnnHtpProbePickedFiles(uris)
+    }
 
     val qnnModelCount = ui.models.count { QnnModelBundle.isQnnBundleModel(it.filePath) }
 
@@ -285,6 +288,29 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 }
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { pickProbeBins.launch(arrayOf("*/*")) },
+                    enabled = !qnn.busy && qnn.runtimeReady,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Text("HTP 试加载文件", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+                if (qnn.targetModelPath != null) {
+                    OutlinedButton(
+                        onClick = { vm.qnnHtpProbeBundle(qnn.targetModelPath!!) },
+                        enabled = !qnn.busy && qnn.runtimeReady,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text("已导入包试加载", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
             Row(verticalAlignment = Alignment.Top) {
                 Icon(
                     Icons.Outlined.Info,
@@ -309,7 +335,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
     if (qnn.inspectDialogVisible) {
         AlertDialog(
             onDismissRequest = { vm.dismissQnnInspect() },
-            title = { Text("QNN 诊断报告（含配置与图签名）") },
+            title = { Text(qnn.inspectTitle.ifBlank { "QNN 诊断报告" }) },
             text = {
                 Column(
                     modifier = Modifier

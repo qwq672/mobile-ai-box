@@ -736,6 +736,184 @@ class ModelsViewModel : ViewModel() {
         return sb.toString()
     }
 
+    fun qnnHtpProbeBundle(modelPath: String) {
+        launchQnnTask("HTP 试加载完成") { mgr, bundle, arch ->
+            if (!mgr.isReady(arch)) {
+                throw IllegalStateException("HTP 试加载需要完整的 v$arch QNN 运行时（libQnnHtp + Stub + Skel）。请先在上方下载运行时或导入运行时。")
+            }
+            val info = bundle.resolve(modelPath)
+            val handle = bundle.openBinPaths(info)
+            try {
+                val perBin = ArrayList<Pair<String, String>>()
+                for (i in handle.paths.indices) {
+                    val label = info.relNames.getOrElse(i) { "bin_$i.bin" }
+                    updateQnnProgress(10 + 80 * i / maxOf(1, handle.paths.size), "试加载 $label …")
+                    perBin.add(
+                        label to QnnNativeBridge.safeHtpProbe(
+                            mgr.runtimeDir(arch).absolutePath,
+                            mgr.skelDir(arch).absolutePath,
+                            arch,
+                            arrayOf(handle.paths[i])
+                        )
+                    )
+                }
+                emitHtpProbeResult(info.dir.name, perBin)
+            } finally {
+                handle.close()
+            }
+        }
+    }
+
+    fun qnnHtpProbePickedFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        launchQnnTask("HTP 试加载完成") { mgr, _, arch ->
+            val app = AIBoxApp.instance.applicationContext
+            if (!mgr.isReady(arch)) {
+                throw IllegalStateException("HTP 试加载需要完整的 v$arch QNN 运行时（libQnnHtp + Stub + Skel）。请先点上方「下载运行时」或导入运行时。")
+            }
+            val runtimeDir = mgr.runtimeDir(arch).absolutePath
+            val skelDir = mgr.skelDir(arch).absolutePath
+            val perBin = ArrayList<Pair<String, String>>()
+            val targets = uris.take(16)
+            targets.forEachIndexed { idx, uri ->
+                val label = com.aibox.domain.inference.qnn.SafUtils.queryDisplayName(app, uri, "model_$idx.bin")
+                val basePct = 5 + 85 * idx / maxOf(1, targets.size)
+                updateQnnProgress(basePct, "准备 $label …")
+
+                var isZip = label.endsWith(".zip", ignoreCase = true)
+                if (!isZip) {
+                    try {
+                        app.contentResolver.openInputStream(uri)?.use { ins ->
+                            val head = ByteArray(2)
+                            if (ins.read(head) == 2) {
+                                isZip = head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()
+                            }
+                        }
+                    } catch (_: Throwable) { }
+                }
+
+                if (isZip) {
+                    // 一次只解压一个 .bin 到缓存、测完立即删除：磁盘峰值占用不超过单个分片（约 1GB）
+                    val tmpDir = java.io.File(app.cacheDir, "qnn_htp_probe_${System.nanoTime()}").apply { mkdirs() }
+                    val beforeCount = perBin.size
+                    try {
+                        app.contentResolver.openInputStream(uri)?.use { rawIn ->
+                            java.util.zip.ZipInputStream(rawIn.buffered()).use { zin ->
+                                var entry = zin.nextEntry
+                                while (entry != null) {
+                                    if (!entry.isDirectory &&
+                                        entry.name.endsWith(".bin", ignoreCase = true) &&
+                                        !entry.name.contains("__MACOSX")
+                                    ) {
+                                        val entryBase = java.io.File(entry.name).name
+                                        val tmpBin = java.io.File(tmpDir, "${perBin.size}_$entryBase")
+                                        try {
+                                            val buf = ByteArray(256 * 1024)
+                                            java.io.FileOutputStream(tmpBin).use { fos ->
+                                                while (true) {
+                                                    val n = zin.read(buf)
+                                                    if (n <= 0) break
+                                                    fos.write(buf, 0, n)
+                                                }
+                                            }
+                                            updateQnnProgress(basePct, "试加载 $entryBase …")
+                                            val r = QnnNativeBridge.safeHtpProbe(runtimeDir, skelDir, arch, arrayOf(tmpBin.absolutePath))
+                                            perBin.add("$label → ${entry.name}" to r)
+                                        } catch (t: Throwable) {
+                                            val msg = org.json.JSONObject.quote(t.message ?: t.javaClass.simpleName)
+                                            perBin.add("$label → ${entry.name}" to "{\"ok\":false,\"stage\":\"extract\",\"error\":$msg}")
+                                        } finally {
+                                            tmpBin.delete()
+                                        }
+                                    }
+                                    entry = zin.nextEntry
+                                }
+                            }
+                        }
+                        if (perBin.size == beforeCount) {
+                            perBin.add(label to "{\"ok\":false,\"error\":\"ZIP 内未找到 .bin context 二进制\"}")
+                        }
+                    } finally {
+                        tmpDir.deleteRecursively()
+                    }
+                } else {
+                    // 复制到临时实体文件再 mmap，避免 HTP 加载器对 /proc/self/fd 路径或 SAF 描述符的兼容问题
+                    val tmpBin = java.io.File(app.cacheDir, "qnn_htp_probe_one_${System.nanoTime()}.bin")
+                    try {
+                        val ins = app.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选文件")
+                        ins.use { input -> tmpBin.outputStream().use { output -> input.copyTo(output, 256 * 1024) } }
+                        updateQnnProgress(basePct, "试加载 $label …")
+                        val r = QnnNativeBridge.safeHtpProbe(runtimeDir, skelDir, arch, arrayOf(tmpBin.absolutePath))
+                        perBin.add(label to r)
+                    } catch (t: Throwable) {
+                        val msg = org.json.JSONObject.quote(t.message ?: t.javaClass.simpleName)
+                        perBin.add(label to "{\"ok\":false,\"stage\":\"copy\",\"error\":$msg}")
+                    } finally {
+                        tmpBin.delete()
+                    }
+                }
+            }
+            emitHtpProbeResult("所选文件（${targets.size} 项）", perBin)
+        }
+    }
+
+    private fun emitHtpProbeResult(title: String, perBin: List<Pair<String, String>>) {
+        val pretty = StringBuilder()
+        val arr = org.json.JSONArray()
+        var passCount = 0
+        pretty.append("对象：").append(title).append("\n")
+        pretty.append("说明：逐个将 context binary 交给 HTP 后端 contextCreateFromBinary 并 graphRetrieve，随后立即释放；不执行推理，每次只在内存保留一个分片。\n\n")
+        for ((label, raw) in perBin) {
+            val rootObj = try { org.json.JSONObject(raw) } catch (_: Throwable) { org.json.JSONObject().put("ok", false).put("error", raw) }
+            val binsArr = rootObj.optJSONArray("bins")
+            val b0 = if (binsArr != null && binsArr.length() > 0) binsArr.optJSONObject(0) else null
+            val ok = rootObj.optBoolean("ok", false) && b0?.optBoolean("ok", false) == true
+            if (ok) passCount++
+            pretty.append("【").append(label).append("】").append(if (ok) "可加载（成功）" else "未通过").append("\n")
+            if (!rootObj.optBoolean("ok", false)) {
+                pretty.append("  阶段：").append(rootObj.optString("stage", "runtime")).append("\n")
+                pretty.append("  原因：").append(rootObj.optString("error")).append("\n")
+            } else if (b0 != null) {
+                if (!b0.optBoolean("ok", false)) {
+                    pretty.append("  阶段：").append(b0.optString("stage")).append("\n")
+                    pretty.append("  原因：").append(b0.optString("error")).append("\n")
+                    if (b0.has("loadMs")) pretty.append("  失败前已耗时：").append(b0.optLong("loadMs")).append(" ms\n")
+                } else {
+                    pretty.append("  大小：").append(b0.optLong("sizeMb")).append(" MiB，加载耗时 ").append(b0.optLong("loadMs"))
+                        .append(" ms，释放耗时 ").append(b0.optLong("contextFreeMs")).append(" ms\n")
+                    val gs = b0.optJSONArray("graphs")
+                    val gn = gs?.length() ?: 0
+                    pretty.append("  graphRetrieve：").append(gn).append(" 个图，全部检索成功 = ").append(b0.optBoolean("allGraphsRetrieved")).append("\n")
+                    if (gs != null) {
+                        for (i in 0 until minOf(gn, 10)) {
+                            val g = gs.optJSONObject(i) ?: continue
+                            pretty.append("    · ").append(g.optString("name")).append("（输入 ").append(g.optInt("inputs"))
+                                .append(" / 输出 ").append(g.optInt("outputs")).append("）\n")
+                        }
+                    }
+                }
+            }
+            val adsp = rootObj.optString("adspPath", "")
+            if (adsp.isNotBlank()) pretty.append("  ADSP_LIBRARY_PATH：").append(adsp).append("\n")
+            if (rootObj.optString("loadNotes", "").isNotBlank()) pretty.append("  运行时备注：").append(rootObj.optString("loadNotes")).append("\n")
+            pretty.append("\n")
+            arr.put(org.json.JSONObject().put("label", label).put("result", rootObj))
+        }
+        val summary = "HTP 试加载：通过 $passCount / ${perBin.size}（仅加载与检索，未执行推理）"
+        val outRoot = org.json.JSONObject()
+            .put("ok", passCount == perBin.size && perBin.isNotEmpty())
+            .put("summary", summary)
+            .put("results", arr)
+        val rawJson = outRoot.toString(2)
+        _qnn.value = _qnn.value.copy(
+            inspectDialogVisible = true,
+            inspectTitle = "HTP 试加载结果",
+            inspectPretty = (summary + "\n\n" + pretty.toString()).take(180000),
+            inspectRaw = rawJson,
+            inspectReport = (summary + "\n\n" + pretty.toString() + "\n完整 JSON:\n" + rawJson).take(400000)
+        )
+    }
+
     private fun emitInspectResult(title: String, perBin: List<Pair<String, String>>, extras: String) {
         val combinedBins = org.json.JSONArray()
         val pretty = StringBuilder()

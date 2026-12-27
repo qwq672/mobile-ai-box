@@ -1569,6 +1569,7 @@ struct PWorkGraph {
     GraphInst* g = nullptr;
     std::vector<std::vector<uint8_t>> inBuf, outBuf;
     std::vector<aq::Tensor> inT, outT;
+    bool loggedStateMismatch = false;
 };
 
 struct PStage {
@@ -1891,7 +1892,17 @@ struct PipelineRunner : EngineBase {
                 if (hi >= 0) { hiddenSize = (int)lastDimOf(s->graphs[s->prefillIdx]->ins[hi]); break; }
             }
         }
-        if (contextMax <= 0) contextMax = 4096;
+        size_t maskWindow = 0;
+        for (const auto& stRef : stages) {
+            for (const auto& g : stRef->graphs) {
+                for (const auto& m : g->ins) {
+                    if (lowerStr(m.name).find("mask") != std::string::npos && !m.dims.empty())
+                        maskWindow = std::max(maskWindow, (size_t)m.dims.back());
+                }
+            }
+        }
+        if (contextMax <= 0) contextMax = maskWindow > 0 ? (int)maskWindow : 4096;
+        else if (maskWindow > 0 && (size_t)contextMax < maskWindow) contextMax = (int)maskWindow;
         if (stages.empty()) { err = "没有可加载的 QNN context binary"; return false; }
 
         aq::SignalConfig sc{}; sc.option = aq::kSignalOptionAbort;
@@ -1991,6 +2002,14 @@ struct PipelineRunner : EngineBase {
             auto it = st.states.find(ck);
             if (it != st.states.end() && it->second.size() == w.inBuf[i].size()) {
                 memcpy(base, it->second.data(), w.inBuf[i].size());
+            } else if (!w.loggedStateMismatch) {
+                bool stateLike = ln.find("past") != std::string::npos || ln.find("state") != std::string::npos ||
+                                 ln.find("cache") != std::string::npos;
+                if (stateLike) {
+                    w.loggedStateMismatch = true;
+                    AQ_LOGW("QNN state feedback skipped for %s (%zu bytes): %s", m.name.c_str(), w.inBuf[i].size(),
+                            it == st.states.end() ? "no matching output state key yet" : "output state size differs (sliding/chunked KV not wired)");
+                }
             }
         }
     }
@@ -2405,6 +2424,106 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeInspect(
         }
         return jstr(env, "{\"ok\":true,\"graphs\":" + graphMetaSummaryJson(merged) + "}");
     } catch (const std::exception& e) {
+        return jstr(env, std::string("{\"ok\":false,\"error\":") + jesc(e.what()) + "}");
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeHtpProbe(
+        JNIEnv* env, jobject, jstring jRuntimeDir, jstring jSkelDir, jint jArchVer, jobjectArray jBinPaths) {
+    std::shared_ptr<RuntimeApi> rt;
+    aq::BackendHandle backend = nullptr;
+    try {
+        std::string runtimeDir = jstrToStd(env, jRuntimeDir);
+        std::string skelDir = jstrToStd(env, jSkelDir);
+        int archVer = jArchVer > 0 ? jArchVer : 75;
+        auto bins = jarrayToVec(env, jBinPaths);
+        if (bins.empty()) return jstr(env, "{\"ok\":false,\"error\":\"没有可测试的 .bin 文件\"}");
+        std::string err;
+        auto rtPtr = ensureRuntime(runtimeDir, skelDir, archVer, false, true, err);
+        rt = rtPtr;
+        if (!rt) return jstr(env, "{\"ok\":false,\"stage\":\"ensureRuntime\",\"error\":" + jesc(err) + "}");
+        if (!rt->backendCreate || !rt->backendFree || !rt->contextCreateFromBinary ||
+            !rt->contextFree || !rt->graphRetrieve) {
+            return jstr(env, "{\"ok\":false,\"stage\":\"interface\",\"error\":\"HTP 接口函数指针不完整（ensureRuntime 未完成 HTP 初始化）\"}");
+        }
+
+        aq::ErrorHandle be = rt->backendCreate(nullptr, nullptr, &backend);
+        if (be != aq::kSuccess || !backend) {
+            std::string msg = qnnErrText(rt.get(), be);
+            std::string adsp = getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "";
+            return jstr(env, "{\"ok\":false,\"stage\":\"backendCreate\",\"error\":" + jesc(msg) +
+                             ",\"adspPath\":" + jesc(adsp) + "}");
+        }
+
+        aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
+        const void* cfgArr[2] = {&prio, nullptr};
+
+        std::string out = "{\"ok\":true,\"arch\":" + std::to_string(archVer) +
+                          ",\"adspPath\":" + jesc(getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "") +
+                          ",\"bins\":[";
+        for (size_t bi = 0; bi < bins.size(); ++bi) {
+            if (bi) out += ",";
+            const std::string& path = bins[bi];
+            out += "{\"path\":" + jesc(path) + ",";
+            MappedFile mf;
+            std::string merr;
+            if (!mf.map(path, merr)) {
+                out += "\"ok\":false,\"stage\":\"mmap\",\"error\":" + jesc(merr) + "}";
+                continue;
+            }
+            auto t0 = std::chrono::steady_clock::now();
+            aq::ContextHandle ctx = nullptr;
+            aq::ErrorHandle ce = rt->contextCreateFromBinary(backend, nullptr, cfgArr, mf.addr,
+                                                              (aq::ContextBinarySize)mf.size, &ctx, nullptr);
+            auto t1 = std::chrono::steady_clock::now();
+            long long loadMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            if (ce != aq::kSuccess || !ctx) {
+                std::string msg = qnnErrText(rt.get(), ce);
+                out += "\"ok\":false,\"stage\":\"contextCreateFromBinary\",\"loadMs\":" + std::to_string(loadMs) +
+                       ",\"error\":" + jesc(msg) + "}";
+                continue;
+            }
+
+            std::vector<RawGraphInfo> infos;
+            std::string mdErr;
+            bool mdOk = readBinaryMetadata(rt.get(), mf, infos, mdErr);
+            out += "\"ok\":true,\"sizeMb\":" + std::to_string((long long)(mf.size / (1024 * 1024))) +
+                   ",\"loadMs\":" + std::to_string(loadMs) + ",\"graphs\":[";
+
+            size_t retrievedOk = 0;
+            for (size_t gi = 0; gi < infos.size(); ++gi) {
+                if (gi) out += ",";
+                aq::GraphHandle gh = nullptr;
+                aq::ErrorHandle ge = rt->graphRetrieve(ctx, infos[gi].name.c_str(), &gh);
+                bool gOk = (ge == aq::kSuccess && gh != nullptr);
+                if (gOk) retrievedOk++;
+                out += "{\"name\":" + jesc(infos[gi].name) +
+                       ",\"inputs\":" + std::to_string(infos[gi].ins.size()) +
+                       ",\"outputs\":" + std::to_string(infos[gi].outs.size()) +
+                       ",\"retrieveOk\":" + (gOk ? "true" : "false");
+                if (!gOk) out += ",\"retrieveError\":" + jesc(qnnErrText(rt.get(), ge));
+                out += "}";
+            }
+            out += std::string("],\"allGraphsRetrieved\":") + ((mdOk && !infos.empty() && retrievedOk == infos.size()) ? "true" : "false");
+
+            auto tf0 = std::chrono::steady_clock::now();
+            rt->contextFree(ctx, nullptr);
+            auto tf1 = std::chrono::steady_clock::now();
+            long long freeMs = std::chrono::duration_cast<std::chrono::milliseconds>(tf1 - tf0).count();
+            out += ",\"contextFreeMs\":" + std::to_string(freeMs) + "}";
+        }
+        out += "]";
+        rt->backendFree(backend);
+        backend = nullptr;
+        if (!rt->loadNotes.empty()) {
+            out = out.substr(0, out.size() - 1) + ",\"loadNotes\":" + jesc(rt->loadNotes) + "}";
+        } else {
+            out += "}";
+        }
+        return jstr(env, out);
+    } catch (const std::exception& e) {
+        if (rt && backend) rt->backendFree(backend);
         return jstr(env, std::string("{\"ok\":false,\"error\":") + jesc(e.what()) + "}");
     }
 }
