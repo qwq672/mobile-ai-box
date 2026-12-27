@@ -333,28 +333,14 @@ fun HomeScreen(
 
 @Composable
 private fun SectionHeader(title: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = DesignTokens.spacing4),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-    ) {
-        // 左侧一小段主题色竖条，让分区标题更像“块”而不是漂浮的文字
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(16.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Colors.primary)
-        )
-        Text(
-            text = title,
-            style = Type.titleMedium,
-            color = Colors.onSurface,
-            fontWeight = FontWeight.SemiBold
-        )
-    }
+    // 与 DsFormSection 分组标签统一：去掉赤陶竖条与粗字，改浅灰黑体小字
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
+    )
 }
 
 /* ============================================================
