@@ -56,6 +56,15 @@ object QnnNativeBridge {
         }
     }
 
+    fun safeHtpProbe(runtimeDir: String, skelDir: String, archVer: Int, binPaths: Array<String>): String {
+        if (!isAvailable()) return "{\"ok\":false,\"error\":\"native 桥库不可用\"}"
+        return try {
+            nativeHtpProbe(runtimeDir, skelDir, archVer, binPaths)
+        } catch (t: Throwable) {
+            "{\"ok\":false,\"error\":\"HTP probe 异常: ${t.message}\"}"
+        }
+    }
+
     fun safeClose(handle: Long) {
         if (handle == 0L || !isAvailable()) return
         runCatching { nativeClose(handle) }
@@ -63,6 +72,7 @@ object QnnNativeBridge {
 
     private external fun nativeAvailable(): Boolean
     external fun nativeInspect(runtimeDir: String, binPaths: Array<String>): String
+    external fun nativeHtpProbe(runtimeDir: String, skelDir: String, archVer: Int, binPaths: Array<String>): String
     external fun nativeLoad(
         mode: String,
         runtimeDir: String,
