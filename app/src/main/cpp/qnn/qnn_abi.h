@@ -96,6 +96,29 @@ struct HtpContextCustomConfig {
     };
 };
 
+// QnnDevice_Config_t (LP64: uint32 option @0, pad, ptr @8 -> 16B)
+struct DeviceConfig {
+    uint32_t option;
+    union {
+        void* customConfig;
+        void* platformInfo;
+        uint64_t customPad;
+    };
+};
+
+// QnnHtpDevice_CustomConfig_t for SIGNEDPD (union max align 8, size 16 -> outer size 24B)
+struct HtpSignedPdCustomConfig {
+    uint32_t option;       // 2 = QNN_HTP_DEVICE_CONFIG_OPTION_SIGNEDPD
+    uint32_t outerPad;     // padding to 8-byte aligned union
+    uint32_t deviceId;     // useSignedProcessDomain.deviceId
+    uint8_t useSignedPd;   // bool useSignedProcessDomain
+    uint8_t tailPad[11];
+};
+static_assert(sizeof(DeviceConfig) == 16, "DeviceConfig must be 16 bytes");
+static_assert(sizeof(HtpSignedPdCustomConfig) == 24, "HtpSignedPdCustomConfig must be 24 bytes");
+static_assert(offsetof(HtpSignedPdCustomConfig, deviceId) == 8, "deviceId offset 8");
+static_assert(offsetof(HtpSignedPdCustomConfig, useSignedPd) == 12, "useSignedPd offset 12");
+
 struct SignalConfig {
     uint32_t option;
     union {
@@ -130,6 +153,8 @@ using GraphRetrieveFn = ErrorHandle (*)(ContextHandle context, const char* graph
 using GraphExecuteFn = ErrorHandle (*)(GraphHandle graph, const Tensor* inputs, uint32_t numInputs,
                                        Tensor* outputs, uint32_t numOutputs, ProfileHandle profile,
                                        SignalHandle signal);
+using DeviceCreateFn = ErrorHandle (*)(LogHandle logger, const void* const* config, DeviceHandle* device);
+using DeviceFreeFn = ErrorHandle (*)(DeviceHandle device);
 using LogCreateFn = ErrorHandle (*)(void* callback, int32_t maxLogLevel, LogHandle* logger);
 using LogFreeFn = ErrorHandle (*)(LogHandle logger);
 using SignalCreateFn = ErrorHandle (*)(BackendHandle backend, const void* const* config, SignalHandle* signal);
@@ -156,6 +181,8 @@ constexpr size_t kFnContextCreateFromBinary = 104;
 constexpr size_t kFnContextFree = 112;
 constexpr size_t kFnGraphRetrieve = 160;
 constexpr size_t kFnGraphExecute = 168;
+constexpr size_t kFnDeviceCreate = 320;
+constexpr size_t kFnDeviceFree = 344;
 constexpr size_t kFnLogCreate = 200;
 constexpr size_t kFnLogFree = 216;
 constexpr size_t kFnSignalCreate = 352;
@@ -195,6 +222,9 @@ constexpr int32_t kQuantEncodingScaleOffset = 0;
 constexpr uint32_t kContextOptionPriority = 1;
 constexpr int32_t kPriorityHigh = 200;
 constexpr uint32_t kHtpContextWeightSharing = 1;
+constexpr uint32_t kDeviceConfigOptionCustom = 0;
+constexpr uint32_t kHtpDeviceOptionSignedPd = 2;
+constexpr int32_t kLogLevelInfo = 3;
 constexpr uint32_t kSignalOptionAbort = 1;
 constexpr int32_t kGraphErrorAborted = 6031;
 

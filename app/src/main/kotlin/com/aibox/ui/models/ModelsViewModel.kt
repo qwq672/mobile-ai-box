@@ -605,6 +605,7 @@ class ModelsViewModel : ViewModel() {
             }
             val runtimeDir = mgr.runtimeDir(arch).absolutePath
             val perBinResults = ArrayList<Pair<String, String>>()
+            val extrasSb = StringBuilder()
             val usedNames = ArrayList<String>()
             uris.take(32).forEachIndexed { idx, uri ->
                 val label = com.aibox.domain.inference.qnn.SafUtils.queryDisplayName(app, uri, "model_$idx.bin")
@@ -627,53 +628,83 @@ class ModelsViewModel : ViewModel() {
 
                 if (isZip) {
                     val tmpDir = java.io.File(app.cacheDir, "qnn_inspect_${System.nanoTime()}").apply { mkdirs() }
+                    val beforeBins = perBinResults.size
+                    var binOrdinal = 0
                     try {
-                        val extracted = ArrayList<Pair<String, java.io.File>>()
-                        var totalBytes = 0L
                         app.contentResolver.openInputStream(uri)?.use { rawIn ->
                             java.util.zip.ZipInputStream(rawIn.buffered()).use { zin ->
                                 var entry = zin.nextEntry
                                 while (entry != null) {
                                     val cleanName = entry.name
-                                    if (!entry.isDirectory &&
-                                        cleanName.endsWith(".bin", ignoreCase = true) &&
-                                        !cleanName.contains("__MACOSX")
-                                    ) {
-                                        val safeBase = java.io.File(cleanName).name
-                                        val outFile = java.io.File(tmpDir, "${extracted.size}_$safeBase")
-                                        val buf = ByteArray(256 * 1024)
-                                        java.io.FileOutputStream(outFile).use { fos ->
-                                            var r = zin.read(buf)
-                                            while (r > 0) {
-                                                fos.write(buf, 0, r)
-                                                totalBytes += r
-                                                if (totalBytes > 8L * 1024 * 1024 * 1024) {
-                                                    throw IllegalStateException("ZIP 内 .bin 解压总大小超过 8GB 上限")
+                                    if (!entry.isDirectory && !cleanName.contains("__MACOSX")) {
+                                        val lower = cleanName.lowercase()
+                                        if (lower.endsWith(".bin")) {
+                                            // 一次只解一个 .bin 到缓存，读完签名立即删除（磁盘峰值不超过单个分片）
+                                            val safeBase = java.io.File(cleanName).name
+                                            val outFile = java.io.File(tmpDir, "${binOrdinal++}_$safeBase")
+                                            try {
+                                                val buf = ByteArray(256 * 1024)
+                                                java.io.FileOutputStream(outFile).use { fos ->
+                                                    var r = zin.read(buf)
+                                                    while (r > 0) {
+                                                        fos.write(buf, 0, r)
+                                                        r = zin.read(buf)
+                                                    }
                                                 }
-                                                r = zin.read(buf)
+                                                val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(outFile.absolutePath))
+                                                perBinResults.add("$label → $cleanName" to raw)
+                                            } finally {
+                                                outFile.delete()
                                             }
+                                        } else if ((lower.endsWith(".json") || lower.endsWith(".md") || lower.endsWith(".txt")) &&
+                                            (entry.size < 0 || entry.size <= 2L * 1024 * 1024)
+                                        ) {
+                                            val baos = java.io.ByteArrayOutputStream()
+                                            val buf = ByteArray(8192)
+                                            var total = 0
+                                            while (total < 2 * 1024 * 1024) {
+                                                val r = zin.read(buf, 0, minOf(buf.size, 2 * 1024 * 1024 - total))
+                                                if (r <= 0) break
+                                                baos.write(buf, 0, r)
+                                                total += r
+                                            }
+                                            extrasSb.append("\n== ZIP 附带文件: ").append(cleanName).append(" ==\n")
+                                            extrasSb.append(baos.toString("UTF-8")).append("\n")
                                         }
-                                        extracted.add(cleanName to outFile)
                                     }
                                     zin.closeEntry()
                                     entry = zin.nextEntry
                                 }
                             }
                         } ?: throw IllegalStateException("无法打开 ZIP 输入流")
-
-                        if (extracted.isEmpty()) {
+                        if (perBinResults.size == beforeBins) {
                             perBinResults.add(label to "{\"ok\":false,\"error\":\"ZIP 内未找到 .bin context 二进制（仅支持 QNN context .bin 读取图签名）\"}")
-                        } else {
-                            extracted.forEach { (entryPath, f) ->
-                                val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(f.absolutePath))
-                                perBinResults.add("$label → $entryPath" to raw)
-                            }
                         }
                     } catch (t: Throwable) {
                         val msg = org.json.JSONObject.quote(t.message ?: t.javaClass.simpleName)
                         perBinResults.add(label to "{\"ok\":false,\"error\":$msg}")
                     } finally {
                         tmpDir.deleteRecursively()
+                    }
+                } else if (!label.endsWith(".bin", ignoreCase = true)) {
+                    // 非 .bin（如 README.md / _htp.json / _cb.json）不当 context binary 喂给 QNN，直接作为文本附进报告
+                    try {
+                        val text = app.contentResolver.openInputStream(uri)?.use { ins ->
+                            val baos = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(8192)
+                            var total = 0
+                            val maxB = 2 * 1024 * 1024
+                            while (total < maxB) {
+                                val r = ins.read(buf, 0, minOf(buf.size, maxB - total))
+                                if (r <= 0) break
+                                baos.write(buf, 0, r)
+                                total += r
+                            }
+                            baos.toString("UTF-8")
+                        }.orEmpty()
+                        extrasSb.append("\n== 附带文本文件: ").append(label).append(" ==\n").append(text).append("\n")
+                    } catch (t: Throwable) {
+                        extrasSb.append("\n== 读取文本失败: ").append(label).append("：").append(t.message).append(" ==\n")
                     }
                 } else {
                     val pfd = app.contentResolver.openFileDescriptor(uri, "r")
@@ -690,7 +721,7 @@ class ModelsViewModel : ViewModel() {
                     }
                 }
             }
-            emitInspectResult(usedNames.firstOrNull() ?: "选中文件", perBinResults, "")
+            emitInspectResult(usedNames.firstOrNull() ?: "选中文件", perBinResults, extrasSb.toString())
         }
     }
 
@@ -871,14 +902,17 @@ class ModelsViewModel : ViewModel() {
             if (ok) passCount++
             pretty.append("【").append(label).append("】").append(if (ok) "可加载（成功）" else "未通过").append("\n")
             if (!rootObj.optBoolean("ok", false)) {
+                val fullErr = rootObj.optString("error")
                 pretty.append("  阶段：").append(rootObj.optString("stage", "runtime")).append("\n")
-                pretty.append("  原因：").append(rootObj.optString("error")).append("\n")
+                pretty.append("  原因：").append(fullErr.take(1500)).append(if (fullErr.length > 1500) "\n  …（完整错误见「复制完整报告」）" else "").append("\n")
             } else if (b0 != null) {
                 if (!b0.optBoolean("ok", false)) {
+                    val fullErr = b0.optString("error")
                     pretty.append("  阶段：").append(b0.optString("stage")).append("\n")
-                    pretty.append("  原因：").append(b0.optString("error")).append("\n")
-                    if (b0.has("loadMs")) pretty.append("  失败前已耗时：").append(b0.optLong("loadMs")).append(" ms\n")
+                    pretty.append("  原因：").append(fullErr.take(1500)).append(if (fullErr.length > 1500) "\n  …（完整错误与全部尝试见「复制完整报告」）" else "").append("\n")
+                    if (b0.has("loadMs")) pretty.append("  已尝试总耗时：").append(b0.optLong("loadMs")).append(" ms\n")
                 } else {
+                    pretty.append("  加载路径：").append(b0.optString("usedMode")).append("\n")
                     pretty.append("  大小：").append(b0.optLong("sizeMb")).append(" MiB，加载耗时 ").append(b0.optLong("loadMs"))
                         .append(" ms，释放耗时 ").append(b0.optLong("contextFreeMs")).append(" ms\n")
                     val gs = b0.optJSONArray("graphs")
