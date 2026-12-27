@@ -911,6 +911,11 @@ class ModelsViewModel : ViewModel() {
                     pretty.append("  阶段：").append(b0.optString("stage")).append("\n")
                     pretty.append("  原因：").append(fullErr.take(1500)).append(if (fullErr.length > 1500) "\n  …（完整错误与全部尝试见「复制完整报告」）" else "").append("\n")
                     if (b0.has("loadMs")) pretty.append("  已尝试总耗时：").append(b0.optLong("loadMs")).append(" ms\n")
+                    val atts = b0.optJSONArray("attempts")
+                    if (atts != null && atts.length() > 0) {
+                        val lastAtt = atts.optJSONObject(atts.length() - 1)
+                        val lt = lastAtt?.optString("htpLogs", "").orEmpty()
+                        if (lt.isNotBlank()) pretty.append("  最后一次尝试的 HTP 日志：\n").append(lt.take(3500)).append("\n")
                 } else {
                     pretty.append("  加载路径：").append(b0.optString("usedMode")).append("\n")
                     pretty.append("  大小：").append(b0.optLong("sizeMb")).append(" MiB，加载耗时 ").append(b0.optLong("loadMs"))
