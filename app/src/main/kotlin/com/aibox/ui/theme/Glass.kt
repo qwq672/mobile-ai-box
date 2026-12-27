@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -51,7 +52,7 @@ fun rememberAIBoxHazeState(): HazeState = remember { HazeState() }
  * 调用方必须保证同一页面同一 [state] 只出现一次（多源共享会互相覆盖 layer 导致重影）。
  */
 fun Modifier.glassSource(state: HazeState, enabled: Boolean): Modifier =
-    if (enabled) this.haze(state) else this
+    if (enabled) this.aiboxBackdropSource(state) else this
 
 /**
  * 悬浮层玻璃：模糊 + 主题自适应半透明底色 + squircle + hairline 亮边 + 顶部微高光。
@@ -84,15 +85,15 @@ fun Modifier.glassSurface(
             blurRadius = if (mode == GLASS_DEEP) 18.dp else 12.dp
             baseAlpha = if (mode == GLASS_DEEP) 0.80f else 0.88f
         }
-        val style = HazeStyle(
-            backgroundColor = fallbackColor.copy(alpha = baseAlpha),
-            tints = listOf(HazeTint(fallbackColor.copy(alpha = if (isDark) 0.06f else 0.04f))),
-            blurRadius = blurRadius,
-            noiseFactor = 0f,
-            fallbackTint = HazeTint(fallbackColor.copy(alpha = 0.96f))
-        )
+        // 改用自研 1:1 背板采样模糊（BackdropBlur.kt）：blur 由 aiboxBackdropGlass 原生 RenderEffect 执行
         this
-            .hazeChild(state, shape, style)
+            .clip(shape)
+            .aiboxBackdropGlass(
+                state = state,
+                tintColor = fallbackColor,
+                scrimAlpha = if (isDark) baseAlpha * 0.42f else baseAlpha * 0.5f,
+                blurRadiusDp = blurRadius
+            )
             .border(1.dp, hairlineBrush(), shape)
             .edgeHighlight(shape, alpha = 0.09f)
     }
