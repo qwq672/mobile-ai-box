@@ -407,6 +407,7 @@ struct RuntimeApi {
     aq::DeviceCreateFn deviceCreate = nullptr;
     aq::DeviceFreeFn deviceFree = nullptr;
     aq::LogCreateFn logCreate = nullptr;
+    aq::LogSetLogLevelFn logSetLogLevel = nullptr;
     aq::LogFreeFn logFree = nullptr;
     aq::LogHandle logH = nullptr;
 
@@ -447,7 +448,7 @@ void qnnHtpLogCallback(const char* fmt, int32_t level, uint64_t /*ts*/, va_list 
                         "AIBoxQnnHtp", "%s", buf);
     buf[sizeof(buf) - 1] = '\0';
     std::lock_guard<std::mutex> lk(g_htpLogMutex);
-    if (g_htpLogs.size() >= 240) g_htpLogs.pop_front();
+    if (g_htpLogs.size() >= 800) g_htpLogs.pop_front();
     g_htpLogs.emplace_back(buf);
 }
 
@@ -456,7 +457,7 @@ void htpLogClear() {
     g_htpLogs.clear();
 }
 
-std::string htpLogTail(int maxLines = 10) {
+std::string htpLogTail(int maxLines = 40) {
     std::lock_guard<std::mutex> lk(g_htpLogMutex);
     std::string out;
     int start = std::max(0, (int)g_htpLogs.size() - maxLines);
@@ -464,7 +465,7 @@ std::string htpLogTail(int maxLines = 10) {
         if (!out.empty()) out += "\n";
         std::string line = g_htpLogs[i];
         while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
-        if (line.size() > 260) line = line.substr(0, 260) + "...";
+        if (line.size() > 320) line = line.substr(0, 320) + "...";
         out += line;
     }
     return out;
@@ -477,27 +478,33 @@ T fnAt(const void* table, size_t off) {
     return fn;
 }
 
-std::vector<std::string> splitPath(const std::string& s) {
+std::vector<std::string> splitPathAny(const std::string& s) {
     std::vector<std::string> out;
-    std::stringstream ss(s);
-    std::string item;
-    while (std::getline(ss, item, ':')) if (!item.empty()) out.push_back(item);
+    std::string cur;
+    for (char c : s) {
+        // 读取旧值时同时兼容 ';'（FastRPC 标准）与 ':'（历史误写值），保证同进程内修正也能生效
+        if (c == ';' || c == ':') {
+            if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+        } else cur.push_back(c);
+    }
+    if (!cur.empty()) out.push_back(cur);
     return out;
 }
 
-void mergeEnvPath(const char* name, const std::vector<std::string>& addFront) {
+void mergeEnvPath(const char* name, const std::vector<std::string>& addFront, char sep = ';') {
     std::vector<std::string> parts;
     const char* old = getenv(name);
-    if (old) parts = splitPath(old);
+    if (old) parts = splitPathAny(old);
     std::vector<std::string> merged = addFront;
     merged.push_back("/vendor/lib/rfsa/adsp");
+    merged.push_back("/vendor/lib/rfsa/cdsp");
     merged.push_back("/vendor/dsp/cdsp");
     merged.push_back("/vendor/dsp/adsp");
     for (const auto& p : parts) merged.push_back(p);
     std::vector<std::string> uniq;
     for (const auto& p : merged) if (std::find(uniq.begin(), uniq.end(), p) == uniq.end()) uniq.push_back(p);
     std::string joined;
-    for (size_t i = 0; i < uniq.size(); ++i) { if (i) joined += ":"; joined += uniq[i]; }
+    for (size_t i = 0; i < uniq.size(); ++i) { if (i) joined += sep; joined += uniq[i]; }
     setenv(name, joined.c_str(), 1);
 }
 
@@ -545,8 +552,9 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
     if (!needHtp && !needGenie) { if (isNewRt) g_rtCache[key] = rt; return rt; }
 
     if (!rt->hHtp) {
-        mergeEnvPath("ADSP_LIBRARY_PATH", {skelDir});
-        mergeEnvPath("DSP_LIBRARY_PATH", {skelDir});
+        // FastRPC 官方源码 apps_std_get_search_paths_with_env 使用分号 ";" 分隔 ADSP_LIBRARY_PATH，不是冒号！
+        mergeEnvPath("ADSP_LIBRARY_PATH", {skelDir}, ';');
+        mergeEnvPath("DSP_LIBRARY_PATH", {skelDir}, ';');
         // FastRPC host library (best effort by soname first, then standard vendor path)
         void* cdsprpc = dlopen("libcdsprpc.so", RTLD_NOW | RTLD_GLOBAL);
         if (!cdsprpc) cdsprpc = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW | RTLD_GLOBAL);
@@ -587,6 +595,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     rt->deviceCreate = fnAt<aq::DeviceCreateFn>(table, aq::kFnDeviceCreate);
                     rt->deviceFree = fnAt<aq::DeviceFreeFn>(table, aq::kFnDeviceFree);
                     rt->logCreate = fnAt<aq::LogCreateFn>(table, aq::kFnLogCreate);
+                    rt->logSetLogLevel = fnAt<aq::LogSetLogLevelFn>(table, aq::kFnLogSetLogLevel);
                     rt->logFree = fnAt<aq::LogFreeFn>(table, aq::kFnLogFree);
                     break;
                 }
@@ -1031,8 +1040,19 @@ struct ContextOpenOut {
 // Try explicit unsigned-PD device / default device handle / null device combined with
 // high-priority vs default context config. Some devices reject QNN_PRIORITY_HIGH or implicit
 // device config for unsigned AOT binaries with QNN_DEVICE_ERROR_INVALID_CONFIG (14001).
+struct HtpLogLevelGuard {
+    RuntimeApi* rt;
+    explicit HtpLogLevelGuard(RuntimeApi* r) : rt(r) {
+        if (rt && rt->logH && rt->logSetLogLevel) rt->logSetLogLevel(rt->logH, aq::kLogLevelInfo);
+    }
+    ~HtpLogLevelGuard() {
+        if (rt && rt->logH && rt->logSetLogLevel) rt->logSetLogLevel(rt->logH, aq::kLogLevelWarn);
+    }
+};
+
 bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* binAddr, uint64_t binSize,
                         bool weightSharing, ContextOpenOut& out, std::string& err) {
+    HtpLogLevelGuard logGuard(rt);
     struct Cand { const char* label; int devMode; bool usePrio; };
     const Cand cands[] = {
         {"unsignedPdCustom+prio", 0, true},
@@ -1076,7 +1096,7 @@ bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* b
         }
 
         if (!devErr.empty()) {
-            std::string lt = htpLogTail(6);
+            std::string lt = htpLogTail(30);
             if (!firstJson) attemptsJson += ",";
             firstJson = false;
             attemptsJson += "{\"mode\":" + jesc(c.label) + ",\"ok\":false,\"stage\":\"deviceCreate\",\"error\":" + jesc(devErr) + ",\"htpLogs\":" + jesc(lt) + "}";
@@ -1099,7 +1119,7 @@ bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* b
         aq::ErrorHandle ce = rt->contextCreateFromBinary(backend, c.devMode == 2 ? nullptr : dev,
                                                          cfgArr, binAddr, (aq::ContextBinarySize)binSize,
                                                          &ctx, nullptr);
-        std::string lt = htpLogTail(10);
+        std::string lt = htpLogTail(60);
         if (ce == aq::kSuccess && ctx) {
             if (!firstJson) attemptsJson += ",";
             firstJson = false;
@@ -1164,6 +1184,7 @@ struct GraphRunner : EngineBase {
     bool maskAdditive = true;
     float maskNegFp16 = -65504.0f, maskNegFp32 = -1e9f;
     float ropeTheta = 10000000.0f;
+    bool ropeHalfPacked = true;
     long long lastExecUs = 0;
 
     ~GraphRunner() override { shutdown(); }
@@ -1288,6 +1309,7 @@ struct GraphRunner : EngineBase {
         maskNegFp16 = (float)cfg["maskNegValue"].number(-65504.0);
         padToken = cfg["padToken"].integer(248046);
         ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
+        ropeHalfPacked = cfg["ropeHalfPacked"].boolean(true);
         if (cfg["stopIds"].type == Json::ARR) {
             stopIds.clear();
             for (const auto& x : cfg["stopIds"].arr) if (x.type == Json::NUM) stopIds.push_back((int)x.num);
@@ -1495,16 +1517,20 @@ struct GraphRunner : EngineBase {
                 continue;
             }
             if (isPos || isCos || isSin) {
-                size_t seqDim = m.dims.empty() ? 1 : m.dims.back();
+                size_t widthCols = m.dims.empty() ? 1 : m.dims.back();
+                size_t slotDim = (isCos || isSin) && m.dims.size() >= 2 ? m.dims[m.dims.size() - 2] : widthCols;
+                if (slotDim == 0) slotDim = 1;
                 size_t total = m.bytes() / elemByteSize(m.dataType);
                 for (size_t idx = 0; idx < total; ++idx) {
-                    int pos = startPos + (int)(idx % std::max((size_t)1, seqDim));
+                    size_t slot = (isCos || isSin) ? ((idx / std::max((size_t)1, widthCols)) % slotDim) : (idx % slotDim);
+                    int pos = startPos + (int)slot;
                     float v;
                     if (isPos) v = (float)pos;
                     else {
-                        int channel = (int)(idx % std::max((size_t)1, seqDim));
-                        int halfDim = (int)std::max((size_t)1, seqDim / 2);
-                        double freq = pow(ropeTheta, -(2.0 * (channel % halfDim)) / std::max(1, halfDim * 2));
+                        // ropeHalfPacked=true 时最后一维即 inv_freq 数量（如 Qwen3.5 的 32 列对应 64 全旋转维度），逐列算独立频率
+                        size_t baseCols = ropeHalfPacked ? std::max((size_t)1, widthCols) : std::max((size_t)1, widthCols / 2);
+                        size_t channel = (idx % std::max((size_t)1, widthCols)) % baseCols;
+                        double freq = pow(ropeTheta, -(2.0 * (double)channel) / (double)(2 * baseCols));
                         v = isCos ? (float)cos(pos * freq) : (float)sin(pos * freq);
                     }
                     if (isFloatDtype(m.dataType)) writeFloatAsElem(w.inBuf[i].data() + idx * elemByteSize(m.dataType), m.dataType, v);
@@ -1763,6 +1789,7 @@ struct PipelineRunner : EngineBase {
     int maskActiveInt = 1, maskInactiveInt = 0;
     float ropeTheta = 10000000.0f;
     int ropeDim = 64;
+    bool ropeHalfPacked = true;
     int hiddenSize = 0;
     std::vector<float> samplerScratch;
     std::deque<int> recentTokens;
@@ -1939,6 +1966,7 @@ struct PipelineRunner : EngineBase {
         padToken = cfg["padToken"].integer(248044);
         ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
         ropeDim = cfg["ropeDim"].integer(64);
+        ropeHalfPacked = cfg["ropeHalfPacked"].boolean(true);
         hiddenSize = cfg["hiddenSize"].integer(0);
         contextMax = cfg["contextMax"].integer(cfg["contextLength"].integer(4096));
         if (cfg["stopIds"].type == Json::ARR) {
@@ -2131,15 +2159,15 @@ struct PipelineRunner : EngineBase {
             }
             if (ln.find("cos") != std::string::npos || ln.find("sin") != std::string::npos) {
                 bool isCos = ln.find("cos") != std::string::npos;
-                size_t dRot = m.dims.size() >= 1 ? m.dims.back() : (size_t)ropeDim;
-                if (dRot == 0) dRot = (size_t)ropeDim;
-                size_t slotDim = (m.dims.size() >= 2) ? m.dims[m.dims.size() - 2] : dRot;
+                size_t dCols = m.dims.size() >= 1 ? m.dims.back() : (size_t)ropeDim;
+                if (dCols == 0) dCols = (size_t)ropeDim;
+                size_t slotDim = (m.dims.size() >= 2) ? m.dims[m.dims.size() - 2] : dCols;
                 if (slotDim == 0) slotDim = 1;
-                size_t halfD = std::max<size_t>(1, dRot / 2);
+                size_t baseCols = ropeHalfPacked ? dCols : std::max<size_t>(1, dCols / 2);
                 for (size_t k = 0; k < total; ++k) {
-                    size_t slot = (k / dRot) % slotDim;
-                    int channel = (int)(k % dRot) % (int)halfD;
-                    double freq = pow(ropeTheta, -(2.0 * channel) / std::max(1, (int)(2 * halfD)));
+                    size_t slot = (k / dCols) % slotDim;
+                    size_t channel = (k % dCols) % baseCols;
+                    double freq = pow(ropeTheta, -(2.0 * (double)channel) / (double)(2 * baseCols));
                     float v = isCos ? (float)cos((startPos + (long long)slot) * freq) : (float)sin((startPos + (long long)slot) * freq);
                     writeQuantElem(base + k * es, m, v);
                 }
