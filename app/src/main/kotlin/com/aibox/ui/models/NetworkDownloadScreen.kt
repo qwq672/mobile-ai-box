@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -256,7 +257,8 @@ fun NetworkDownloadScreen(
                     }
                 }
 
-                items(items = ui.searchResults, key = { "repo_${it.repo}" }) { m ->
+                // key 加下标兜底：上游分页若返回重复仓库名，重复 Lazy key 会直接崩溃
+                itemsIndexed(items = ui.searchResults, key = { idx, it -> "repo_${idx}_${it.repo}" }) { _, m ->
                     SearchResultRow(summary = m, onClick = { vm.openRepo(m.repo) })
                 }
             } else {

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -289,7 +290,8 @@ fun ImageGenScreen(
                         Text("还没有生成记录。填写提示词点上方「生成图片」，结果会保存在这里。", fontFamily = FontFamily.SansSerif, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    items(cloud.history, key = { it.createdAt }) { entry ->
+                    // key 带上下标：批量/同毫秒生成时 createdAt 可能重复，重复 key 会直接抛异常闪退
+                    itemsIndexed(cloud.history, key = { idx, entry -> "img_${entry.createdAt}_$idx" }) { _, entry ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(14.dp),

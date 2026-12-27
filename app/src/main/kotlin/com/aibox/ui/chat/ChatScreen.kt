@@ -203,6 +203,7 @@ fun ChatScreen(
     vm: ChatViewModel = viewModel(),
     sessionId: Long = 0L,
     sessionTick: Long = 0L,
+    onSessionIdChange: (Long) -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenShortcutEditor: () -> Unit ={},
     onOpenToolSettings: () -> Unit = {},
@@ -231,8 +232,9 @@ fun ChatScreen(
         when {
             req == null -> when {
                 sessionId != 0L -> if (vm.ui.value.sessionId != sessionId) vm.loadSession(sessionId)
-                sessionTick != 0L || vm.ui.value.sessionId != 0L || vm.ui.value.messages.isNotEmpty() ->
-                    vm.resetToChat()
+                // 仅当当前确实还停在某个会话/有消息时才 reset；
+                // 已经是空白新对话时跳过，避免 sessionId 同步为 0 后重复 reset 打断正在进行的动作。
+                vm.ui.value.sessionId != 0L || vm.ui.value.messages.isNotEmpty() -> vm.resetToChat()
                 else -> Unit
             }
             req.first > 0L -> vm.startRoleplay(req.first, req.second)
@@ -240,10 +242,14 @@ fun ChatScreen(
             else -> vm.resetToChat()
         }
     }
-    // 同步当前打开的会话 id 给共享抽屉高亮
+    // 同步当前打开的会话 id 给共享抽屉高亮与导航 SavedStateHandle
     val activeSessionIdState = com.aibox.ui.nav.LocalActiveSessionId.current
     LaunchedEffect(ui.sessionId) {
-        activeSessionIdState.value = ui.sessionId
+        // 必须读 vm 的最新值：同一帧里前面的 LaunchedEffect 可能刚 loadSession 改过 sessionId，
+        // 用组合期捕获的旧 ui.sessionId 会把过期值写回 SavedStateHandle，导致来回切会话错乱。
+        val current = vm.ui.value.sessionId
+        activeSessionIdState.value = current
+        onSessionIdChange(current)
     }
     val context = LocalContext.current
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
@@ -279,8 +285,14 @@ fun ChatScreen(
     LaunchedEffect(findQuery) { findCursor = 0 }
     val currentFindIndex = findMatches.getOrNull(findCursor.coerceIn(0, (findMatches.size - 1).coerceAtLeast(0)))
 
+    // 与 LazyColumn 内实际 item 数严格对齐：流式项（stream / thinking 二选一）+ 错误红条 + 底部 spacer。
+    // 之前只算 streaming，有 errorMessage 时少算 1，切换会话/报错后 scrollToItem 会停错位置。
+    val hasStreamItem = ui.currentStream.isNotEmpty() || ui.streamParts.isNotEmpty()
     val listItemCount = visibleMessages.size +
-        (if (ui.streaming) 1 else 0) + 1 // 最后一项是底部 spacer
+        (if (hasStreamItem) 1 else 0) +
+        (if (ui.streaming && !hasStreamItem) 1 else 0) +
+        (if (ui.errorMessage != null) 1 else 0) +
+        1 // 最后一项是底部 spacer
     // 会话切换后首次拿到消息：瞬时落到最新一条（不走动画，避免进页看到飞滚）。
     LaunchedEffect(listItemCount) {
         if (pendingJumpToBottom && listItemCount > 1 && ui.messages.isNotEmpty()) {
@@ -789,7 +801,9 @@ fun ChatScreen(
                             }
                             itemsIndexed(
                                 items = visibleMessages,
-                                key = { _, m -> "${m.id}-${m.ts}" }
+                                // key 里拼上内容哈希：id=0 的未落库消息若恰好在同一毫秒创建，
+                                // 仅用 id-ts 会重复 key 直接闪退；同内容同毫秒的重复消息本身也应合并。
+                                key = { _, m -> "${m.id}-${m.ts}-${m.content.hashCode()}" }
                             ) { index, m ->
                                 MessageItem(
                                     m = m,

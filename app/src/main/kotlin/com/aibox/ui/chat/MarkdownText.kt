@@ -39,10 +39,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -78,6 +76,8 @@ import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -227,28 +227,27 @@ fun MarkdownText(
                     )
                 )
 
-                is MdBlock.Quote -> Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                ) {
-                    Box(
+                is MdBlock.Quote -> {
+                    val quoteBar = primary.copy(alpha = 0.6f)
+                    Column(
                         Modifier
-                            .width(3.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(primary.copy(alpha = 0.6f))
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        styled(block.text, index),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = (baseFontSize - 1).sp,
-                            lineHeight = (lineHeight - 2).sp,
-                            fontFamily = readingFont
+                            .fillMaxWidth()
+                            .drawBehind {
+                                val stroke = 3.dp.toPx()
+                                drawLine(quoteBar, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
+                            }
+                            .padding(start = 13.dp)
+                    ) {
+                        Text(
+                            styled(block.text, index),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = (baseFontSize - 1).sp,
+                                lineHeight = (lineHeight - 2).sp,
+                                fontFamily = readingFont
+                            )
                         )
-                    )
+                    }
                 }
 
                 is MdBlock.ListItem -> Row(Modifier.fillMaxWidth()) {
@@ -893,20 +892,19 @@ fun ThinkingSection(thinking: String, streaming: Boolean) {
             )
         }
         if (expanded) {
-            Row(
+            val barColor = dim.copy(alpha = 0.25f)
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp)
-                    .height(IntrinsicSize.Min)
+                    // 竖线用 drawBehind 画，避免 Row(height(IntrinsicSize.Min)) 向 MarkdownText
+                    // 里的 BoxWithConstraints（表格）索取 intrinsic 测量导致 SubcomposeLayout 崩溃。
+                    .drawBehind {
+                        val stroke = 2.dp.toPx()
+                        drawLine(barColor, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), stroke)
+                    }
+                    .padding(start = 12.dp)
             ) {
-                Box(
-                    Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(dim.copy(alpha = 0.25f))
-                )
-                Spacer(Modifier.width(10.dp))
                 // 思考正文也走 MarkdownText：标题/列表/加粗/行内代码/围栏代码块等都能渲染。
                 // 复用 streaming 轻量路径（生成中纯文本直出、结束再全解析），避免逐 token
                 // 重解析长思考内容；字号比正文略小，沿用 dim 色与淡竖线。

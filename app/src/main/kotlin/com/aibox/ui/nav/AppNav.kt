@@ -403,6 +403,9 @@ private fun MainNav() {
                     ChatScreen(
                         sessionId = sid,
                         sessionTick = sessionTick,
+                        // VM 内新建会话 / 切回空白会话时同步回 SavedStateHandle，
+                        // 避免离开聊天页再回来时被过期的 sessionId 重新加载旧会话或误 reset。
+                        onSessionIdChange = { id -> backStackEntry.savedStateHandle["sessionId"] = id },
                         onOpenSearch = { nav.navigate(Dest.Search.route) },
                         onOpenToolSettings = { nav.navigate(Dest.ToolSettings.route) },
                         onOpenModels = { nav.navigate(Dest.Models.route) },

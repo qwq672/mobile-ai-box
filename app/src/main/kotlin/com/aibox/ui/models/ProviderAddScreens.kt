@@ -778,7 +778,8 @@ fun PresetProviderEditScreen(
                 modifier = Modifier.fillMaxWidth().height(380.dp).padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(count = fetchedModels.size, key = { fetchedModels[it] }) { idx ->
+                // key 带下标：接口返回重复模型名时，重复 Lazy key 会直接崩溃
+                items(count = fetchedModels.size, key = { "fetched_${it}_${fetchedModels[it]}" }) { idx ->
                     val id = fetchedModels[idx]
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable { model = id; modelSheetOpen = false }.padding(vertical = 11.dp),

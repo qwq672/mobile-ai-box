@@ -582,18 +582,43 @@ class ChatViewModel : ViewModel() {
     }
 
     fun loadSession(sessionId: Long) {
+        val seq = ++loadSeq
+        sessionEpoch++
         // 切换会话时清掉上一个会话遗留的工具卡片与云端 token 缓存
         toolInvocationViewModel.clearHistory()
         lastCloudPromptTokens = 0
         lastCloudSentChars = 0
-        _ui.value = _ui.value.copy(cloudContextRatio = 0f)
+        // 立刻把视图切到目标会话，并挂上它的实时生成快照：
+        // 旧会话的流式尾巴（currentStream / streamParts / streaming）绝不带进新会话；
+        // 若目标会话本身有后台生成在跑，则恢复它的流式显示，而不是从零开始。
+        val activeRun = live?.takeIf { it.sid == sessionId }
+        _ui.value = _ui.value.copy(
+            sessionId = sessionId,
+            sessionTitle = "",
+            messages = emptyList(),
+            cloudContextRatio = 0f,
+            streaming = activeRun != null,
+            currentStream = activeRun?.currentStream.orEmpty(),
+            streamParts = activeRun?.streamParts.orEmpty(),
+            errorMessage = null
+        )
         viewModelScope.launch {
             if (sessionId == 0L) {
-                _ui.value = _ui.value.copy(messages = emptyList(), sessionId = 0, sessionTitle = "")
                 return@launch
             }
-            val session = chatRepo.getSession(sessionId)
-            val msgs = chatRepo.getMessages(sessionId)
+            // 读库期间后台生成可能刚好收尾落库：发现 DB 有写入就重读，避免用旧快照覆盖刚写入的消息
+            var rev = dbMutationRev
+            var session = chatRepo.getSession(sessionId)
+            var msgs = chatRepo.getMessages(sessionId)
+            var retry = 0
+            while (rev != dbMutationRev && retry < 3) {
+                rev = dbMutationRev
+                session = chatRepo.getSession(sessionId)
+                msgs = chatRepo.getMessages(sessionId)
+                retry++
+            }
+            // 期间用户又切走了：丢弃过期加载结果，避免旧会话消息盖到新会话上
+            if (seq != loadSeq) return@launch
             // 角色扮演会话：把当时绑定的角色 / 身份一起恢复，保证历史会话也能继续演
             val mode = session?.mode ?: "CHAT"
             val cid = session?.characterId
@@ -604,6 +629,9 @@ class ChatViewModel : ViewModel() {
             val persona = if (mode == MODE_ROLEPLAY && pid != null) {
                 container.roleplayRepository.getPersona(pid)
             } else null
+            if (seq != loadSeq) return@launch
+            // 加载期间后台生成可能已经起/停，这里以最新实时快照为准
+            val run = live?.takeIf { it.sid == sessionId }
             _ui.value = _ui.value.copy(
                 sessionId = sessionId,
                 sessionTitle = session?.title ?: "",
@@ -614,7 +642,10 @@ class ChatViewModel : ViewModel() {
                 characterSetting = character?.effectiveSystemPrompt().orEmpty(),
                 characterGreeting = character?.greeting.orEmpty(),
                 personaName = persona?.name.orEmpty(),
-                personaDescription = persona?.description.orEmpty()
+                personaDescription = persona?.description.orEmpty(),
+                streaming = run != null,
+                currentStream = run?.currentStream.orEmpty(),
+                streamParts = run?.streamParts.orEmpty()
             )
             LogSystem.info(
                 "aibox.ui.chat",
@@ -655,6 +686,8 @@ class ChatViewModel : ViewModel() {
     }
 
     fun startRoleplay(characterId: Long, personaId: Long) {
+        sessionEpoch++
+        loadSeq++
         toolInvocationViewModel.clearHistory()
         viewModelScope.launch {
             val repo = container.roleplayRepository
@@ -707,6 +740,8 @@ class ChatViewModel : ViewModel() {
 
     /** 退出角色扮演，回到空白普通会话；历史会话仍保留在历史列表里。 */
     fun resetToChat() {
+        sessionEpoch++
+        loadSeq++
         toolInvocationViewModel.clearHistory()
         _ui.value = _ui.value.copy(
             sessionId = 0,
@@ -727,9 +762,21 @@ class ChatViewModel : ViewModel() {
     }
 
     fun newSession(onCreated: (Long) -> Unit = {}) {
+        sessionEpoch++
+        loadSeq++
         toolInvocationViewModel.clearHistory()
         lastCloudPromptTokens = 0
         lastCloudSentChars = 0
+        // 立刻把界面切到干净的「空白会话」态：上一个会话的流式尾巴不能跟过来
+        _ui.value = _ui.value.copy(
+            sessionId = 0,
+            sessionTitle = "",
+            messages = emptyList(),
+            streaming = false,
+            currentStream = "",
+            streamParts = emptyList(),
+            errorMessage = null
+        )
         viewModelScope.launch {
             val modelPath = engine.state.value.modelPath
             val title = "新话题 - ${System.currentTimeMillis() % 100000}"
@@ -738,6 +785,9 @@ class ChatViewModel : ViewModel() {
                 sessionId = id,
                 sessionTitle = title,
                 messages = emptyList(),
+                streaming = false,
+                currentStream = "",
+                streamParts = emptyList(),
                 mode = "CHAT",
                 characterName = "",
                 characterEmoji = "",
@@ -753,23 +803,38 @@ class ChatViewModel : ViewModel() {
     }
 
     fun send(text: String) {
-        if (_ui.value.streaming) {
-            // 推理中「插话」：不打断当前生成，排队后在下一个轮次边界注入上下文。
+        val curSid = _ui.value.sessionId
+        val active = live
+        if (active != null && active.sid == curSid && active.cancelRequested) {
+            // 上一轮正在停止的收尾窗口里不允许插话：此时回合已取消，插话永远不会被消费
+            _ui.value = _ui.value.copy(errorMessage = "正在停止上一轮回复，请稍候再发送")
+            return
+        }
+        if (active != null && active.sid == curSid) {
+            // 当前会话推理中「插话」：不打断当前生成，排队后在下一个轮次边界注入上下文。
             val t = text.trim()
             if (t.isEmpty()) return
-            pendingInterjections.add(t)
-            val sid = _ui.value.sessionId
-            val msg = ChatMessage(role = "user", content = t, sessionId = sid)
+            active.interjections.add(t)
+            val msg = ChatMessage(role = "user", content = t, sessionId = curSid)
             _ui.value = _ui.value.copy(messages = _ui.value.messages + msg, errorMessage = null)
-            if (sid != 0L) {
+            if (curSid != 0L) {
                 viewModelScope.launch {
-                    runCatching { chatRepo.addMessage(sid, msg) }
-                        .onSuccess { newId -> setPersistedId(msg.ts, msg.role, msg.content, newId) }
+                    runCatching { chatRepo.addMessage(curSid, msg) }
+                        .onSuccess { newId ->
+                            dbMutationRev++
+                            setPersistedId(curSid, msg.ts, msg.role, msg.content, newId)
+                        }
                         .onFailure { LogSystem.error("aibox.ui.chat", "persist interjection failed", it) }
                 }
             }
             LogSystem.info("aibox.ui.chat", "ChatViewModel: 插话入队 ${t.length} chars")
             return
+        }
+        // 另一个会话正在后台生成（底层引擎单槽）：给出可读提示，绝不把消息塞进别人的回合
+        if (blockedByOtherLive()) return
+        // 兜底：不属于任何活动回合的残留流式态（历史 bug 可能留下的脏状态）在这里清掉
+        if (_ui.value.streaming) {
+            _ui.value = _ui.value.copy(streaming = false, currentStream = "", streamParts = emptyList())
         }
         val attachments = _ui.value.pendingAttachments
         if (text.isBlank() && attachments.isEmpty()) return
@@ -778,8 +843,9 @@ class ChatViewModel : ViewModel() {
             return
         }
 
-        var sid = _ui.value.sessionId
+        var sid = curSid
         if (sid == 0L) {
+            val epoch = sessionEpoch
             viewModelScope.launch {
                 val modelPath = engine.state.value.modelPath
                 val defaultTitle = defaultSessionTitleFromText(
@@ -789,6 +855,12 @@ class ChatViewModel : ViewModel() {
                 val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
                 sid = chatRepo.createSession(defaultTitle, modelPath)
                 com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance).migrateDraftMounts(sid)
+                if (epoch != sessionEpoch) {
+                    // 建会话期间用户已切到别的会话：放弃这次草稿发送并回收空会话，绝不把界面劫持回来
+                    runCatching { chatRepo.deleteSession(sid) }
+                    LogSystem.info("aibox.ui.chat", "ChatVM: draft send aborted (session superseded) sid=$sid")
+                    return@launch
+                }
                 _ui.value = _ui.value.copy(sessionId = sid, sessionTitle = defaultTitle)
                 // 云端 + 全局开关时才尝试 AI 命名：仅首次建会话触发，失败降级，
                 // 且只在标题仍等于默认值（用户没手动改名）时写回，绝不覆盖已有标题。
@@ -847,50 +919,57 @@ class ChatViewModel : ViewModel() {
         // 新一轮开始：清掉上一轮遗留的工具调用卡片（进行中的会保留）
         toolInvocationViewModel.clearHistory()
 
-        generationJob = inferenceScope.launch {
-            // 用户消息先落库并等待完成，再做推理。旧实现用独立 launch fire-and-forget，
-            // 进程在 launch 执行前被回收时这条消息就永久丢失（"对话随时间消失"的主因之一）。
-            // 现在与推理在同一协程顺序执行：写入完成后才 generate，保证用户消息必已持久化。
-            // 用 inferenceScope（应用级）而非 viewModelScope：切后台导致页面销毁时，
-            // 本轮生成不会被取消，回复生成完后继续落库，不丢。
-            runCatching { chatRepo.addMessage(sid, msg) }
-                .onSuccess { newId -> setPersistedId(msg.ts, msg.role, msg.content, newId) }
-                .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist user msg failed", it) }
+        // 进入协程前捕获本轮上下文与模式：起跑后用户切会话也不能读到别的会话状态
+        val history = visibleMessages()
+        val sessionMode = _ui.value.mode
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                // 用户消息先落库并等待完成，再做推理。旧实现用独立 launch fire-and-forget，
+                // 进程在 launch 执行前被回收时这条消息就永久丢失（"对话随时间消失"的主因之一）。
+                // 现在与推理在同一协程顺序执行：写入完成后才 generate，保证用户消息必已持久化。
+                // 用 inferenceScope（应用级）而非 viewModelScope：切后台导致页面销毁时，
+                // 本轮生成不会被取消，回复生成完后继续落库，不丢。
+                runCatching { chatRepo.addMessage(sid, msg) }
+                    .onSuccess { newId ->
+                        dbMutationRev++
+                        setPersistedId(sid, msg.ts, msg.role, msg.content, newId)
+                    }
+                    .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist user msg failed", it) }
 
-            val gen = generate(sid, visibleMessages())
-            if (gen.cancelled) {
-                // stop() 取消协程后本协程已是 cancelled 状态，收尾里的 addMessage 是挂起点会立刻抛异常；
-                // 用 NonCancellable 包住，保证半截正文照常落库。
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishCancelledTurn(sid, gen) }
-                return@launch
+                val gen = generate(sid, history, sessionMode)
+                if (gen.cancelled) {
+                    // stop() 取消协程后本协程已是 cancelled 状态，收尾里的 addMessage 是挂起点会立刻抛异常；
+                    // 用 NonCancellable 包住，保证半截正文照常落库。
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishCancelledTurn(run, gen) }
+                    return@launch
+                }
+                if (gen.failure != null || gen.text.isBlank()) {
+                    appendFailureCard(run, gen)
+                    LogSystem.warn("aibox.ui.chat", "ChatViewModel: turn failed, inline failure card persisted")
+                    return@launch
+                }
+                val assistant = ChatMessage(
+                    role = "assistant",
+                    content = gen.text,
+                    sessionId = sid,
+                    tokensPerSecond = gen.tps,
+                    parts = gen.parts,
+                    versions = listOf(gen.text),
+                    versionIndex = 0
+                )
+                // 先落库再改界面：即使此刻 loadSession 正在读库，也能通过 dbMutationRev 重读拿到这条回复；
+                // 界面更新只写回合归属会话，绝不污染用户当前正在看的另一个会话。
+                val newId = persistAssistant(sid, assistant, "assistant msg")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    upsertUiMessage(sid, assistant.copy(id = newId ?: assistant.id))
+                    finishLive(run)
+                }
+                LogSystem.info("aibox.ui.chat", "ChatViewModel: turn done parts=${gen.parts.size} tps=${gen.tps}")
+            } finally {
+                // 协程被直接取消（stop / 异常）时兜底清理活动回合，避免界面永久卡在"生成中"
+                releaseLiveIfCurrent(run)
             }
-            if (gen.failure != null || gen.text.isBlank()) {
-                appendFailureCard(sid, gen)
-                LogSystem.warn("aibox.ui.chat", "ChatViewModel: turn failed, inline failure card persisted")
-                return@launch
-            }
-            val assistant = ChatMessage(
-                role = "assistant",
-                content = gen.text,
-                sessionId = sid,
-                tokensPerSecond = gen.tps,
-                parts = gen.parts,
-                versions = listOf(gen.text),
-                versionIndex = 0
-            )
-            _ui.value = _ui.value.copy(
-                messages = _ui.value.messages + assistant,
-                streaming = false,
-                currentStream = "",
-                streamParts = emptyList(),
-                errorMessage = null
-            )
-            LogSystem.info("aibox.ui.chat", "ChatViewModel: turn done parts=${gen.parts.size} tps=${gen.tps}")
-            // 助手消息直接 await 落库（去掉嵌套 launch）：进程在推理结束后被回收时，
-            // 这条回复也已写入 DB。失败只记日志、不回滚 UI，避免影响已展示的内容。
-            runCatching { chatRepo.addMessage(sid, assistant) }
-                .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
-                .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist assistant msg failed", it) }
         }
     }
 
@@ -901,12 +980,19 @@ class ChatViewModel : ViewModel() {
      * 模型输出 `aibox:tool` 代码块 → 执行工具 → 结果作为下一条消息喂回去 → 继续生成。
      * 云端模型的工具循环在 [com.aibox.domain.cloud.CloudChatService] 内完成，这里不重复。
      */
-    private suspend fun generate(sid: Long, history: List<ChatMessage>): Generated {
-        userCancelRequested = false
+    private suspend fun generate(
+        sid: Long,
+        history: List<ChatMessage>,
+        sessionMode: String = _ui.value.mode
+    ): Generated {
+        // 本回合归属的会话运行时：所有流式写入只发给它（不在看该会话时不碰界面）
+        val run = live?.takeIf { it.sid == sid } ?: startLive(sid)
+        // 注意：不要在这里把 cancelRequested 重置为 false，否则 stop() 在 generate 启动前
+        // 打进来的取消标记会被抹掉，协程已取消却还会继续跑推理。
         // 记下当前协程的 Job：stop() 里会 cancel 它，覆盖 retry / regenerate / edit 等所有入口。
-        generationJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        run.job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         // 角色扮演时不注入工具协议：工具 JSON / 能力说明会直接破坏人设。
-        val roleplay = _ui.value.mode == MODE_ROLEPLAY
+        val roleplay = sessionMode == MODE_ROLEPLAY
         val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
         val tools = if (isCloud || roleplay) emptyList() else runCatching {
             container.toolRegistry.getActiveToolsForLLM(forCloud = false)
@@ -947,15 +1033,16 @@ class ChatViewModel : ViewModel() {
                 scope = inferenceScope,
                 emit = { revealed ->
                     val current = if (revealed.length > baseLen) revealed.substring(baseLen) else ""
-                    _ui.value = _ui.value.copy(
-                        currentStream = revealed,
+                    publishStream(
+                        run,
+                        revealed,
                         // 工具卡只由 parts 里手动维护的 toolPart 表达（带准确状态/结果）。
                         // 打字机逐字 revealed 时对 aibox:tool 块的二次解析会产出重复的、
                         // 无结果的 tool part，与之竞争覆盖导致状态来回跳，这里直接滤掉。
                         // 本地路径的工具卡由下方手动 toolPart 维护，这里过滤掉二次解析的重复；
                         // 云端路径的工具卡是 CloudChatService 通过 marker 主动推的，必须保留，
                         // 否则「回答过程中看不到工具调用」。
-                        streamParts = parts + parseTimeline(current)
+                        parts + parseTimeline(current)
                             .let { if (isCloud) it else it.filterNot { p -> p.kind == MsgPart.KIND_TOOL } }
                     )
                 }
@@ -966,15 +1053,15 @@ class ChatViewModel : ViewModel() {
         try {
             while (rounds < hardRoundCap) {
                 // 用户点了停止：在每个轮次边界检查一次，保证「有时候停不了」不再发生。
-                if (userCancelRequested) {
+                if (run.cancelRequested) {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在轮次边界生效 rounds=$rounds")
                     break
                 }
                 // 插话：把排队中的用户消息注入上下文，模型这一轮就能看到。
-                if (!pendingInterjections.isEmpty()) {
+                if (!run.interjections.isEmpty()) {
                     var injected = 0
                     while (true) {
-                        val inter = pendingInterjections.poll() ?: break
+                        val inter = run.interjections.poll() ?: break
                         conv += ChatMessage(role = "user", content = inter, sessionId = sid)
                         injected++
                     }
@@ -1008,9 +1095,10 @@ class ChatViewModel : ViewModel() {
                             if (hasStructural || nowMs - lastDirectEmitMs >= 40L) {
                                 lastDirectEmitMs = nowMs
                                 val fullSoFar = StringBuilder(roundBase.length + turn.length).append(roundBase).append(turn).toString()
-                                _ui.value = _ui.value.copy(
-                                    currentStream = fullSoFar,
-                                    streamParts = parts + parseTimeline(turn.toString())
+                                publishStream(
+                                    run,
+                                    fullSoFar,
+                                    parts + parseTimeline(turn.toString())
                                         .let { if (isCloud) it else it.filterNot { p -> p.kind == MsgPart.KIND_TOOL } }
                                 )
                             }
@@ -1030,7 +1118,7 @@ class ChatViewModel : ViewModel() {
                         // native 回调真实停止串："stop" / "length"（正常结束）、"interrupted"（用户中断）
                         when (reason) {
                             "stop", "eos", "length", "length_truncated" -> Unit
-                            "interrupted", "user_cancelled" -> userCancelRequested = true
+                            "interrupted", "user_cancelled" -> run.cancelRequested = true
                             else -> if (failure == null) {
                                 failure = com.aibox.domain.cloud.CloudErrorParser.fromStopReason(reason, _ui.value.modelName)
                             }
@@ -1045,15 +1133,12 @@ class ChatViewModel : ViewModel() {
                 val call = if (tools.isNotEmpty()) extractToolCall(roundText) else null
                 val parsed = parseTimeline(roundText)
                 // 收尾补一次完整状态，避免合批把最后不足 33ms 的 token 丢在界面上
-                _ui.value = _ui.value.copy(
-                    currentStream = rawAll.toString(),
-                    streamParts = parts + parsed
-                )
+                publishStream(run, rawAll.toString(), parts + parsed)
 
                 if (call == null) {
                     parts += parsed
                     // 本轮本来要收尾，但用户中途插了话 —— 把已生成正文记进上下文再续一轮。
-                    if (pendingInterjections.isNotEmpty() && !userCancelRequested && rounds < hardRoundCap) {
+                    if (run.interjections.isNotEmpty() && !run.cancelRequested && rounds < hardRoundCap) {
                         if (roundText.isNotBlank()) {
                             conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
                         }
@@ -1068,7 +1153,7 @@ class ChatViewModel : ViewModel() {
                 val displayName = container.toolRegistry.getTool(call.name)?.displayName ?: call.name
                 val toolPart = MsgPart.tool(call.name, displayName, call.argumentsJson, running = true)
                 parts += toolPart
-                _ui.value = _ui.value.copy(streamParts = parts.toList())
+                publishParts(run, parts.toList())
                 // 让 Compose 真正渲染出「正在调用」这一帧再执行工具。
                 // generate 跑在 Main.immediate，若同步执行工具（计算器/日期/GPS 等），
                 // Main 被独占到 running=false 落到 _ui 为止，中间态永远不会被重组观察到——
@@ -1114,7 +1199,7 @@ class ChatViewModel : ViewModel() {
                     images = images,
                     imageCredits = imageCredits
                 )
-                _ui.value = _ui.value.copy(streamParts = parts.toList())
+                publishParts(run, parts.toList())
 
                 // 回填本轮输出与工具结果，让模型继续基于真实结果作答。
                 // 图片以元数据形式告知（本地模型无 vision 也能"知道有图"）；云端链路另走 data URL 注入。
@@ -1132,7 +1217,7 @@ class ChatViewModel : ViewModel() {
                 )
                 rounds++
                 // 工具执行完立刻检查取消：工具跑着的时候 interrupt 打不进去，这里是真正的出口。
-                if (userCancelRequested) {
+                if (run.cancelRequested) {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在工具执行后生效 rounds=$rounds")
                     break
                 }
@@ -1143,7 +1228,7 @@ class ChatViewModel : ViewModel() {
                 }
             }
         } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException || userCancelRequested) {
+            if (t is kotlinx.coroutines.CancellationException || run.cancelRequested) {
                 LogSystem.info("aibox.ui.chat", "ChatViewModel: generate cancelled by user")
             } else {
                 LogSystem.error("aibox.ui.chat", "ChatViewModel: generate threw", t)
@@ -1168,7 +1253,7 @@ class ChatViewModel : ViewModel() {
             }
         val genMs = if (firstTokMs > 0) (System.currentTimeMillis() - firstTokMs).coerceAtLeast(1) else 0L
         val tps = if (tokCount > 0 && genMs > 0) tokCount * 1000f / genMs else 0f
-        return Generated(text, parts, failure, tps, cancelled = userCancelRequested && failure == null)
+        return Generated(text, parts, failure, tps, cancelled = run.cancelRequested && failure == null)
     }
 
     /** 一次生成回合的结果。 */
@@ -1180,66 +1265,172 @@ class ChatViewModel : ViewModel() {
         val cancelled: Boolean = false
     )
 
-    @Volatile
-    private var userCancelRequested: Boolean = false
-
-    /** 当前正在跑的生成协程：stop() 里除了打断 native，还会取消它作为硬保险。 */
-    @Volatile
-    private var generationJob: kotlinx.coroutines.Job? = null
-
-    /** 推理中用户「插话」排队的消息，在下一轮次边界注入上下文。 */
-    private val pendingInterjections = java.util.concurrent.ConcurrentLinkedQueue<String>()
-
-    fun stop() {
-        userCancelRequested = true
-        engine.interrupt()
-        // 硬保险：native 的 interrupt 在某些阶段（工具执行中 / prefill 中 / 后端切换中）打不进去，
-        // 再把协程取消一次，保证最迟在下一个挂起点退出，而不是「有时候停不了」。
-        generationJob?.cancel()
-        LogSystem.info("aibox.ui.chat", "ChatViewModel: stop() flag+interrupt+cancel")
+    /**
+     * 一次进行中的生成回合（按会话归属）。
+     *
+     * 流式文本、结构化时间线、插话队列、取消标记都属于这个回合而不是「当前界面」：
+     * 用户切到别的会话时回合继续在后台跑并落库，但绝不再往当前会话的界面写；
+     * 回到原会话时 [loadSession] 按这里的快照恢复流式显示。
+     * 底层推理引擎是单槽的，因此同一时刻只允许一个 [live] 回合。
+     */
+    private class LiveGeneration(val sid: Long) {
+        @Volatile var currentStream: String = ""
+        @Volatile var streamParts: List<MsgPart> = emptyList()
+        @Volatile var cancelRequested: Boolean = false
+        @Volatile var job: Job? = null
+        val interjections = java.util.concurrent.ConcurrentLinkedQueue<String>()
     }
 
-    /** 用户主动停止：半截正文照常保留；未出字则直接收起流式态，绝不弹假错误卡。 */
-    private suspend fun finishCancelledTurn(sid: Long, gen: Generated, restoreMessages: List<ChatMessage>? = null) =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-        val baseList = restoreMessages ?: _ui.value.messages
-        if (gen.text.isBlank()) {
+    @Volatile
+    private var live: LiveGeneration? = null
+
+    /** 会话切换序号：切会话时递增，用于丢弃过期的异步加载结果 / 中止过期草稿会话的发送。 */
+    private var sessionEpoch: Long = 0L
+
+    /** 会话加载请求序号：快速连续切会话时只允许最后一次加载落地。 */
+    private var loadSeq: Long = 0L
+
+    /** DB 写入版本号：后台生成落库时递增，[loadSession] 据此判断读到的库快照是否已过期。 */
+    @Volatile
+    private var dbMutationRev: Long = 0L
+
+    /** 把流式内容只写给该回合的归属会话：当前不在看它时只更新回合内存快照，不碰界面。 */
+    private fun publishStream(run: LiveGeneration, stream: String, parts: List<MsgPart>) {
+        run.currentStream = stream
+        run.streamParts = parts
+        if (live === run && _ui.value.sessionId == run.sid) {
+            _ui.value = _ui.value.copy(currentStream = stream, streamParts = parts)
+        }
+    }
+
+    private fun publishParts(run: LiveGeneration, parts: List<MsgPart>) {
+        publishStream(run, run.currentStream, parts)
+    }
+
+    /** 回合收尾：清理活动回合，并把当前会话的流式态复位（仅当仍是该回合且正在看该会话）。 */
+    private fun finishLive(run: LiveGeneration) {
+        if (live !== run) return
+        live = null
+        if (_ui.value.sessionId == run.sid) {
             _ui.value = _ui.value.copy(
-                messages = baseList,
                 streaming = false,
                 currentStream = "",
-                streamParts = emptyList(),
-                errorMessage = null
+                streamParts = emptyList()
             )
-            return@withContext
         }
-        val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR }
-        val assistant = ChatMessage(
-            role = "assistant",
-            content = gen.text,
-            sessionId = sid,
-            tokensPerSecond = gen.tps,
-            parts = if (cleanParts.any { it.kind == MsgPart.KIND_TEXT }) cleanParts else cleanParts + MsgPart.text(gen.text),
-            versions = listOf(gen.text),
-            versionIndex = 0
-        )
+    }
+
+    /** 把一条已落库的消息合并进当前会话界面（按 id / role+ts 去重替换）；不在看该会话时 no-op。 */
+    private fun upsertUiMessage(sid: Long, message: ChatMessage) {
+        if (_ui.value.sessionId != sid) return
+        val list = _ui.value.messages.filterNot { m ->
+            (message.id > 0L && m.id == message.id && m.role == message.role) ||
+                (m.role == message.role && m.ts == message.ts)
+        } + message
         _ui.value = _ui.value.copy(
-            messages = baseList + assistant,
+            messages = list,
             streaming = false,
             currentStream = "",
             streamParts = emptyList(),
             errorMessage = null
         )
-        runCatching { chatRepo.addMessage(sid, assistant) }
-            .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
-            .onFailure { LogSystem.error("aibox.ui.chat", "persist partial assistant msg failed", it) }
     }
+
+    /** 另一个会话正在后台生成时阻止并发推理（底层引擎单槽），并给出可读提示。 */
+    private fun blockedByOtherLive(): Boolean {
+        val active = live ?: return false
+        if (active.sid == _ui.value.sessionId) return false
+        _ui.value = _ui.value.copy(errorMessage = "另一个会话正在生成回复，请等待它完成或回到该会话停止")
+        return true
+    }
+
+    /** 登记一个新的活动生成回合；调用方须先确保没有别的活动回合。 */
+    private fun startLive(sid: Long): LiveGeneration {
+        val run = LiveGeneration(sid)
+        live = run
+        return run
+    }
+
+    /** 协程异常/取消退出时的兜底：仅当仍是这个回合时才清理，避免误清新回合。 */
+    private fun releaseLiveIfCurrent(run: LiveGeneration) {
+        if (live !== run) return
+        live = null
+        if (_ui.value.sessionId == run.sid) {
+            _ui.value = _ui.value.copy(streaming = false, currentStream = "", streamParts = emptyList())
+        }
+    }
+
+    /** 助手消息落库并返回新 id；同时推进 DB 写入版本号。失败只记日志返回 null。 */
+    private suspend fun persistAssistant(
+        sid: Long,
+        message: ChatMessage,
+        what: String = "assistant msg"
+    ): Long? {
+        val id = runCatching { chatRepo.addMessage(sid, message) }
+            .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist $what failed", it) }
+            .getOrNull()
+        if (id != null) dbMutationRev++
+        return id
+    }
+
+    fun stop() {
+        val run = live
+        if (run != null) run.cancelRequested = true
+        engine.interrupt()
+        // 硬保险：native 的 interrupt 在某些阶段（工具执行中 / prefill 中 / 后端切换中）打不进去，
+        // 再把协程取消一次，保证最迟在下一个挂起点退出，而不是「有时候停不了」。
+        run?.job?.cancel()
+        LogSystem.info("aibox.ui.chat", "ChatViewModel: stop() flag+interrupt+cancel")
+    }
+
+    /** 用户主动停止：半截正文照常保留；未出字则直接收起流式态，绝不弹假错误卡。 */
+    private suspend fun finishCancelledTurn(run: LiveGeneration, gen: Generated, restoreMessages: List<ChatMessage>? = null) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val sid = run.sid
+            if (gen.text.isBlank()) {
+                if (_ui.value.sessionId == sid) {
+                    _ui.value = _ui.value.copy(
+                        messages = restoreMessages ?: _ui.value.messages,
+                        streaming = false,
+                        currentStream = "",
+                        streamParts = emptyList(),
+                        errorMessage = null
+                    )
+                }
+                finishLive(run)
+                return@withContext
+            }
+            val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR }
+            val assistant = ChatMessage(
+                role = "assistant",
+                content = gen.text,
+                sessionId = sid,
+                tokensPerSecond = gen.tps,
+                parts = if (cleanParts.any { it.kind == MsgPart.KIND_TEXT }) cleanParts else cleanParts + MsgPart.text(gen.text),
+                versions = listOf(gen.text),
+                versionIndex = 0
+            )
+            val newId = persistAssistant(sid, assistant, "partial assistant msg")
+            if (_ui.value.sessionId == sid) {
+                val baseList = restoreMessages ?: _ui.value.messages
+                _ui.value = _ui.value.copy(
+                    messages = baseList.filterNot { it.role == assistant.role && it.ts == assistant.ts } +
+                        assistant.copy(id = newId ?: assistant.id),
+                    streaming = false,
+                    currentStream = "",
+                    streamParts = emptyList(),
+                    errorMessage = null
+                )
+            }
+            finishLive(run)
+        }
 
     /**
      * 把失败/空输出落为一条可持久化的内联错误卡消息。
      * 有半截输出时保留在卡片上方；错误卡内容不会进入后续 LLM 上下文。
      */
-    private suspend fun appendFailureCard(sid: Long, gen: Generated, restoreMessages: List<ChatMessage>? = null) {
+    private suspend fun appendFailureCard(run: LiveGeneration, gen: Generated, restoreMessages: List<ChatMessage>? = null) {
+        val sid = run.sid
         val info = (gen.failure ?: com.aibox.data.model.FailureInfo(
             kind = com.aibox.data.model.FailureInfo.Kind.UNKNOWN,
             title = "模型未输出可见正文",
@@ -1262,24 +1453,28 @@ class ChatViewModel : ViewModel() {
             versions = listOf(gen.text),
             versionIndex = 0
         )
-        val baseList = restoreMessages ?: _ui.value.messages
-        _ui.value = _ui.value.copy(
-            messages = baseList + failureMsg,
-            streaming = false,
-            currentStream = "",
-            streamParts = emptyList(),
-            errorMessage = null
-        )
-        runCatching { chatRepo.addMessage(sid, failureMsg) }
-            .onSuccess { newId -> setPersistedId(failureMsg.ts, failureMsg.role, failureMsg.content, newId) }
-            .onFailure { LogSystem.error("aibox.ui.chat", "persist failure card failed", it) }
+        val newId = persistAssistant(sid, failureMsg, "failure card")
+        if (_ui.value.sessionId == sid) {
+            val baseList = restoreMessages ?: _ui.value.messages
+            _ui.value = _ui.value.copy(
+                messages = baseList.filterNot { it.role == failureMsg.role && it.ts == failureMsg.ts } +
+                    failureMsg.copy(id = newId ?: failureMsg.id),
+                streaming = false,
+                currentStream = "",
+                streamParts = emptyList(),
+                errorMessage = null
+            )
+        }
+        finishLive(run)
     }
 
     /** 重试一条内联报错卡对应的回合：移除错误卡，重发它之前最近的那次用户输入。 */
     fun retryFailure(failureMsg: ChatMessage) {
         if (_ui.value.streaming) return
+        if (blockedByOtherLive()) return
         if (failureMsg.parts.none { it.kind == MsgPart.KIND_ERROR }) return
         val sid = _ui.value.sessionId
+        val sessionMode = _ui.value.mode
         val remaining = _ui.value.messages.filterNot { it.id == failureMsg.id && it.ts == failureMsg.ts }
         val visible = visibleMessages(remaining).filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }
         val lastUserIdx = visible.indexOfLast { it.role == "user" }
@@ -1291,35 +1486,39 @@ class ChatViewModel : ViewModel() {
             streamParts = emptyList(),
             errorMessage = null
         )
-        viewModelScope.launch {
-            if (failureMsg.id > 0) runCatching { chatRepo.deleteMessage(failureMsg.id) }
-            val gen = generate(sid, history)
-            if (gen.cancelled) {
-                finishCancelledTurn(sid, gen, restoreMessages = remaining)
-                return@launch
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                if (failureMsg.id > 0) {
+                    runCatching { chatRepo.deleteMessage(failureMsg.id) }
+                        .onSuccess { dbMutationRev++ }
+                }
+                val gen = generate(sid, history, sessionMode)
+                if (gen.cancelled) {
+                    finishCancelledTurn(run, gen, restoreMessages = remaining)
+                    return@launch
+                }
+                if (gen.failure != null || gen.text.isBlank()) {
+                    appendFailureCard(run, gen)
+                    return@launch
+                }
+                val assistant = ChatMessage(
+                    role = "assistant",
+                    content = gen.text,
+                    sessionId = sid,
+                    tokensPerSecond = gen.tps,
+                    parts = gen.parts,
+                    versions = listOf(gen.text),
+                    versionIndex = 0
+                )
+                val newId = persistAssistant(sid, assistant)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    upsertUiMessage(sid, assistant.copy(id = newId ?: assistant.id))
+                    finishLive(run)
+                }
+            } finally {
+                releaseLiveIfCurrent(run)
             }
-            if (gen.failure != null || gen.text.isBlank()) {
-                appendFailureCard(sid, gen)
-                return@launch
-            }
-            val assistant = ChatMessage(
-                role = "assistant",
-                content = gen.text,
-                sessionId = sid,
-                tokensPerSecond = gen.tps,
-                parts = gen.parts,
-                versions = listOf(gen.text),
-                versionIndex = 0
-            )
-            _ui.value = _ui.value.copy(
-                messages = _ui.value.messages + assistant,
-                streaming = false,
-                currentStream = "",
-                streamParts = emptyList(),
-                errorMessage = null
-            )
-            runCatching { chatRepo.addMessage(sid, assistant) }
-                .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
         }
     }
 
@@ -1333,6 +1532,7 @@ class ChatViewModel : ViewModel() {
         if (m.id > 0) {
             viewModelScope.launch {
                 runCatching { chatRepo.deleteMessage(m.id) }
+                    .onSuccess { dbMutationRev++ }
                     .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: delete msg failed", it) }
             }
         }
@@ -1346,6 +1546,7 @@ class ChatViewModel : ViewModel() {
      */
     fun regenerate() {
         if (_ui.value.streaming) return
+        if (blockedByOtherLive()) return
         // 只对「当前可见分支」的最后一条助手回复重新生成，
         // 否则会把其他用户版本下的隐藏回复也带进上下文
         val visible = visibleMessages()
@@ -1356,6 +1557,8 @@ class ChatViewModel : ViewModel() {
             retryFailure(last)
             return
         }
+        val sid = _ui.value.sessionId
+        val sessionMode = _ui.value.mode
         val history = visible.take(lastVisibleIndex)
         val beforeRegenerate = _ui.value.messages
         val remaining = beforeRegenerate.filterNot { it.id == last.id && it.ts == last.ts }
@@ -1368,35 +1571,36 @@ class ChatViewModel : ViewModel() {
             errorMessage = null
         )
         LogSystem.info("aibox.ui.chat", "ChatViewModel: regenerate")
-        viewModelScope.launch {
-            val gen = generate(_ui.value.sessionId, history)
-            if (gen.cancelled) {
-                finishCancelledTurn(_ui.value.sessionId, gen, restoreMessages = beforeRegenerate)
-                return@launch
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                val gen = generate(sid, history, sessionMode)
+                if (gen.cancelled) {
+                    finishCancelledTurn(run, gen, restoreMessages = beforeRegenerate)
+                    return@launch
+                }
+                if (gen.failure != null || gen.text.isBlank()) {
+                    appendFailureCard(run, gen, restoreMessages = beforeRegenerate)
+                    return@launch
+                }
+                val base = if (last.versions.isEmpty()) listOf(last.content) else last.versions
+                val versions = base + gen.text
+                val updated = last.copy(
+                    content = gen.text,
+                    parts = gen.parts,
+                    versions = versions,
+                    versionIndex = versions.lastIndex,
+                    tokensPerSecond = gen.tps
+                )
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    // 先落库再改界面：切会话回来时界面可能刚从 DB 重载，按 id/ts 替换即可避免重复
+                    persistUpdateNow(updated)
+                    upsertUiMessage(sid, updated)
+                    finishLive(run)
+                }
+            } finally {
+                releaseLiveIfCurrent(run)
             }
-            if (gen.failure != null || gen.text.isBlank()) {
-                appendFailureCard(_ui.value.sessionId, gen, restoreMessages = beforeRegenerate)
-                return@launch
-            }
-            val base = if (last.versions.isEmpty()) listOf(last.content) else last.versions
-            val versions = base + gen.text
-            val updated = last.copy(
-                content = gen.text,
-                parts = gen.parts,
-                versions = versions,
-                versionIndex = versions.lastIndex,
-                tokensPerSecond = gen.tps
-            )
-            val list = _ui.value.messages.toMutableList()
-            list.add(updated)
-            _ui.value = _ui.value.copy(
-                messages = list.toList(),
-                streaming = false,
-                currentStream = "",
-                streamParts = emptyList(),
-                errorMessage = null
-            )
-            persistUpdate(updated)
         }
     }
 
@@ -1411,10 +1615,13 @@ class ChatViewModel : ViewModel() {
      */
     fun regenerateAt(target: ChatMessage) {
         if (_ui.value.streaming) return
+        if (blockedByOtherLive()) return
         if (target.role != "assistant") return
         val full = _ui.value.messages
         val targetIdx = full.indexOfFirst { it.id == target.id && it.ts == target.ts }
         if (targetIdx < 0) return
+        val sid = _ui.value.sessionId
+        val sessionMode = _ui.value.mode
 
         // 只在该助手消息之前的可见消息作为上下文，重建一个分叉点
         val visible = visibleMessages(full)
@@ -1431,36 +1638,37 @@ class ChatViewModel : ViewModel() {
         )
         LogSystem.info("aibox.ui.chat", "ChatVM: regenerateAt id=${target.id}")
 
-        viewModelScope.launch {
-            val gen = generate(_ui.value.sessionId, history)
-            if (gen.cancelled) {
-                finishCancelledTurn(_ui.value.sessionId, gen, restoreMessages = full)
-                return@launch
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                val gen = generate(sid, history, sessionMode)
+                if (gen.cancelled) {
+                    finishCancelledTurn(run, gen, restoreMessages = full)
+                    return@launch
+                }
+                if (gen.failure != null || gen.text.isBlank()) {
+                    // 失败时恢复原分支消息不动，并在其后落一张具体报错卡
+                    appendFailureCard(run, gen, restoreMessages = full)
+                    return@launch
+                }
+                val base = if (target.versions.isEmpty()) listOf(target.content) else target.versions
+                val versions = (base + gen.text).distinct()
+                val updated = target.copy(
+                    content = gen.text,
+                    parts = gen.parts,
+                    versions = versions,
+                    versionIndex = versions.lastIndex,
+                    tokensPerSecond = gen.tps
+                )
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    // 先落库再改界面：切会话回来时界面可能刚从 DB 重载，按 id/ts 替换即可避免重复
+                    persistUpdateNow(updated)
+                    upsertUiMessage(sid, updated)
+                    finishLive(run)
+                }
+            } finally {
+                releaseLiveIfCurrent(run)
             }
-            if (gen.failure != null || gen.text.isBlank()) {
-                // 失败时恢复原分支消息不动，并在其后落一张具体报错卡
-                appendFailureCard(_ui.value.sessionId, gen, restoreMessages = full)
-                return@launch
-            }
-            val base = if (target.versions.isEmpty()) listOf(target.content) else target.versions
-            val versions = (base + gen.text).distinct()
-            val updated = target.copy(
-                content = gen.text,
-                parts = gen.parts,
-                versions = versions,
-                versionIndex = versions.lastIndex,
-                tokensPerSecond = gen.tps
-            )
-            val list = _ui.value.messages.toMutableList()
-            list.add(updated)
-            _ui.value = _ui.value.copy(
-                messages = list.toList(),
-                streaming = false,
-                currentStream = "",
-                streamParts = emptyList(),
-                errorMessage = null
-            )
-            persistUpdate(updated)
         }
     }
 
@@ -1494,10 +1702,12 @@ class ChatViewModel : ViewModel() {
      */
     fun editMessage(message: ChatMessage, newText: String) {
         if (_ui.value.streaming) return
+        if (blockedByOtherLive()) return
         val text = newText.trim()
         if (text.isEmpty() || text == message.content) return
         val sid = _ui.value.sessionId
         if (sid == 0L) return
+        val sessionMode = _ui.value.mode
         val full = _ui.value.messages
         val idx = full.indexOfFirst { it.id == message.id && it.ts == message.ts }
         if (idx < 0) return
@@ -1558,41 +1768,42 @@ class ChatViewModel : ViewModel() {
             errorMessage = null
         )
 
-        viewModelScope.launch {
-            runCatching {
-                if (updated.id > 0) chatRepo.updateMessage(updated)
-                else chatRepo.addMessage(sid, updated)
-            }.onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist edited msg failed", it) }
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                runCatching {
+                    if (updated.id > 0) chatRepo.updateMessage(updated)
+                    else chatRepo.addMessage(sid, updated)
+                }.onSuccess { dbMutationRev++ }
+                    .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist edited msg failed", it) }
 
-            val gen = generate(sid, history)
-            if (gen.cancelled) {
-                finishCancelledTurn(sid, gen)
-                return@launch
+                val gen = generate(sid, history, sessionMode)
+                if (gen.cancelled) {
+                    finishCancelledTurn(run, gen)
+                    return@launch
+                }
+                if (gen.failure != null || gen.text.isBlank()) {
+                    appendFailureCard(run, gen)
+                    return@launch
+                }
+                val assistant = ChatMessage(
+                    role = "assistant",
+                    content = gen.text,
+                    sessionId = sid,
+                    tokensPerSecond = gen.tps,
+                    parts = gen.parts,
+                    versions = listOf(gen.text),
+                    versionIndex = 0,
+                    parentUserVersion = newVersion
+                )
+                val newId = persistAssistant(sid, assistant, "edited assistant msg")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    upsertUiMessage(sid, assistant.copy(id = newId ?: assistant.id))
+                    finishLive(run)
+                }
+            } finally {
+                releaseLiveIfCurrent(run)
             }
-            if (gen.failure != null || gen.text.isBlank()) {
-                appendFailureCard(sid, gen)
-                return@launch
-            }
-            val assistant = ChatMessage(
-                role = "assistant",
-                content = gen.text,
-                sessionId = sid,
-                tokensPerSecond = gen.tps,
-                parts = gen.parts,
-                versions = listOf(gen.text),
-                versionIndex = 0,
-                parentUserVersion = newVersion
-            )
-            _ui.value = _ui.value.copy(
-                messages = _ui.value.messages + assistant,
-                streaming = false,
-                currentStream = "",
-                streamParts = emptyList(),
-                errorMessage = null
-            )
-            runCatching { chatRepo.addMessage(sid, assistant) }
-                .onSuccess { newId -> setPersistedId(assistant.ts, assistant.role, assistant.content, newId) }
-                .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist edited assistant failed", it) }
         }
     }
 
@@ -1607,13 +1818,35 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch {
             if (message.id > 0) {
                 runCatching { chatRepo.updateMessage(message) }
+                    .onSuccess { dbMutationRev++ }
                     .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: update msg failed", it) }
             } else if (message.sessionId != 0L) {
                 // 新会话里还没落库的消息（id=0）：补插入，保证版本历史能持久化
                 runCatching { chatRepo.addMessage(message.sessionId, message) }
-                    .onSuccess { newId -> setPersistedId(message.ts, message.role, message.content, newId) }
+                    .onSuccess { newId ->
+                        dbMutationRev++
+                        setPersistedId(message.sessionId, message.ts, message.role, message.content, newId)
+                    }
                     .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: insert msg failed", it) }
             }
+        }
+    }
+
+    /** 同步等待消息更新/补插入落库（先落库再改界面的收尾路径用）；成功时推进 DB 版本号。 */
+    private suspend fun persistUpdateNow(message: ChatMessage): Boolean {
+        return try {
+            if (message.id > 0) {
+                chatRepo.updateMessage(message)
+                dbMutationRev++
+                true
+            } else if (message.sessionId != 0L) {
+                chatRepo.addMessage(message.sessionId, message)
+                dbMutationRev++
+                true
+            } else false
+        } catch (t: Throwable) {
+            LogSystem.error("aibox.ui.chat", "ChatVM: update msg failed", t)
+            false
         }
     }
 
@@ -1621,9 +1854,11 @@ class ChatViewModel : ViewModel() {
      * 消息落库后回填 id，后续编辑 / 切换版本才能 update 到同一行。
      * 同时匹配 content，降低「同一毫秒、同一角色连发两条」时回填错行的概率。
      * 只回填第一条匹配的 id=0 消息，避免两条消息被赋成同一个数据库 id。
+     * 只对正在查看的会话生效，避免把别的会话的 id 回填到当前界面。
      */
-    private fun setPersistedId(ts: Long, role: String, content: String, id: Long) {
+    private fun setPersistedId(sid: Long, ts: Long, role: String, content: String, id: Long) {
         if (id <= 0) return
+        if (_ui.value.sessionId != sid) return
         var filled = false
         _ui.value = _ui.value.copy(
             messages = _ui.value.messages.map { m ->
