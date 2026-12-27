@@ -17,4 +17,6 @@ dependencyResolutionManagement {
 rootProject.name = "AIBox"
 include(":app")
 include(":plugin-api")
+include(":ui-design")
+project(":ui-design").projectDir = file("core/ui-design")
 

@@ -509,7 +509,8 @@ private fun EnginePlateCard(
 ) {
     val container = AIBoxApp.instance.container
     val stats by container.inferenceEngine.stats.collectAsStateWithLifecycle()
-    val matched = fallbackModel?.takeIf { it.name == modelLabel } ?: fallbackModel
+    // 严格按名称匹配：云端模型（如 deepseek-flash）不应借用本地模型的量化/参数量读数
+    val matched = fallbackModel?.takeIf { it.name == modelLabel }
     val running = stats.tokensPerSecond > 0.05f
     DsGroupCard(modifier = Modifier.clickable(onClick = onClick)) {
         Column(
@@ -542,13 +543,22 @@ private fun EnginePlateCard(
             Row(Modifier.fillMaxWidth()) {
                 val cols = listOf(
                     "参数" to (matched?.params ?: "—"),
-                    "量化" to (matched?.quant?.uppercase() ?: "—"),
+                    // 量化列只放短格式（W8A16），完整 QNN-W8A16 已经在右上徽章；
+                    // 否则连字符折行会把 "6" 掉到第二行，看起来像 "QNN-W8A1 待机"。
+                    "量化" to (matched?.quant?.uppercase()?.removePrefix("QNN-") ?: "—"),
                     "解码" to (if (running) "%.1f t/s".format(stats.tokensPerSecond) else "待机")
                 )
                 cols.forEach { (k, v) ->
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(k, style = MaterialTheme.typography.labelSmall, color = Colors.onSurfaceVariant)
-                        Text(v, style = MaterialTheme.typography.titleMedium, color = Colors.onSurface, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            v,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Colors.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
