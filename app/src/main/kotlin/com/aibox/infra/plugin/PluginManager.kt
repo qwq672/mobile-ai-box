@@ -69,6 +69,9 @@ class PluginManager(
 
     /** 已启用的插件句柄，按 packageName 索引。 */
     private val plugins = mutableMapOf<String, PluginHandle>()
+    // 跨应用 bindService 被系统拦截（如荣耀 MagicOS 关联启动限制）时，5 分钟内不重复盲试，
+    // 避免每次 sync 都刷一串「action 与显式组件都失败」的警告与 IPC 空跑。
+    private val autoEnableCooldownUntil = mutableMapOf<String, Long>()
 
     /** 状态持久化。 */
     private val pluginStore = PluginStore(context)
@@ -561,14 +564,32 @@ class PluginManager(
             logTag,
             "syncInstalledBackendPlugins: discovered=${discovered.map { it.packageName }} active=${listActive()}"
         )
+        val nowMs = System.currentTimeMillis()
         for (info in discovered) {
             if (isActive(info.packageName)) continue
+            val cooldownUntil = synchronized(autoEnableCooldownUntil) {
+                autoEnableCooldownUntil[info.packageName] ?: 0L
+            }
+            if (nowMs < cooldownUntil) continue
             when (val r = enablePlugin(info.packageName)) {
-                is Outcome.Success -> LogSystem.info(logTag, "auto-enabled plugin: ${info.packageName}")
-                is Outcome.Failure -> LogSystem.warn(
-                    logTag,
-                    "auto-enable plugin failed: ${info.packageName}: ${r.reason}"
-                )
+                is Outcome.Success -> {
+                    synchronized(autoEnableCooldownUntil) { autoEnableCooldownUntil.remove(info.packageName) }
+                    LogSystem.info(logTag, "auto-enabled plugin: ${info.packageName}")
+                }
+                is Outcome.Failure -> {
+                    val reason = r.reason
+                    val blockedByOem = reason.contains("returned false")
+                    if (blockedByOem) {
+                        synchronized(autoEnableCooldownUntil) {
+                            autoEnableCooldownUntil[info.packageName] = nowMs + 5 * 60 * 1000L
+                        }
+                    }
+                    LogSystem.warn(
+                        logTag,
+                        "auto-enable plugin failed: ${info.packageName}: ${reason}" +
+                            if (blockedByOem) "（若设备拦截了跨应用关联启动，请在系统设置允许该插件的自启动/关联启动；5 分钟后重试）" else ""
+                    )
+                }
             }
         }
         return listActive()

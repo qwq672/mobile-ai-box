@@ -145,9 +145,9 @@ using SystemContextFreeFn = ErrorHandle (*)(SystemContextHandle sysCtx);
 
 // Offsets inside QnnInterface_t / QnnSystemInterface_t (verified by static_asserts
 // against QAIRT 2.51 headers at build-verification time).
-constexpr size_t kInterfaceFnsOffset = 40;      // v2_XX function table pointer
+constexpr size_t kInterfaceFnsOffset = 40;      // 内联 v2_XX 函数表起始偏移（按值内嵌在 QnnInterface_t 中，非指针！直接 p+40 取地址）
 constexpr size_t kInterfaceApiVersionOffset = 16;
-constexpr size_t kSystemFnsOffset = 32;         // v1_XX function table pointer
+constexpr size_t kSystemFnsOffset = 32;         // 内联 v1_XX 函数表起始偏移（按值内嵌在 QnnSystemInterface_t 中，非指针！直接 p+32 取地址）
 
 // Offsets inside QnnInterface_ImplementationV2_XX_t (stable early members).
 constexpr size_t kFnBackendCreate = 8;

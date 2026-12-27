@@ -473,8 +473,10 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
     std::string key = runtimeDir + "|" + std::to_string(archVer);
     auto it = g_rtCache.find(key);
     std::shared_ptr<RuntimeApi> rt;
+    bool isNewRt = false;
     if (it != g_rtCache.end()) rt = it->second;
-    else { rt = std::make_shared<RuntimeApi>(); g_rtCache[key] = rt; }
+    // 不在字段填充前放入缓存：加载失败返回 nullptr 时不得留下半成品 RuntimeApi 污染后续调用
+    else { rt = std::make_shared<RuntimeApi>(); isNewRt = true; }
 
     if (!rt->hSys) {
         rt->hSys = dlopenFull(runtimeDir + "/libQnnSystem.so", RTLD_NOW | RTLD_GLOBAL, &err);
@@ -486,7 +488,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                 for (uint32_t i = 0; i < count; ++i) {
                     const char* p = (const char*)providers[i];
                     if (!p) continue;
-                    const void* table = *(const void* const*)(p + aq::kSystemFnsOffset);
+                    const void* table = p + aq::kSystemFnsOffset;  // 函数表按值内嵌在结构体内，这里直接取内联地址，不能再解引用
                     if (!table) continue;
                     auto c = fnAt<aq::SystemContextCreateFn>(table, aq::kSysFnSystemContextCreate);
                     auto g = fnAt<aq::SystemContextGetMetaDataFn>(table, aq::kSysFnSystemContextGetMetaData);
@@ -498,7 +500,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
         if (!rt->sysCreate) { err = "libQnnSystem.so 未找到可用 SystemContext 接口"; return nullptr; }
     }
 
-    if (!needHtp && !needGenie) return rt;
+    if (!needHtp && !needGenie) { if (isNewRt) g_rtCache[key] = rt; return rt; }
 
     if (!rt->hHtp) {
         mergeEnvPath("ADSP_LIBRARY_PATH", {skelDir});
@@ -527,7 +529,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     if (!p) continue;
                     const aq::ApiVersion* api = reinterpret_cast<const aq::ApiVersion*>(p + aq::kInterfaceApiVersionOffset);
                     if (api->coreApiVersion.major != 2) continue;
-                    const void* table = *(const void* const*)(p + aq::kInterfaceFnsOffset);
+                    const void* table = p + aq::kInterfaceFnsOffset;  // 函数表按值内嵌在 QnnInterface_t 内（sizeof 640B），直接取 p+40 而非 *(p+40)
                     if (!table) continue;
                     rt->backendCreate = fnAt<aq::BackendCreateFn>(table, aq::kFnBackendCreate);
                     rt->backendFree = fnAt<aq::BackendFreeFn>(table, aq::kFnBackendFree);
@@ -573,6 +575,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
             return nullptr;
         }
     }
+    if (isNewRt) g_rtCache[key] = rt;
     return rt;
 }
 

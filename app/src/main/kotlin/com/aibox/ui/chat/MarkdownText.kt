@@ -81,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.AnnotatedString
@@ -696,8 +697,10 @@ private fun MdTable(block: MdBlock.Table, onAskTerm: (String, String) -> Unit = 
 
     // 表格横滑策略：按每列最长单元格估算理想宽度，总宽超过可用宽度才横滑；
     // 窄表按可用宽度均分、自动换行，不牺牲阅读体验；宽表/长内容则可横向滑动看更多列。
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val availW = maxWidth
+    // 不再使用 BoxWithConstraints（它是 SubcomposeLayout）：若父链索取 intrinsic 测量会直接抛异常。
+    // 用配置宽度减去聊天页左右边距估算可用宽度，首帧即可确定且零 SubcomposeLayout。
+    Column(Modifier.fillMaxWidth()) {
+        val availW = LocalConfiguration.current.screenWidthDp.dp - 56.dp
         val colWidths = (0 until cols).map { c ->
             val longest = maxOf(
                 block.header.getOrElse(c) { "" }.length,
