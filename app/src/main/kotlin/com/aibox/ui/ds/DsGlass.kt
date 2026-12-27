@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.aibox.ui.theme.GLASS_DEEP
 import com.aibox.ui.theme.GLASS_OFF
+import com.aibox.ui.theme.GLASS_STANDARD
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
