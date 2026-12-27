@@ -916,6 +916,7 @@ class ModelsViewModel : ViewModel() {
                         val lastAtt = atts.optJSONObject(atts.length() - 1)
                         val lt = lastAtt?.optString("htpLogs", "").orEmpty()
                         if (lt.isNotBlank()) pretty.append("  最后一次尝试的 HTP 日志：\n").append(lt.take(3500)).append("\n")
+                    }
                 } else {
                     pretty.append("  加载路径：").append(b0.optString("usedMode")).append("\n")
                     pretty.append("  大小：").append(b0.optLong("sizeMb")).append(" MiB，加载耗时 ").append(b0.optLong("loadMs"))
