@@ -39,14 +39,16 @@ fun Modifier.homeBackdrop(): Modifier = composed {
         val ridge: Color
         val ridgeLine: Color
         if (isDark) {
-            baseTop = Color(0xFF1B191A)
-            baseMid = Color(0xFF151415)
-            baseBottom = Color(0xFF111111)
-            warm = Color(0xFFFF8A5C).copy(alpha = 0.13f)
-            warmFade = Color(0xFFC94F6D).copy(alpha = 0.055f)
-            cool = Color(0xFF6E829E).copy(alpha = 0.06f)
-            ridge = Color(0xFFFFB094).copy(alpha = 0.038f)
-            ridgeLine = Color(0xFFFFB094).copy(alpha = 0.14f)
+            // 深色纸感应是安静的中性暖炭，而非粉棕晚霞：
+            // 大幅降低暖光与粉色余温，弧线只留极淡纹理
+            baseTop = Color(0xFF181715)
+            baseMid = Color(0xFF141312)
+            baseBottom = Color(0xFF121110)
+            warm = Color(0xFFFF8A5C).copy(alpha = 0.04f)
+            warmFade = Color(0xFFC94F6D).copy(alpha = 0f)
+            cool = Color(0xFF6E829E).copy(alpha = 0.03f)
+            ridge = Color(0xFFFFB094).copy(alpha = 0.012f)
+            ridgeLine = Color(0xFFFFB094).copy(alpha = 0.045f)
         } else {
             baseTop = Color(0xFFFBF7F2)
             baseMid = Color(0xFFF5EFE9)

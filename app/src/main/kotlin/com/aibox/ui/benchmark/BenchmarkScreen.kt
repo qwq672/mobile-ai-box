@@ -20,7 +20,6 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -33,6 +32,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.graphics.Color
+import com.aibox.ds.DsChoiceChip
+import com.aibox.ds.DsChipGroup
+import com.aibox.ds.DsDropdownRow
+import com.aibox.ds.DsFormSection
+import com.aibox.ds.DsHint
 import com.aibox.ui.ds.dsProgressiveGlass
 import com.aibox.ui.theme.GLASS_OFF
 import com.aibox.ui.theme.LocalGlassMode
@@ -62,7 +66,6 @@ import com.aibox.data.db.BenchmarkResultEntity
 import com.aibox.ui.components.unified.SettingsListRenderer
 import com.aibox.ui.components.unified.UnifiedCard
 import com.aibox.ui.components.unified.UnifiedCardTone
-import com.aibox.ui.components.unified.UnifiedDropdown
 import com.aibox.ui.components.unified.UnifiedSection
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
@@ -152,7 +155,7 @@ fun BenchmarkScreen(
         ) {
             // ===== Section 1: 模型选择 =====
             item {
-                UnifiedSection(title = "模型选择", showTopDivider = false) {
+                DsFormSection(title = "模型选择") {
                     ModelSelectionField(
                         models = ui.models,
                         selectedPath = ui.selectedModelPath,
@@ -163,27 +166,17 @@ fun BenchmarkScreen(
 
             // ===== Section 2: 后端选择（多选） =====
             item {
-                UnifiedSection(title = "后端选择（多选）") {
+                DsFormSection(title = "后端选择（多选）") {
                     if (ui.backends.isEmpty()) {
-                        Text(
-                            text = "尚未注册任何 V2 后端。请先在设置页启用插件，或等待内置 V2 适配器。",
-                            style = Type.bodyMedium,
-                            color = Colors.onSurfaceVariant,
-                            modifier = Modifier.padding(DesignTokens.spacing16)
-                        )
+                        DsHint("尚未注册任何 V2 后端。请先在设置页启用插件。")
                     } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = DesignTokens.spacing16),
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-                        ) {
+                        DsChipGroup {
                             ui.backends.forEach { desc ->
                                 val name = desc.getName()
-                                FilterChip(
+                                DsChoiceChip(
+                                    text = desc.getDisplayName(),
                                     selected = name in ui.selectedBackendNames,
-                                    onClick = { vm.toggleBackend(name) },
-                                    label = { Text(desc.getDisplayName()) }
+                                    onClick = { vm.toggleBackend(name) }
                                 )
                             }
                         }
@@ -193,32 +186,8 @@ fun BenchmarkScreen(
 
             // ===== Section 2.5: 模式切换（基础 / 高级） =====
             item {
-                UnifiedSection(title = "测试模式") {
-                    Text(
-                        text = "基础：跑一次看汇总数字，结果存入历史。高级：边推理边采样，绘制 6 条性能曲线并给出波动统计（耗时更长）。",
-                        style = Type.bodySmall,
-                        color = Colors.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = DesignTokens.spacing16, vertical = DesignTokens.spacing4)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.spacing16),
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-                    ) {
-                        FilterChip(
-                            selected = ui.mode == BenchmarkMode.BASIC,
-                            onClick = { vm.setMode(BenchmarkMode.BASIC) },
-                            enabled = !ui.running,
-                            label = { Text("基础") },
-                        )
-                        FilterChip(
-                            selected = ui.mode == BenchmarkMode.ADVANCED,
-                            onClick = { vm.setMode(BenchmarkMode.ADVANCED) },
-                            enabled = !ui.running,
-                            label = { Text("高级 · 6 曲线") },
-                        )
-                    }
+                DsFormSection(title = "测试模式") {
+                    DsChoiceGroupModes(ui, vm)
                 }
             }
 
@@ -361,24 +330,40 @@ fun BenchmarkScreen(
 // ============== 子组件 ==============
 
 @Composable
+private fun DsChoiceGroupModes(
+    ui: BenchmarkViewModel.UiState,
+    vm: BenchmarkViewModel
+) {
+    DsChipGroup {
+        DsChoiceChip(
+            text = "基础",
+            selected = ui.mode == BenchmarkMode.BASIC,
+            onClick = { vm.setMode(BenchmarkMode.BASIC) },
+            enabled = !ui.running
+        )
+        DsChoiceChip(
+            text = "高级 · 6 曲线",
+            selected = ui.mode == BenchmarkMode.ADVANCED,
+            onClick = { vm.setMode(BenchmarkMode.ADVANCED) },
+            enabled = !ui.running
+        )
+    }
+}
+
+@Composable
 private fun ModelSelectionField(
     models: List<com.aibox.data.model.ModelInfo>,
     selectedPath: String?,
     onSelect: (String?) -> Unit
 ) {
-    val options = models.map { SettingOption(value = it.filePath, label = "${it.name} (${it.sizeMb}MB)") }
-    val field = SettingField(
-        key = "benchmark.model",
-        type = FieldType.DROPDOWN,
+    val labels = models.map { "${it.name} (${it.sizeMb}MB)" }
+    val idx = models.indexOfFirst { it.filePath == selectedPath }
+    DsDropdownRow(
         title = "模型文件",
-        description = "选择要跑基准测试的模型（来自「模型」页已下载列表）",
-        defaultValue = "",
-        options = options
-    )
-    UnifiedDropdown(
-        field = field,
-        value = selectedPath ?: "",
-        onValueChange = { v -> onSelect(v.ifBlank { null }) }
+        subtitle = "来自「模型」页已下载列表",
+        options = labels,
+        selectedIndex = idx,
+        onSelect = { i -> models.getOrNull(i)?.let { onSelect(it.filePath) } }
     )
 }
 
