@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.aibox.ui.theme.squircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Image
@@ -57,11 +57,13 @@ fun ImageThumbGrid(
     if (paths.isEmpty()) return
     var previewPath by remember { mutableStateOf<String?>(null) }
 
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
+    // 缩略图数量很少（通常 <=9），用普通 Row + horizontalScroll 即可，
+    // 避免在 LazyColumn 消息项里嵌套 LazyRow（SubcomposeLayout）引发 intrinsic 测量崩溃。
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(paths) { path ->
+        paths.forEach { path ->
             val index = paths.indexOf(path)
             val credit = credits.getOrNull(index).orEmpty()
             Column(horizontalAlignment = Alignment.Start) {
