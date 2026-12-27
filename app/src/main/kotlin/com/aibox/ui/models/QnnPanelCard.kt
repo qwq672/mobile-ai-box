@@ -271,19 +271,23 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 OutlinedButton(
                     onClick = { pickInspectBins.launch(arrayOf("*/*")) },
                     enabled = !qnn.busy,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("查看 .bin 图签名", style = MaterialTheme.typography.labelMedium)
+                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("查看图签名", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
                 if (qnn.targetModelPath != null) {
                     OutlinedButton(
                         onClick = { vm.qnnInspectBundle(qnn.targetModelPath!!) },
                         enabled = !qnn.busy,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
-                        Text("已导入模型签名", style = MaterialTheme.typography.labelMedium)
+                        Text("已导入模型签名", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 }
             }

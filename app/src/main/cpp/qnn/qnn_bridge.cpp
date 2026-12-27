@@ -404,6 +404,11 @@ struct RuntimeApi {
     aq::SignalFreeFn signalFree = nullptr;
     aq::ErrorGetVerboseMessageFn errorVerbose = nullptr;
     aq::ErrorFreeVerboseMessageFn errorFreeVerbose = nullptr;
+    aq::DeviceCreateFn deviceCreate = nullptr;
+    aq::DeviceFreeFn deviceFree = nullptr;
+    aq::LogCreateFn logCreate = nullptr;
+    aq::LogFreeFn logFree = nullptr;
+    aq::LogHandle logH = nullptr;
 
     // QNN System interface fn pointers
     aq::SystemContextCreateFn sysCreate = nullptr;
@@ -426,6 +431,43 @@ std::string qnnErrText(RuntimeApi* rt, aq::ErrorHandle e) {
         }
     }
     return "QNN error code=" + std::to_string(e);
+}
+
+std::mutex g_htpLogMutex;
+std::deque<std::string> g_htpLogs;
+
+void qnnHtpLogCallback(const char* fmt, int32_t level, uint64_t /*ts*/, va_list args) {
+    char buf[1024];
+    va_list copy1;
+    va_copy(copy1, args);
+    int n = vsnprintf(buf, sizeof(buf), fmt ? fmt : "", copy1);
+    va_end(copy1);
+    if (n < 0) return;
+    __android_log_print(level <= 1 ? ANDROID_LOG_ERROR : (level == 2 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO),
+                        "AIBoxQnnHtp", "%s", buf);
+    buf[sizeof(buf) - 1] = '\0';
+    std::lock_guard<std::mutex> lk(g_htpLogMutex);
+    if (g_htpLogs.size() >= 240) g_htpLogs.pop_front();
+    g_htpLogs.emplace_back(buf);
+}
+
+void htpLogClear() {
+    std::lock_guard<std::mutex> lk(g_htpLogMutex);
+    g_htpLogs.clear();
+}
+
+std::string htpLogTail(int maxLines = 10) {
+    std::lock_guard<std::mutex> lk(g_htpLogMutex);
+    std::string out;
+    int start = std::max(0, (int)g_htpLogs.size() - maxLines);
+    for (size_t i = (size_t)start; i < g_htpLogs.size(); ++i) {
+        if (!out.empty()) out += "\n";
+        std::string line = g_htpLogs[i];
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (line.size() > 260) line = line.substr(0, 260) + "...";
+        out += line;
+    }
+    return out;
 }
 
 template <typename T>
@@ -542,6 +584,10 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     rt->signalFree = fnAt<aq::SignalFreeFn>(table, aq::kFnSignalFree);
                     rt->errorVerbose = fnAt<aq::ErrorGetVerboseMessageFn>(table, aq::kFnErrorGetVerboseMessage);
                     rt->errorFreeVerbose = fnAt<aq::ErrorFreeVerboseMessageFn>(table, aq::kFnErrorFreeVerboseMessage);
+                    rt->deviceCreate = fnAt<aq::DeviceCreateFn>(table, aq::kFnDeviceCreate);
+                    rt->deviceFree = fnAt<aq::DeviceFreeFn>(table, aq::kFnDeviceFree);
+                    rt->logCreate = fnAt<aq::LogCreateFn>(table, aq::kFnLogCreate);
+                    rt->logFree = fnAt<aq::LogFreeFn>(table, aq::kFnLogFree);
                     break;
                 }
             }
@@ -551,6 +597,12 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
             return nullptr;
         }
         if (!stubErr.empty()) rt->loadNotes += "stub预载告警: " + stubErr + "; ";
+    }
+
+    if (rt->hHtp && rt->logCreate && !rt->logH) {
+        if (rt->logCreate(reinterpret_cast<void*>(qnnHtpLogCallback), aq::kLogLevelWarn, &rt->logH) != aq::kSuccess) {
+            rt->logH = nullptr;
+        }
     }
 
     if (needGenie && !rt->hGenie) {
@@ -969,10 +1021,123 @@ struct GraphInst {
     int blockLen = 1, vocabSize = 0;
 };
 
+struct ContextOpenOut {
+    aq::ContextHandle context = nullptr;
+    aq::DeviceHandle device = nullptr;  // owned by caller only when non-null (created via deviceCreate)
+    std::string usedMode;
+    std::string attemptsJson = "[]";
+};
+
+// Try explicit unsigned-PD device / default device handle / null device combined with
+// high-priority vs default context config. Some devices reject QNN_PRIORITY_HIGH or implicit
+// device config for unsigned AOT binaries with QNN_DEVICE_ERROR_INVALID_CONFIG (14001).
+bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* binAddr, uint64_t binSize,
+                        bool weightSharing, ContextOpenOut& out, std::string& err) {
+    struct Cand { const char* label; int devMode; bool usePrio; };
+    const Cand cands[] = {
+        {"unsignedPdCustom+prio", 0, true},
+        {"unsignedPdCustom+defaultCfg", 0, false},
+        {"defaultDeviceHandle+defaultCfg", 1, false},
+        {"nullDevice+defaultCfg", 2, false},
+        {"defaultDeviceHandle+prio", 1, true},
+        {"nullDevice+prio", 2, true},
+    };
+    std::string attemptsJson = "[";
+    bool firstJson = true;
+    std::string brief;
+    std::string lastLogs;
+
+    for (const auto& c : cands) {
+        htpLogClear();
+        std::string devErr;
+        aq::DeviceHandle dev = nullptr;
+        bool haveOwnedDev = false;
+
+        if (c.devMode == 0) {
+            if (rt->deviceCreate) {
+                aq::HtpSignedPdCustomConfig htpDc{};
+                htpDc.option = aq::kHtpDeviceOptionSignedPd;
+                htpDc.deviceId = 0;
+                htpDc.useSignedPd = 0;
+                aq::DeviceConfig dc{};
+                dc.option = aq::kDeviceConfigOptionCustom;
+                dc.customConfig = &htpDc;
+                const void* dcArr[2] = {&dc, nullptr};
+                aq::ErrorHandle de = rt->deviceCreate(rt->logH, dcArr, &dev);
+                if (de == aq::kSuccess && dev) haveOwnedDev = true;
+                else { devErr = "deviceCreate(unsignedPD): " + qnnErrText(rt, de); dev = nullptr; }
+            } else devErr = "deviceCreate 符号不可用";
+        } else if (c.devMode == 1) {
+            if (rt->deviceCreate) {
+                aq::ErrorHandle de = rt->deviceCreate(rt->logH, nullptr, &dev);
+                if (de == aq::kSuccess && dev) haveOwnedDev = true;
+                else { devErr = "deviceCreate(default): " + qnnErrText(rt, de); dev = nullptr; }
+            } else devErr = "deviceCreate 符号不可用";
+        }
+
+        if (!devErr.empty()) {
+            std::string lt = htpLogTail(6);
+            if (!firstJson) attemptsJson += ",";
+            firstJson = false;
+            attemptsJson += "{\"mode\":" + jesc(c.label) + ",\"ok\":false,\"stage\":\"deviceCreate\",\"error\":" + jesc(devErr) + ",\"htpLogs\":" + jesc(lt) + "}";
+            if (!brief.empty()) brief += "\n";
+            brief += std::string(c.label) + " deviceCreate 失败: " + devErr;
+            continue;
+        }
+
+        aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
+        aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
+        ws.weightSharingEnabled = weightSharing ? 1 : 0;
+        aq::ContextConfig wsWrap{}; wsWrap.option = 0; wsWrap.customConfig = &ws;
+        const void* cfgArr[3] = {nullptr, nullptr, nullptr};
+        int nCfg = 0;
+        if (c.usePrio) cfgArr[nCfg++] = &prio;
+        if (ws.weightSharingEnabled) cfgArr[nCfg++] = &wsWrap;
+        cfgArr[nCfg] = nullptr;
+
+        aq::ContextHandle ctx = nullptr;
+        aq::ErrorHandle ce = rt->contextCreateFromBinary(backend, c.devMode == 2 ? nullptr : dev,
+                                                         cfgArr, binAddr, (aq::ContextBinarySize)binSize,
+                                                         &ctx, nullptr);
+        std::string lt = htpLogTail(10);
+        if (ce == aq::kSuccess && ctx) {
+            if (!firstJson) attemptsJson += ",";
+            firstJson = false;
+            attemptsJson += "{\"mode\":" + jesc(c.label) + ",\"ok\":true}";
+            attemptsJson += "]";
+            out.context = ctx;
+            out.device = haveOwnedDev ? dev : nullptr;
+            out.usedMode = c.label;
+            out.attemptsJson = attemptsJson;
+            AQ_LOGI("QNN contextCreateFromBinary ok via %s (dev=%p)", c.label, (void*)out.device);
+            return true;
+        }
+
+        if (ctx && rt->contextFree) rt->contextFree(ctx, nullptr);
+        if (haveOwnedDev && dev && rt->deviceFree) rt->deviceFree(dev);
+        std::string msg = qnnErrText(rt, ce);
+        if (!firstJson) attemptsJson += ",";
+        firstJson = false;
+        attemptsJson += "{\"mode\":" + jesc(c.label) + ",\"ok\":false,\"stage\":\"contextCreateFromBinary\",\"error\":" +
+                        jesc(msg) + ",\"htpLogs\":" + jesc(lt) + "}";
+        if (!brief.empty()) brief += "\n";
+        std::string shortMsg = msg.size() > 180 ? msg.substr(0, 180) + "..." : msg;
+        brief += std::string(c.label) + ": " + shortMsg;
+        lastLogs = lt;
+    }
+
+    attemptsJson += "]";
+    out.attemptsJson = attemptsJson;
+    if (!lastLogs.empty()) brief += "\n最后尝试的 HTP 日志:\n" + lastLogs;
+    err = brief;
+    return false;
+}
+
 struct GraphRunner : EngineBase {
     std::shared_ptr<RuntimeApi> rt;
     aq::BackendHandle backend = nullptr;
     aq::ContextHandle context = nullptr;
+    aq::DeviceHandle deviceH = nullptr;
     aq::SignalHandle signalH = nullptr;
     MappedFile binFile;
     MappedFile embedFile;
@@ -1017,6 +1182,7 @@ struct GraphRunner : EngineBase {
 
     void releaseResources() override {
         if (context && rt && rt->contextFree) { rt->contextFree(context, nullptr); context = nullptr; }
+        if (deviceH && rt && rt->deviceFree) { rt->deviceFree(deviceH); deviceH = nullptr; }
         destroySignal();
         if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
         binFile.closeAll();
@@ -1135,27 +1301,24 @@ struct GraphRunner : EngineBase {
         if (infos.empty()) { err = "context binary 中没有图"; return false; }
 
         // Context config: high priority (+ optional weight sharing)
-        aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
-        aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
-        ws.weightSharingEnabled = cfg["weightSharing"].boolean(false) ? 1 : 0;
-        const void* cfgArr[3] = {nullptr, nullptr, nullptr};
-        cfgArr[0] = &prio;
-        int nCfg = 1;
-        if (cfg["weightSharing"].boolean(false)) { cfgArr[nCfg++] = &ws; }
-        cfgArr[nCfg] = nullptr;
-
-        if (rt->backendCreate(nullptr, nullptr, &backend) != aq::kSuccess || !backend) {
-            err = "QnnBackend_create 失败（HTP 后端初始化失败，请检查 libQnnHtpVXXStub 与 ADSP_LIBRARY_PATH）";
+        htpLogClear();
+        aq::ErrorHandle be = rt->backendCreate(rt->logH, nullptr, &backend);
+        if (be != aq::kSuccess || !backend) {
+            err = "QnnBackend_create 失败: " + qnnErrText(rt.get(), be) + "\nHTP 日志:\n" + htpLogTail(8) +
+                  "\nADSP_LIBRARY_PATH=" + (getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "");
             return false;
         }
 
-        aq::ErrorHandle e = rt->contextCreateFromBinary(backend, nullptr, cfgArr, binFile.addr,
-                                                        (aq::ContextBinarySize)binFile.size, &context, nullptr);
-        if (e != aq::kSuccess || !context) {
-            err = "contextCreateFromBinary 失败: " + qnnErrText(rt.get(), e);
+        ContextOpenOut co;
+        std::string openErr;
+        if (!openHtpContextAuto(rt.get(), backend, binFile.addr, (uint64_t)binFile.size,
+                                cfg["weightSharing"].boolean(false), co, openErr)) {
+            err = "contextCreateFromBinary 失败:\n" + openErr;
             releaseResources();
             return false;
         }
+        context = co.context;
+        deviceH = co.device;
 
         for (const auto& rg : infos) {
             auto gi = std::make_unique<GraphInst>();
@@ -1576,6 +1739,7 @@ struct PStage {
     std::string binName;
     std::string role = "seg";  // embed | seg | head
     aq::ContextHandle context = nullptr;
+    aq::DeviceHandle deviceH = nullptr;
     std::vector<std::unique_ptr<GraphInst>> graphs;
     std::vector<std::unique_ptr<PWorkGraph>> works;
     int prefillIdx = 0, decodeIdx = 0;
@@ -1655,6 +1819,7 @@ struct PipelineRunner : EngineBase {
             for (auto& g : s->graphs) g->handle = nullptr;
             if (s->context && rt && rt->contextFree) rt->contextFree(s->context, nullptr);
             s->context = nullptr;
+            if (s->deviceH && rt && rt->deviceFree) { rt->deviceFree(s->deviceH); s->deviceH = nullptr; }
             s->mapped.reset();
         }
         stages.clear();
@@ -1784,15 +1949,25 @@ struct PipelineRunner : EngineBase {
             for (const auto& kv : cfg["statePairs"].obj) cfgStatePairs[kv.first] = kv.second.str();
         if (cfg["roles"].type == Json::OBJ)
             for (const auto& kv : cfg["roles"].obj) cfgRoles[kv.first] = lowerStr(kv.second.str());
+        std::vector<std::string> cfgBinNames;
+        if (cfg["binNames"].type == Json::ARR) {
+            for (const auto& x : cfg["binNames"].arr) if (x.type == Json::STR) cfgBinNames.push_back(x.s);
+        }
 
-        if (rt->backendCreate(nullptr, nullptr, &backend) != aq::kSuccess || !backend) {
-            err = "QnnBackend_create 失败（HTP 后端初始化失败，请检查 libQnnHtpVXXStub 与 ADSP_LIBRARY_PATH）";
+        htpLogClear();
+        aq::ErrorHandle be = rt->backendCreate(rt->logH, nullptr, &backend);
+        if (be != aq::kSuccess || !backend) {
+            err = "QnnBackend_create 失败: " + qnnErrText(rt.get(), be) + "\nHTP 日志:\n" + htpLogTail(8) +
+                  "\nADSP_LIBRARY_PATH=" + (getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "");
             return false;
         }
 
-        for (const auto& binPath : binPaths) {
+        for (size_t binIdx = 0; binIdx < binPaths.size(); ++binIdx) {
+            const std::string& binPath = binPaths[binIdx];
             auto st = std::make_unique<PStage>();
-            st->binName = baseNameOf(binPath);
+            // 当 binPath 是 /proc/self/fd/N 时 baseName 只是 fd 号，必须用逻辑文件名判定 embed/seg/lm_head 角色
+            st->binName = (binIdx < cfgBinNames.size() && !cfgBinNames[binIdx].empty())
+                          ? cfgBinNames[binIdx] : baseNameOf(binPath);
             const std::string lb = lowerStr(st->binName);
             if (cfgRoles.count(st->binName)) st->role = cfgRoles[st->binName];
             else if (lb.find("lm_head") != std::string::npos || lb.find("lmhead") != std::string::npos) st->role = "head";
@@ -1805,23 +1980,17 @@ struct PipelineRunner : EngineBase {
             if (!readBinaryMetadata(rt.get(), *st->mapped, infos, err)) { releaseResources(); return false; }
             if (infos.empty()) { err = st->binName + " 中没有图"; releaseResources(); return false; }
 
-            aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
-            aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
-            ws.weightSharingEnabled = cfg["weightSharing"].boolean(false) ? 1 : 0;
-            const void* cfgArr[3] = {nullptr, nullptr, nullptr};
-            cfgArr[0] = &prio;
-            int nCfg = 1;
-            if (ws.weightSharingEnabled) cfgArr[nCfg++] = &ws;
-            cfgArr[nCfg] = nullptr;
-
-            aq::ErrorHandle e = rt->contextCreateFromBinary(backend, nullptr, cfgArr, st->mapped->addr,
-                                                            (aq::ContextBinarySize)st->mapped->size,
-                                                            &st->context, nullptr);
-            if (e != aq::kSuccess || !st->context) {
-                err = st->binName + " contextCreateFromBinary 失败: " + qnnErrText(rt.get(), e);
+            ContextOpenOut co;
+            std::string openErr;
+            if (!openHtpContextAuto(rt.get(), backend, st->mapped->addr, (uint64_t)st->mapped->size,
+                                    cfg["weightSharing"].boolean(false), co, openErr)) {
+                err = st->binName + " contextCreateFromBinary 失败:\n" + openErr;
                 releaseResources();
                 return false;
             }
+            st->context = co.context;
+            st->deviceH = co.device;
+            AQ_LOGI("QNN stage %s loaded via %s", st->binName.c_str(), co.usedMode.c_str());
 
             for (const auto& rg : infos) {
                 auto gi = std::make_unique<GraphInst>();
@@ -1829,6 +1998,7 @@ struct PipelineRunner : EngineBase {
                 aq::ErrorHandle ge = rt->graphRetrieve(st->context, rg.name.c_str(), &gi->handle);
                 if (ge != aq::kSuccess || !gi->handle) {
                     err = st->binName + " graphRetrieve(" + rg.name + ") 失败: " + qnnErrText(rt.get(), ge);
+                    stages.push_back(std::move(st));
                     releaseResources();
                     return false;
                 }
@@ -2448,20 +2618,19 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeHtpProbe(
             return jstr(env, "{\"ok\":false,\"stage\":\"interface\",\"error\":\"HTP 接口函数指针不完整（ensureRuntime 未完成 HTP 初始化）\"}");
         }
 
-        aq::ErrorHandle be = rt->backendCreate(nullptr, nullptr, &backend);
+        htpLogClear();
+        aq::ErrorHandle be = rt->backendCreate(rt->logH, nullptr, &backend);
         if (be != aq::kSuccess || !backend) {
             std::string msg = qnnErrText(rt.get(), be);
             std::string adsp = getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "";
             return jstr(env, "{\"ok\":false,\"stage\":\"backendCreate\",\"error\":" + jesc(msg) +
+                             ",\"htpLogs\":" + jesc(htpLogTail(16)) +
                              ",\"adspPath\":" + jesc(adsp) + "}");
         }
 
-        aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
-        const void* cfgArr[2] = {&prio, nullptr};
-
         std::string out = "{\"ok\":true,\"arch\":" + std::to_string(archVer) +
                           ",\"adspPath\":" + jesc(getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "") +
-                          ",\"bins\":[";
+                          ",\"loggerAttached\":" + (rt->logH ? "true" : "false") + ",\"bins\":[";
         for (size_t bi = 0; bi < bins.size(); ++bi) {
             if (bi) out += ",";
             const std::string& path = bins[bi];
@@ -2473,29 +2642,30 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeHtpProbe(
                 continue;
             }
             auto t0 = std::chrono::steady_clock::now();
-            aq::ContextHandle ctx = nullptr;
-            aq::ErrorHandle ce = rt->contextCreateFromBinary(backend, nullptr, cfgArr, mf.addr,
-                                                              (aq::ContextBinarySize)mf.size, &ctx, nullptr);
+            ContextOpenOut co;
+            std::string oErr;
+            bool ok = openHtpContextAuto(rt.get(), backend, mf.addr, (uint64_t)mf.size, false, co, oErr);
             auto t1 = std::chrono::steady_clock::now();
             long long loadMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            if (ce != aq::kSuccess || !ctx) {
-                std::string msg = qnnErrText(rt.get(), ce);
+            std::string attempts = co.attemptsJson.empty() ? "[]" : co.attemptsJson;
+            if (!ok) {
                 out += "\"ok\":false,\"stage\":\"contextCreateFromBinary\",\"loadMs\":" + std::to_string(loadMs) +
-                       ",\"error\":" + jesc(msg) + "}";
+                       ",\"error\":" + jesc(oErr) + ",\"attempts\":" + attempts + "}";
                 continue;
             }
 
             std::vector<RawGraphInfo> infos;
             std::string mdErr;
             bool mdOk = readBinaryMetadata(rt.get(), mf, infos, mdErr);
-            out += "\"ok\":true,\"sizeMb\":" + std::to_string((long long)(mf.size / (1024 * 1024))) +
+            out += "\"ok\":true,\"usedMode\":" + jesc(co.usedMode) + ",\"attempts\":" + attempts +
+                   ",\"sizeMb\":" + std::to_string((long long)(mf.size / (1024 * 1024))) +
                    ",\"loadMs\":" + std::to_string(loadMs) + ",\"graphs\":[";
 
             size_t retrievedOk = 0;
             for (size_t gi = 0; gi < infos.size(); ++gi) {
                 if (gi) out += ",";
                 aq::GraphHandle gh = nullptr;
-                aq::ErrorHandle ge = rt->graphRetrieve(ctx, infos[gi].name.c_str(), &gh);
+                aq::ErrorHandle ge = rt->graphRetrieve(co.context, infos[gi].name.c_str(), &gh);
                 bool gOk = (ge == aq::kSuccess && gh != nullptr);
                 if (gOk) retrievedOk++;
                 out += "{\"name\":" + jesc(infos[gi].name) +
@@ -2508,10 +2678,16 @@ Java_com_aibox_domain_inference_qnn_QnnNativeBridge_nativeHtpProbe(
             out += std::string("],\"allGraphsRetrieved\":") + ((mdOk && !infos.empty() && retrievedOk == infos.size()) ? "true" : "false");
 
             auto tf0 = std::chrono::steady_clock::now();
-            rt->contextFree(ctx, nullptr);
+            rt->contextFree(co.context, nullptr);
+            bool devFreed = true;
+            if (co.device) {
+                if (rt->deviceFree) devFreed = (rt->deviceFree(co.device) == aq::kSuccess);
+                else devFreed = false;
+            }
             auto tf1 = std::chrono::steady_clock::now();
             long long freeMs = std::chrono::duration_cast<std::chrono::milliseconds>(tf1 - tf0).count();
-            out += ",\"contextFreeMs\":" + std::to_string(freeMs) + "}";
+            out += ",\"contextFreeMs\":" + std::to_string(freeMs) +
+                   ",\"deviceFreed\":" + (devFreed ? "true" : "false") + "}";
         }
         out += "]";
         rt->backendFree(backend);

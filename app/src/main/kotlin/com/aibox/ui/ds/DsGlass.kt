@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
@@ -46,6 +48,7 @@ fun Modifier.dsProgressiveGlass(
     }
 
     this
+        .clip(RectangleShape)
         .aiboxBackdropGlass(
             state = state,
             tintColor = fallbackColor,

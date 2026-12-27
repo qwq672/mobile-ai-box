@@ -121,6 +121,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                     if (!gJson.has("contextMax")) gJson.put("contextMax", estimateContextSize(bundle, contextLength))
                     if (!gJson.has("padToken")) gJson.put("padToken", 248044)
                     if (!gJson.has("pipeline") && bundle.isPipelineLayout) gJson.put("pipeline", true)
+                    if (!gJson.has("binNames")) gJson.put("binNames", JSONArray(bundle.relNames))
                     val graphJson = gJson.toString()
                     val embedPath = resolveEmbeddingPath(bundle, modelJson)
                     return QnnNativeBridge.safeLoad(
