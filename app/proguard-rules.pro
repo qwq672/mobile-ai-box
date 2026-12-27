@@ -46,3 +46,8 @@
 # 保留 ViewModel，因为通过 viewModel() 反射创建
 -keep class * extends androidx.lifecycle.ViewModel { <init>(...); }
 -keep class * extends androidx.lifecycle.AndroidViewModel { <init>(...); }
+
+# 内测调试可读性：关闭名称混淆（保留代码压缩/优化），崩溃栈直接给出真实类名、方法名与行号
+-dontobfuscate
+-renamesourcefileattribute SourceFile
+-keepattributes SourceFile,LineNumberTable

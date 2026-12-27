@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -163,29 +165,34 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 FilledTonalButton(
                     onClick = { vm.qnnDownloadRuntime() },
                     enabled = !qnn.busy,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("在线下载运行时", style = MaterialTheme.typography.labelMedium)
+                    Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("下载运行时", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = { pickRuntimeZip.launch(arrayOf("*/*")) },
                     enabled = !qnn.busy,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("本地 ZIP 导入", style = MaterialTheme.typography.labelMedium)
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("导入 ZIP", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { pickRuntimeTree.launch(null) },
                     enabled = !qnn.busy,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("从 SDK 解压目录导入运行时", style = MaterialTheme.typography.labelMedium)
+                    Text("从 SDK 解压目录导入运行时", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
 
