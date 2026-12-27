@@ -610,16 +610,83 @@ class ModelsViewModel : ViewModel() {
                 val label = com.aibox.domain.inference.qnn.SafUtils.queryDisplayName(app, uri, "model_$idx.bin")
                 usedNames.add(label)
                 updateQnnProgress(10 + 80 * idx / uris.take(32).size, "解析 $label …")
-                val pfd = app.contentResolver.openFileDescriptor(uri, "r")
-                if (pfd == null) {
-                    perBinResults.add(label to "{\"ok\":false,\"error\":\"无法打开文件描述符\"}")
-                } else {
+
+                // ZIP 模型包不能直接当 context binary 喂给 QNN（否则报 30010 无效二进制）：
+                // 按 PK 魔数识别 zip，流式解出内部全部 .bin 分片到临时缓存目录逐个读取，最后清理。
+                var isZip = label.endsWith(".zip", ignoreCase = true)
+                if (!isZip) {
                     try {
-                        val fdPath = "/proc/self/fd/${pfd.fd}"
-                        val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(fdPath))
-                        perBinResults.add(label to raw)
+                        app.contentResolver.openInputStream(uri)?.use { ins ->
+                            val head = ByteArray(2)
+                            if (ins.read(head) == 2) {
+                                isZip = head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()
+                            }
+                        }
+                    } catch (_: Throwable) { }
+                }
+
+                if (isZip) {
+                    val tmpDir = java.io.File(app.cacheDir, "qnn_inspect_${System.nanoTime()}").apply { mkdirs() }
+                    try {
+                        val extracted = ArrayList<Pair<String, java.io.File>>()
+                        var totalBytes = 0L
+                        app.contentResolver.openInputStream(uri)?.use { rawIn ->
+                            java.util.zip.ZipInputStream(rawIn.buffered()).use { zin ->
+                                var entry = zin.nextEntry
+                                while (entry != null) {
+                                    val cleanName = entry.name
+                                    if (!entry.isDirectory &&
+                                        cleanName.endsWith(".bin", ignoreCase = true) &&
+                                        !cleanName.contains("__MACOSX")
+                                    ) {
+                                        val safeBase = java.io.File(cleanName).name
+                                        val outFile = java.io.File(tmpDir, "${extracted.size}_$safeBase")
+                                        val buf = ByteArray(256 * 1024)
+                                        java.io.FileOutputStream(outFile).use { fos ->
+                                            var r = zin.read(buf)
+                                            while (r > 0) {
+                                                fos.write(buf, 0, r)
+                                                totalBytes += r
+                                                if (totalBytes > 8L * 1024 * 1024 * 1024) {
+                                                    throw IllegalStateException("ZIP 内 .bin 解压总大小超过 8GB 上限")
+                                                }
+                                                r = zin.read(buf)
+                                            }
+                                        }
+                                        extracted.add(cleanName to outFile)
+                                    }
+                                    zin.closeEntry()
+                                    entry = zin.nextEntry
+                                }
+                            }
+                        } ?: throw IllegalStateException("无法打开 ZIP 输入流")
+
+                        if (extracted.isEmpty()) {
+                            perBinResults.add(label to "{\"ok\":false,\"error\":\"ZIP 内未找到 .bin context 二进制（仅支持 QNN context .bin 读取图签名）\"}")
+                        } else {
+                            extracted.forEach { (entryPath, f) ->
+                                val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(f.absolutePath))
+                                perBinResults.add("$label → $entryPath" to raw)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        val msg = org.json.JSONObject.quote(t.message ?: t.javaClass.simpleName)
+                        perBinResults.add(label to "{\"ok\":false,\"error\":$msg}")
                     } finally {
-                        pfd.close()
+                        tmpDir.deleteRecursively()
+                    }
+                } else {
+                    val pfd = app.contentResolver.openFileDescriptor(uri, "r")
+                    if (pfd == null) {
+                        perBinResults.add(label to "{\"ok\":false,\"error\":\"无法打开文件描述符\"}")
+                    } else {
+                        try {
+                            val fdPath = "/proc/self/fd/${pfd.fd}"
+                            val raw = QnnNativeBridge.safeInspect(runtimeDir, arrayOf(fdPath))
+                            perBinResults.add(label to raw)
+                        } finally {
+                            pfd.close()
+                        }
                     }
                 }
             }
