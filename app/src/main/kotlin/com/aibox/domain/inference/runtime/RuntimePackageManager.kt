@@ -90,7 +90,7 @@ class RuntimePackageManager(private val context: Context) {
             val md = MessageDigest.getInstance("SHA-256")
             client.newCall(Request.Builder().url(url.trim()).build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("下载失败 HTTP ${resp.code}")
-                val body = resp.body
+                val body = resp.body ?: throw IOException("下载响应体为空")
                 val total = body.contentLength().coerceAtLeast(0L)
                 body.byteStream().use { input ->
                     tmpFile.outputStream().use { output ->
