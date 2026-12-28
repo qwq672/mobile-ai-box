@@ -1,5 +1,7 @@
 package com.aibox.ui.modules
 
+import com.aibox.ui.ds.DsTopBar
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -75,7 +77,7 @@ fun ModulesScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
+            DsTopBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")

@@ -1,7 +1,6 @@
 package com.aibox.ui.ds
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -17,13 +16,13 @@ import com.aibox.ui.theme.aiboxBackdropGlass
 import dev.chrisbanes.haze.HazeState
 
 /**
- * Ds 经典高斯毛玻璃（顶栏 / 底部悬浮区专用）。
+ * Ds 渐进毛玻璃（顶栏 / 底部悬浮区专用）。
  *
- * 最终方案（自研 1:1 背板采样，见 ui/theme/BackdropBlur.kt）：
- * - 彻底离开 Haze 1.1.1 绘制路径（它在 Android 16 上存在 1/3 降采样导致"虚而不糊"，
- *   以及跨帧采样错位导致滑动闪烁的问题）；
- * - 原生 RenderEffect 高斯模糊 + 低透明度纸色蒙层（在模糊之上、文字之下）；
- * - 函数签名保持不变，5 个调用页面零改动。
+ * - 不再是均匀模糊玻璃板：顶栏上段（标题与按钮区）保持高模糊与不透明纸色蒙层，
+ *   底部一段 blur 与蒙层同步渐隐到 0，与下方清晰滚动内容自然衔接，因此去掉底边硬 hairline；
+ * - isTop=false 用于底部悬浮区，方向反转（靠近控件一侧最实，靠列表一侧渐隐）；
+ * - 采样偏移经 localPositionOf 计算并对齐整数物理像素（见 BackdropBlur.kt），抑制慢滑闪烁；
+ * - 自研 1:1 背板采样 + 原生 RenderEffect，blurLayer 每个玻璃控件实例独立、严格裁剪在自身矩形内。
  */
 fun Modifier.dsProgressiveGlass(
     state: HazeState,
@@ -43,7 +42,7 @@ fun Modifier.dsProgressiveGlass(
     }
     val scrimAlpha = when {
         mode == GLASS_DEEP -> if (isDark) 0.35f else 0.48f
-        isDark -> 0.48f
+        isDark -> 0.50f
         else -> 0.62f
     }
 
@@ -53,10 +52,8 @@ fun Modifier.dsProgressiveGlass(
             state = state,
             tintColor = fallbackColor,
             scrimAlpha = scrimAlpha,
-            blurRadiusDp = blurRadius
-        )
-        .border(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            blurRadiusDp = blurRadius,
+            progressive = true,
+            isTop = isTop
         )
 }

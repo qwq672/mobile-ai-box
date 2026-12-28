@@ -1,5 +1,7 @@
 package com.aibox.ui.audio
 
+import com.aibox.ui.ds.DsTopBar
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -34,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,7 +94,7 @@ fun AsrScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            DsTopBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")

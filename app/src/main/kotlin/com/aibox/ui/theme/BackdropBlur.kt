@@ -6,8 +6,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -95,11 +101,14 @@ fun Modifier.aiboxBackdropGlass(
     state: HazeState,
     tintColor: Color,
     scrimAlpha: Float,
-    blurRadiusDp: androidx.compose.ui.unit.Dp
+    blurRadiusDp: androidx.compose.ui.unit.Dp,
+    progressive: Boolean = false,
+    isTop: Boolean = true
 ): Modifier = composed {
     val cap = rememberBackdropCapture(state)
     val blurLayer = rememberGraphicsLayer()
     val holder = remember { GlassPosHolder() }
+    val layerPaint = remember { Paint().apply { color = Color.White; alpha = 1f; blendMode = BlendMode.SrcOver } }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val blurPx = with(density) { blurRadiusDp.toPx() }.coerceAtLeast(1f)
     val blurEffect = remember(blurPx) {
@@ -123,25 +132,69 @@ fun Modifier.aiboxBackdropGlass(
                     val w = size.width.roundToInt()
                     val h = size.height.roundToInt()
                     val pad = padPx
+                    val localOff = runCatching {
+                        val sc = cap.srcCoords
+                        val gc = holder.coords
+                        if (sc != null && gc != null) sc.localPositionOf(gc, Offset.Zero) else null
+                    }.getOrNull()
                     val sp = cap.srcCoords?.let { c -> runCatching { c.positionInWindow() }.getOrNull() }
                     val bp = holder.coords?.let { c -> runCatching { c.positionInWindow() }.getOrNull() }
                     val srcX = sp?.x ?: cap.srcX
                     val srcY = sp?.y ?: cap.srcY
-                    val dx = (bp?.x ?: srcX) - srcX
-                    val dy = (bp?.y ?: srcY) - srcY
+                    // 用 localPositionOf 消除外层 scale/offset（抽屉缩放、进场位移）对采样的干扰；
+                    // 偏移对齐到整数物理像素，消除慢速滑动时亚像素重采样导致的模糊光晕一明一暗闪烁。
+                    val dx = (localOff?.x ?: ((bp?.x ?: srcX) - srcX)).roundToInt()
+                    val dy = (localOff?.y ?: ((bp?.y ?: srcY) - srcY)).roundToInt()
 
                     blurLayer.renderEffect = blurEffect
+                    blurLayer.topLeft = IntOffset(-pad, -pad)
                     blurLayer.record(size = IntSize(w + pad * 2, h + pad * 2)) {
                         // 底纸色铺底，避免源边缘外透明像素混入模糊
                         drawRect(tintColor)
-                        translate(left = -dx + pad, top = -dy + pad) {
+                        translate(left = (-dx + pad).toFloat(), top = (-dy + pad).toFloat()) {
                             drawLayer(cap.sourceLayer)
                         }
                     }
-                    // record 之后设置绘制落点，配合外层 clipRect 保证只画在控件矩形内
-                    blurLayer.topLeft = IntOffset(-pad, -pad)
-                    drawLayer(blurLayer)
-                    drawRect(tintColor.copy(alpha = scrimAlpha))
+                    if (progressive) {
+                        // 渐进模糊：模糊层经垂直 alpha 渐变遮罩后与下方清晰内容自然衔接（控件外严格裁剪）
+                        val canvas = drawContext.canvas
+                        canvas.saveLayer(Rect(0f, 0f, size.width, size.height), layerPaint)
+                        drawLayer(blurLayer)
+                        val maskBrush = Brush.verticalGradient(
+                            colors = if (isTop) listOf(
+                                Color.Black, Color.Black.copy(alpha = 0.95f), Color.Black.copy(alpha = 0f)
+                            ) else listOf(
+                                Color.Black.copy(alpha = 0f), Color.Black.copy(alpha = 0.95f), Color.Black
+                            ),
+                            startY = 0f,
+                            endY = size.height
+                        )
+                        drawRect(
+                            brush = maskBrush,
+                            size = Size(size.width, size.height),
+                            blendMode = BlendMode.DstIn
+                        )
+                        canvas.restore()
+
+                        // 纸色蒙层同步渐隐，顶栏底部不留硬边界线
+                        val scrimBrush = Brush.verticalGradient(
+                            colors = if (isTop) listOf(
+                                tintColor.copy(alpha = scrimAlpha),
+                                tintColor.copy(alpha = scrimAlpha * 0.82f),
+                                tintColor.copy(alpha = 0f)
+                            ) else listOf(
+                                tintColor.copy(alpha = 0f),
+                                tintColor.copy(alpha = scrimAlpha * 0.82f),
+                                tintColor.copy(alpha = scrimAlpha)
+                            ),
+                            startY = 0f,
+                            endY = size.height
+                        )
+                        drawRect(brush = scrimBrush, size = Size(size.width, size.height))
+                    } else {
+                        drawLayer(blurLayer)
+                        drawRect(tintColor.copy(alpha = scrimAlpha))
+                    }
                 }
             } finally {
                 drawContext.canvas.restore()

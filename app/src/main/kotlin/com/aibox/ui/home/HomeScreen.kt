@@ -1,5 +1,7 @@
 package com.aibox.ui.home
 
+import com.aibox.ui.ds.DsTopBar
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
@@ -154,7 +155,7 @@ fun HomeScreen(
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            TopAppBar(
+            DsTopBar(
                 modifier = Modifier.dsProgressiveGlass(
                     state = hazeState,
                     fallbackColor = MaterialTheme.colorScheme.background,
