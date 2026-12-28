@@ -108,6 +108,11 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 val modelJson = modelQnnConfig(bundle)
                 maxNewTokensDefault = modelJson?.optInt("maxNewTokens", 1024)?.coerceIn(16, 32768) ?: 1024
                 val contextLength = config.contextLength.coerceIn(256, 131072)
+                val infoJson = findModelInfoJson(bundle)
+                val infoContextLen = infoJson?.optInt("context_length", 0) ?: 0
+                val effectiveContextMax = if (infoContextLen >= 256) infoContextLen else estimateContextSize(bundle, contextLength)
+                val outAliasesJson = buildOutputAliasesByGraph(infoJson)
+                val textCfgJson = findSmallJson(bundle, "text-config.json")
 
                 val binHandle = bundleMgr.openBinPaths(bundle)
                 activeBinHandle?.close()
@@ -118,8 +123,23 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 suspend fun tryLoad(m: String): Long {
                     val genieJson = if (m == "genie") buildGenieConfigJson(ctx, bundle, tokFile, config, contextLength, binHandle.paths) else ""
                     val gJson = modelJson?.let { JSONObject(it.toString()) } ?: JSONObject()
-                    if (!gJson.has("contextMax")) gJson.put("contextMax", estimateContextSize(bundle, contextLength))
+                    if (infoContextLen >= 256) gJson.put("contextMax", infoContextLen)
+                    else if (!gJson.has("contextMax")) gJson.put("contextMax", effectiveContextMax)
                     if (!gJson.has("padToken")) gJson.put("padToken", 248044)
+                    if (infoJson != null && infoJson.has("attention_mask_minimum")) {
+                        val minMask = infoJson.optDouble("attention_mask_minimum", -10000.0)
+                        if (!gJson.has("maskNegValue")) gJson.put("maskNegValue", minMask)
+                        if (!gJson.has("maskNegFp32Value")) gJson.put("maskNegFp32Value", minMask)
+                    }
+                    if (outAliasesJson.length() > 0 && !gJson.has("outputAliasesByGraph")) {
+                        gJson.put("outputAliasesByGraph", outAliasesJson)
+                    }
+                    val ropeTheta = textCfgJson?.optJSONObject("rope_parameters")?.optDouble("rope_theta", 0.0) ?: 0.0
+                    if (ropeTheta > 0.0 && !gJson.has("ropeTheta")) gJson.put("ropeTheta", ropeTheta)
+                    if (!gJson.has("stopIds")) {
+                        val sids = tok.stopIds().toList()
+                        if (sids.isNotEmpty()) gJson.put("stopIds", JSONArray(sids))
+                    }
                     if (!gJson.has("pipeline") && bundle.isPipelineLayout) gJson.put("pipeline", true)
                     if (!gJson.has("binNames")) gJson.put("binNames", JSONArray(bundle.relNames))
                     val graphJson = gJson.toString()
@@ -162,7 +182,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
 
                 handle = h
                 loaded = true
-                contextMax = estimateContextSize(bundle, contextLength)
+                contextMax = effectiveContextMax
                 lastContextUsed = 0
                 lastTokensPerSec = 0f
                 true
@@ -172,6 +192,41 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 false
             }
         }
+
+    private fun findSmallJson(bundle: QnnModelBundle.ResolvedModel, name: String): JSONObject? {
+        val direct = File(bundle.dir, name)
+        val f = if (direct.isFile) direct else {
+            bundle.dir.walkTopDown().maxDepth(3).firstOrNull { it.isFile && it.name == name }
+        } ?: return null
+        return runCatching { JSONObject(f.readText()) }.getOrNull()
+    }
+
+    private fun findModelInfoJson(bundle: QnnModelBundle.ResolvedModel): JSONObject? =
+        findSmallJson(bundle, "model-info.json")
+
+    /** model-info.json 中各图逻辑输出名到原生 output_N 的映射，反转为 graph -> (nativeOut -> logicalOut)。 */
+    private fun buildOutputAliasesByGraph(infoJson: JSONObject?): JSONObject {
+        val out = JSONObject()
+        val contexts = infoJson?.optJSONObject("contexts") ?: return out
+        val cKeys = contexts.keys()
+        while (cKeys.hasNext()) {
+            val ck = cKeys.next()
+            val graphs = contexts.optJSONObject(ck)?.optJSONObject("graphs") ?: continue
+            val gKeys = graphs.keys()
+            while (gKeys.hasNext()) {
+                val gk = gKeys.next()
+                val s2o = graphs.optJSONObject(gk)?.optJSONObject("source_to_native_output") ?: continue
+                val inv = out.optJSONObject(gk) ?: JSONObject().also { out.put(gk, it) }
+                val oKeys = s2o.keys()
+                while (oKeys.hasNext()) {
+                    val logical = oKeys.next()
+                    val native = s2o.optString(logical, "")
+                    if (native.isNotBlank() && logical.isNotBlank()) inv.put(native, logical)
+                }
+            }
+        }
+        return out
+    }
 
     private fun estimateContextSize(bundle: QnnModelBundle.ResolvedModel, fallback: Int): Int {
         var cl = 0
