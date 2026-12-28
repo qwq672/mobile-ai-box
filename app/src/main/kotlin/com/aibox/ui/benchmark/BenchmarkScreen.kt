@@ -1,5 +1,7 @@
 package com.aibox.ui.benchmark
 
+import com.aibox.ui.ds.DsTopBar
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,7 +31,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.graphics.Color
 import com.aibox.ds.DsChoiceChip
@@ -113,7 +114,7 @@ fun BenchmarkScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            DsTopBar(
                 modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {

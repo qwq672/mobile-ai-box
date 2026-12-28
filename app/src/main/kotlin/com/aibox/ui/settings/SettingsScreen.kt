@@ -1,5 +1,7 @@
 package com.aibox.ui.settings
 
+import com.aibox.ui.ds.DsTopBar
+
 import android.widget.Toast
 import android.Manifest
 import android.content.pm.PackageManager
@@ -91,7 +93,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import com.aibox.ui.ds.DsDivider
 import com.aibox.ui.ds.DsGroupCard
@@ -156,7 +157,9 @@ fun SettingsScreen(
     // 数据导入与导出（独立子页）
     onOpenDataManagement: () -> Unit = {},
     // P4-B：全局搜索入口（复用 SearchScreen，含设置项别名命中）
-    onOpenSearch: () -> Unit = {}
+    onOpenSearch: () -> Unit = {},
+    // 推理框架与按需运行库（.so 下载与安装）独立管理页
+    onOpenFrameworks: () -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val cfg = ui.config
@@ -177,7 +180,7 @@ fun SettingsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            DsTopBar(
                 modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
@@ -296,6 +299,12 @@ fun SettingsScreen(
                             title = "推理优化与电量",
                             icon = Icons.Outlined.Bolt,
                             onClick = onOpenOptimization
+                        )
+                        CardDivider(startIndent = 48.dp)
+                        QuickEntryRow(
+                            title = "推理框架与运行库",
+                            icon = Icons.Outlined.Memory,
+                            onClick = onOpenFrameworks
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
@@ -877,23 +886,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-
-                /* ============== 推理框架（开发者组·弱化） ============== */
-                item {
-                    SectionHeader(icon = Icons.Outlined.Memory, title = "推理框架", muted = true)
-                    val frameworkDiagnostics by produceState(
-                        initialValue = emptyList<com.aibox.infra.plugin.PluginDiagnostic>()
-                    ) {
-                        value = withContext(Dispatchers.IO) {
-                            runCatching {
-                                com.aibox.AIBoxApp.instance.container.pluginManager.diagnoseKnown()
-                            }.getOrDefault(emptyList())
-                        }
-                    }
-                    FrameworkStatusCard(
-                        diagnostics = frameworkDiagnostics.filter { it.installed }
-                    )
                 }
 
                 /* ============== 调试（开发者组·弱化） ============== */

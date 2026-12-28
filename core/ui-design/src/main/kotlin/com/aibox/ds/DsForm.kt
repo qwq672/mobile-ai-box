@@ -70,8 +70,8 @@ import kotlinx.coroutines.launch
  */
 
 private object DsSpec {
-    val cardRadius = 22.dp
-    val btnRadius = 14.dp
+    val cardRadius = 14.dp
+    val btnRadius = 10.dp
     val chipRadius = 10.dp
     val pageHorizontal = 16.dp
 }
@@ -120,10 +120,10 @@ fun DsFormPage(
                     } else if (onBack != null) {
                         Box(
                             Modifier
-                                .padding(start = 12.dp)
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), CircleShape)
+                                .padding(start = 8.dp)
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .clickable(onClick = onBack),
                             contentAlignment = Alignment.Center

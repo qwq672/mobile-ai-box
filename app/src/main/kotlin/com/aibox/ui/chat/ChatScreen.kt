@@ -1,5 +1,7 @@
 package com.aibox.ui.chat
 
+import com.aibox.ui.ds.DsTopBar
+
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -116,7 +118,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -539,7 +540,7 @@ fun ChatScreen(
         modifier = Modifier.background(MaterialTheme.colorScheme.background),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            TopAppBar(
+            DsTopBar(
                 modifier = Modifier.dsProgressiveGlass(
                     state = hazeState,
                     fallbackColor = MaterialTheme.colorScheme.background,
@@ -554,8 +555,7 @@ fun ChatScreen(
                     TopBarCircleButton(
                         icon = Icons.Outlined.Menu,
                         desc = "菜单",
-                        onClick = { scope.launch { drawerState.open() } },
-                        modifier = Modifier.padding(start = 10.dp)
+                        onClick = { scope.launch { drawerState.open() } }
                     )
                 },
                 title = {
@@ -1433,24 +1433,9 @@ private fun TopBarCircleButton(
     desc: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
-) {
-    Box(
-        modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f))
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            icon,
-            contentDescription = desc,
-            modifier = Modifier.size(19.dp),
-            tint = MaterialTheme.colorScheme.onSurface
-        )
-    }
-}
+) = com.aibox.ui.ds.DsTopBarButton(
+    icon = icon, desc = desc, onClick = onClick, modifier = modifier
+)
 
 /** 底部面板里的「设置项」行：标题 + 当前值 + 箭头。 */
 @Composable

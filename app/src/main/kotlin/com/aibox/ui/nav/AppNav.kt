@@ -70,6 +70,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +142,7 @@ sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
     data object ResetSettings : Dest("reset_settings", R.string.nav_reset_settings, Icons.Outlined.RestartAlt)
     data object NetworkDownload : Dest("network_download", R.string.nav_network_download, Icons.Outlined.CloudDownload)
     data object DataManagement : Dest("data_management", R.string.nav_data_management, Icons.Outlined.Settings)
+    data object Frameworks : Dest("frameworks", R.string.nav_models, Icons.Outlined.Memory)
 }
 
 /** 抽屉菜单项（不含 History，History 是独立入口） */
@@ -248,6 +250,21 @@ private fun MainNav() {
         }
     ) {
         val activeSessionIdState = remember { mutableStateOf(0L) }
+        // 抽屉打开时底层界面缩小 3.2%（克制的一丢丢，保持方角纸面边缘，不做大圆角卡片化）
+        val drawerScaleProgress by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (drawerState.targetValue == DrawerValue.Open) 1f else 0f,
+            animationSpec = tween(260, easing = FastOutSlowInEasing),
+            label = "mainDrawerScale"
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = 1f - 0.032f * drawerScaleProgress
+                    scaleX = s
+                    scaleY = s
+                }
+        ) {
         CompositionLocalProvider(
             LocalDrawerState provides drawerState,
             LocalActiveSessionId provides activeSessionIdState,
@@ -505,7 +522,8 @@ private fun MainNav() {
                         onOpenInferenceParams = { nav.navigate(Dest.InferenceParams.route) },
                         onOpenReset = { nav.navigate(Dest.ResetSettings.route) },
                         onOpenDataManagement = { nav.navigate(Dest.DataManagement.route) },
-                        onOpenSearch = { nav.navigate(Dest.Search.route) }
+                        onOpenSearch = { nav.navigate(Dest.Search.route) },
+                        onOpenFrameworks = { nav.navigate(Dest.Frameworks.route) }
                     )
                 }
                 composable(Dest.DataManagement.route) {
@@ -655,7 +673,11 @@ private fun MainNav() {
                 composable(Dest.ResetSettings.route) {
                     com.aibox.ui.settings.ResetSettingsScreen(onBack = { nav.popBackStack() })
                 }
+                composable(Dest.Frameworks.route) {
+                    com.aibox.ui.settings.FrameworksScreen(onBack = { nav.popBackStack() })
+                }
             }
+        }
         }
     }
 
