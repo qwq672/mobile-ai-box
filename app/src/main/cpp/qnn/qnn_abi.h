@@ -151,6 +151,7 @@ using ContextCreateFromBinaryFn = ErrorHandle (*)(BackendHandle backend, DeviceH
                                                   ContextBinarySize binarySize, ContextHandle* context,
                                                   ProfileHandle profile);
 using ContextFreeFn = ErrorHandle (*)(ContextHandle context, ProfileHandle profile);
+using ContextGetPropertyFn = ErrorHandle (*)(ContextHandle context, void* const* properties);
 using GraphRetrieveFn = ErrorHandle (*)(ContextHandle context, const char* graphName, GraphHandle* graph);
 using GraphExecuteFn = ErrorHandle (*)(GraphHandle graph, const Tensor* inputs, uint32_t numInputs,
                                        Tensor* outputs, uint32_t numOutputs, ProfileHandle profile,

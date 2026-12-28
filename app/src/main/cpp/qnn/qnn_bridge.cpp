@@ -396,6 +396,7 @@ struct RuntimeApi {
     aq::BackendCreateFn backendCreate = nullptr;
     aq::BackendFreeFn backendFree = nullptr;
     aq::ContextCreateFromBinaryFn contextCreateFromBinary = nullptr;
+    aq::ContextGetPropertyFn contextGetProperty = nullptr;
     aq::ContextFreeFn contextFree = nullptr;
     aq::GraphRetrieveFn graphRetrieve = nullptr;
     aq::GraphExecuteFn graphExecute = nullptr;
@@ -584,6 +585,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     rt->backendCreate = fnAt<aq::BackendCreateFn>(table, aq::kFnBackendCreate);
                     rt->backendFree = fnAt<aq::BackendFreeFn>(table, aq::kFnBackendFree);
                     rt->contextCreateFromBinary = fnAt<aq::ContextCreateFromBinaryFn>(table, aq::kFnContextCreateFromBinary);
+                    rt->contextGetProperty = fnAt<aq::ContextGetPropertyFn>(table, aq::kFnContextGetProperty);
                     rt->contextFree = fnAt<aq::ContextFreeFn>(table, aq::kFnContextFree);
                     rt->graphRetrieve = fnAt<aq::GraphRetrieveFn>(table, aq::kFnGraphRetrieve);
                     rt->graphExecute = fnAt<aq::GraphExecuteFn>(table, aq::kFnGraphExecute);
@@ -2151,13 +2153,13 @@ struct PipelineRunner : EngineBase {
                 }
             }
             if (groupMaxSf == 0) {
-                useGroup = false;
-                AQ_LOGW("QNN binary metadata has no spillFillBufferSize; using per-context device open");
-            } else {
-                sharedDevice = createGroupSharedDevice(rt.get());
-                AQ_LOGI("QNN pipeline multi-context group enabled: maxSpillFill=%llu sharedDev=%p",
-                        (unsigned long long)groupMaxSf, (void*)sharedDevice);
+                // Newer GraphBlobInfo V2 omits spillFillBufferSize; group is still valuable for PD placement.
+                groupMaxSf = 64ULL * 1024 * 1024;
+                AQ_LOGW("QNN binary metadata has no V1 spillFillBufferSize; using fallback group maxSpillFill=64MiB");
             }
+            sharedDevice = createGroupSharedDevice(rt.get());
+            AQ_LOGI("QNN pipeline multi-context group enabled: maxSpillFill=%llu sharedDev=%p",
+                    (unsigned long long)groupMaxSf, (void*)sharedDevice);
         }
         aq::ContextHandle groupFirstCtx = nullptr;
         bool groupBroken = false;
@@ -2207,7 +2209,20 @@ struct PipelineRunner : EngineBase {
             if (openedViaGroup) {
                 st->deviceH = sharedDevice;
                 st->ownsDevice = false;
-                if (!groupFirstCtx) groupFirstCtx = st->context;
+                if (!groupFirstCtx) {
+                    groupFirstCtx = st->context;
+                    if (rt->contextGetProperty) {
+                        uint64_t sfSize = 0;
+                        struct { uint32_t option; uint32_t pad; uint64_t val; } htpProp{2, 0, 0};
+                        struct { uint32_t option; uint32_t pad; void* custom; } ctxProp{0, 0, &htpProp};
+                        void* propsArr[2] = {&ctxProp, nullptr};
+                        if (rt->contextGetProperty(st->context, propsArr) == aq::kSuccess && htpProp.val > 0) {
+                            sfSize = htpProp.val;
+                            AQ_LOGI("QNN contextGetProperty first group context spillfillBufferSize=%llu",
+                                    (unsigned long long)sfSize);
+                        }
+                    }
+                }
             } else {
                 st->deviceH = co.device;
                 st->ownsDevice = true;
