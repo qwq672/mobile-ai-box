@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <functional>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -37,6 +38,8 @@ namespace {
 #define AQ_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "AIBoxQnn", __VA_ARGS__)
 #define AQ_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "AIBoxQnn", __VA_ARGS__)
 #define AQ_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AIBoxQnn", __VA_ARGS__)
+
+struct ScopeExitGuard { std::function<void()> fn; ~ScopeExitGuard() { if (fn) fn(); } };
 
 // ---------------------------------------------------------------------------
 // Small JSON parser / writer (for config and metadata strings)
@@ -397,6 +400,8 @@ struct RuntimeApi {
     aq::BackendFreeFn backendFree = nullptr;
     aq::ContextCreateFromBinaryFn contextCreateFromBinary = nullptr;
     aq::ContextGetPropertyFn contextGetProperty = nullptr;
+    aq::ContextCreateFromBinaryListAsyncFn contextCreateFromBinaryListAsync = nullptr;
+    aq::DeviceGetInfrastructureFn deviceGetInfrastructure = nullptr;
     aq::ContextFreeFn contextFree = nullptr;
     aq::GraphRetrieveFn graphRetrieve = nullptr;
     aq::GraphExecuteFn graphExecute = nullptr;
@@ -592,6 +597,8 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     rt->backendFree = fnAt<aq::BackendFreeFn>(table, aq::kFnBackendFree);
                     rt->contextCreateFromBinary = fnAt<aq::ContextCreateFromBinaryFn>(table, aq::kFnContextCreateFromBinary);
                     rt->contextGetProperty = fnAt<aq::ContextGetPropertyFn>(table, aq::kFnContextGetProperty);
+                    rt->contextCreateFromBinaryListAsync = fnAt<aq::ContextCreateFromBinaryListAsyncFn>(table, aq::kFnContextCreateFromBinaryListAsync);
+                    rt->deviceGetInfrastructure = fnAt<aq::DeviceGetInfrastructureFn>(table, aq::kFnDeviceGetInfrastructure);
                     rt->contextFree = fnAt<aq::ContextFreeFn>(table, aq::kFnContextFree);
                     rt->graphRetrieve = fnAt<aq::GraphRetrieveFn>(table, aq::kFnGraphRetrieve);
                     rt->graphExecute = fnAt<aq::GraphExecuteFn>(table, aq::kFnGraphExecute);
@@ -854,7 +861,7 @@ struct EngineBase {
         if (!cleaned) { cleaned = true; releaseResources(); }
     }
 
-    std::string statsJson() {
+    virtual std::string statsJson() {
         std::lock_guard<std::mutex> lk(stateM);
         long long now = nowMs();
         double dtSec = (now - startMs) / 1000.0;
@@ -1901,12 +1908,14 @@ struct PWorkGraph {
     GraphInst* g = nullptr;
     std::vector<std::vector<uint8_t>> inBuf, outBuf;
     std::vector<aq::Tensor> inT, outT;
+    std::vector<int> stateMap;  // input idx -> output idx for persistent non-KV state feedback (-1 = n/a)
     bool loggedStateMismatch = false;
 };
 
 struct PStage {
     std::string binName;
     std::string role = "seg";  // embed | seg | head
+    std::string loadMode;
     aq::ContextHandle context = nullptr;
     aq::DeviceHandle deviceH = nullptr;
     bool ownsDevice = true;
@@ -1920,6 +1929,35 @@ struct PStage {
     int kvCount = 0;  // total tokens currently represented by KV cache cursors
     std::unique_ptr<MappedFile> mapped;
 };
+
+struct BatchSlotInfo {
+    aq::ContextHandle context = nullptr;
+    std::vector<std::pair<std::string, aq::GraphHandle>> graphs;
+    uint64_t errStatus = 0;
+};
+struct BatchSharedNotify {
+    std::mutex mu;
+    std::vector<BatchSlotInfo>* slots = nullptr;
+    std::vector<aq::ContextHandle>* createdContexts = nullptr;
+};
+struct BatchNotifyParam { BatchSharedNotify* shared = nullptr; size_t idx = 0; };
+
+void pipelineBatchNotify(aq::ContextHandle context, aq::GraphHandle graph, const char* graphName,
+                         int32_t notifyType, void* notifyParam, aq::ErrorHandle status) {
+    auto* p = static_cast<BatchNotifyParam*>(notifyParam);
+    if (!p || !p->shared || !p->shared->slots || p->idx >= p->shared->slots->size()) return;
+    std::lock_guard<std::mutex> lk(p->shared->mu);
+    BatchSlotInfo& s = (*p->shared->slots)[p->idx];
+    if (status != aq::kSuccess && s.errStatus == aq::kSuccess) s.errStatus = (uint64_t)status;
+    if (notifyType == (int32_t)aq::kContextNotifyTypeContextInit) {
+        if (context) {
+            if (p->shared->createdContexts) p->shared->createdContexts->push_back(context);
+            if (status == aq::kSuccess) s.context = context;
+        }
+    } else if (notifyType == (int32_t)aq::kContextNotifyTypeGraphInit) {
+        if (graph) s.graphs.emplace_back(graphName ? graphName : std::string(), graph);
+    }
+}
 
 struct PipelineRunner : EngineBase {
     std::shared_ptr<RuntimeApi> rt;
@@ -1948,6 +1986,32 @@ struct PipelineRunner : EngineBase {
     size_t lastValidRow = 0;
     float lastTemp = 0.6f, lastTopP = 0.95f, lastRepeatPenalty = 1.05f;
     int lastTopK = 20;
+
+    // HTP DCVS performance vote state (PerfInfrastructure via deviceGetInfrastructure)
+    aq::HtpPerfInfra perfInfra{};
+    bool hasPerfInfra = false;
+    std::vector<uint32_t> powerIds;
+    uint32_t powerCornerUsed = 0;
+    std::string perfStatus = "not-run";
+    std::string loadSummary;
+
+    // Diagnostic telemetry exposed via nativeStatsJson
+    struct Telem {
+        double prefillMs = 0.0;
+        double decodeMsTotal = 0.0, lastDecodeMs = 0.0;
+        int decodeSteps = 0;
+        double lastEmbMs = 0.0, lastSegMs = 0.0, lastHeadMs = 0.0;
+        double lastFillMs = 0.0, lastExecMs = 0.0, lastCollectMs = 0.0;
+        double prefillEmbMs = 0.0, prefillSegMs = 0.0, prefillHeadMs = 0.0;
+        double hiddenMaxAbs = 0.0;
+        int hiddenTotal = 0, hiddenNonZero = 0, hiddenNan = 0;
+        float logitsMax = 0.0f, logitsMin = 0.0f;
+        std::vector<int> logitsTop5;
+        int stateHits = 0, stateMisses = 0, kvAppends = 0, lastKvCount = 0;
+    } telem;
+    mutable std::mutex telemM;
+    int stateHitsAcc = 0, stateMissesAcc = 0, kvAppendsAcc = 0;
+    int aliasMappedGraphs = 0, totalGraphs = 0;
 
     ~PipelineRunner() override { shutdown(); }
 
@@ -2004,6 +2068,10 @@ struct PipelineRunner : EngineBase {
         }
         stages.clear();
         if (sharedDevice && rt && rt->deviceFree) { rt->deviceFree(sharedDevice); sharedDevice = nullptr; }
+        if (!powerIds.empty() && perfInfra.destroyPowerConfigId) {
+            for (uint32_t id : powerIds) perfInfra.destroyPowerConfigId(id);
+            powerIds.clear();
+        }
         if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
     }
 
@@ -2106,6 +2174,197 @@ struct PipelineRunner : EngineBase {
         return idx;
     }
 
+    void applyHtpPerfVote() {
+        if (!rt || !rt->deviceGetInfrastructure) { perfStatus = "no deviceGetInfrastructure fn"; return; }
+        void* infraP = nullptr;
+        aq::ErrorHandle e = rt->deviceGetInfrastructure(&infraP);
+        if (e != aq::kSuccess || !infraP) {
+            perfStatus = "deviceGetInfrastructure err=" + std::to_string(e);
+            AQ_LOGW("QNN %s", perfStatus.c_str());
+            return;
+        }
+        auto* hi = reinterpret_cast<aq::HtpDeviceInfra*>(infraP);
+        if (hi->infraType != 0 || !hi->perfInfra.setPowerConfig) {
+            perfStatus = "bad perf infra type=" + std::to_string(hi->infraType);
+            AQ_LOGW("QNN %s", perfStatus.c_str());
+            return;
+        }
+        perfInfra = hi->perfInfra;
+        hasPerfInfra = true;
+        if (perfInfra.createPowerConfigId) {
+            uint32_t id = 0;
+            if (perfInfra.createPowerConfigId(0, 0, &id) == aq::kSuccess && id != 0) powerIds.push_back(id);
+        }
+        if (powerIds.empty()) powerIds.push_back(0);  // official: 0 = NULL power client id
+        auto applyCorner = [&](uint32_t corner) -> aq::ErrorHandle {
+            aq::PowerConfig pc;
+            memset(&pc, 0, sizeof(pc));
+            pc.option = aq::kPowerConfigOptionDcvsV3;
+            pc.dcvsV3.contextId = powerIds.front();
+            pc.dcvsV3.setDcvsEnable = 1; pc.dcvsV3.dcvsEnable = 0;
+            pc.dcvsV3.powerMode = aq::kPowerModePerformance;
+            pc.dcvsV3.setSleepLatency = 1; pc.dcvsV3.sleepLatency = 1000;
+            pc.dcvsV3.setSleepDisable = 0; pc.dcvsV3.sleepDisable = 0;
+            pc.dcvsV3.setBusParams = 1;
+            pc.dcvsV3.busVoltageCornerMin = corner;
+            pc.dcvsV3.busVoltageCornerTarget = corner;
+            pc.dcvsV3.busVoltageCornerMax = corner;
+            pc.dcvsV3.setCoreParams = 1;
+            pc.dcvsV3.coreVoltageCornerMin = corner;
+            pc.dcvsV3.coreVoltageCornerTarget = corner;
+            pc.dcvsV3.coreVoltageCornerMax = corner;
+            const void* arr[2] = {&pc, nullptr};
+            return perfInfra.setPowerConfig(powerIds.front(), arr);
+        };
+        const uint32_t corners[3] = {aq::kCornerTurboPlus, aq::kCornerTurbo, aq::kCornerNomPlus};
+        aq::ErrorHandle lastE = 0;
+        for (uint32_t c : corners) {
+            lastE = applyCorner(c);
+            if (lastE == aq::kSuccess) { powerCornerUsed = c; break; }
+        }
+        std::ostringstream os;
+        os << "dcvs ids=" << powerIds.size() << " corner=0x" << std::hex << powerCornerUsed << std::dec;
+        if (powerCornerUsed) os << " ok";
+        else os << " fail err=" << lastE;
+        perfStatus = os.str();
+        AQ_LOGI("QNN HTP perf vote: %s", perfStatus.c_str());
+    }
+
+    // Try official multi-context batch API with SHARE_RESOURCES (VA reuse across sequentially
+    // executed contexts inside a single PD, without opening pdId=1/2/3 sessions that fail on
+    // many retail phones). Returns pre-mapped stages with valid contexts on success; on failure
+    // frees every partially created context before returning false.
+    bool tryBatchSharedOpen(const std::vector<std::string>& binPaths, uint64_t groupMaxSf,
+                            std::vector<std::unique_ptr<PStage>>& outStages,
+                            std::string& usedMode, std::string& traceErr) {
+        if (!rt || !rt->contextCreateFromBinaryListAsync || binPaths.size() < 2) return false;
+        struct Cand { const char* label; bool share; bool vaOpt; bool ioEst; };
+        const Cand cands[3] = {
+            {"batchShareVa+ioEst", true, true, true},
+            {"batchShareVa", true, true, false},
+            {"batchShareOnly", true, false, false},
+        };
+        for (const auto& cand : cands) {
+            std::vector<std::unique_ptr<PStage>> tmpStages;
+            bool mapOk = true;
+            std::string mapErr;
+            for (size_t i = 0; i < binPaths.size(); ++i) {
+                auto st = std::make_unique<PStage>();
+                st->mapped = std::make_unique<MappedFile>();
+                if (!st->mapped->map(binPaths[i], mapErr)) { mapOk = false; break; }
+                tmpStages.push_back(std::move(st));
+            }
+            if (!mapOk) { traceErr += std::string("\n[批量预映射失败] ") + mapErr; return false; }
+
+            std::vector<std::vector<aq::ContextConfig>> perVecs(binPaths.size(),
+                std::vector<aq::ContextConfig>());
+            aq::ContextConfig prioCfg; memset(&prioCfg, 0, sizeof(prioCfg));
+            prioCfg.option = aq::kContextOptionPriority; prioCfg.priority = aq::kPriorityHigh;
+
+            aq::HtpContextCustomConfig shareC; memset(&shareC, 0, sizeof(shareC));
+            shareC.option = aq::kHtpContextShareResources; shareC.opaque[0] = cand.share ? 1 : 0;
+            aq::HtpContextCustomConfig vaOptC; memset(&vaOptC, 0, sizeof(vaOptC));
+            vaOptC.option = aq::kHtpContextShareResOptType; vaOptC.opaque[0] = 0;  // SEQUENTIAL_WITH_VA_OPTIMIZATION
+            aq::HtpContextCustomConfig ioEstC; memset(&ioEstC, 0, sizeof(ioEstC));
+            ioEstC.option = aq::kHtpContextIoMemEstimation; ioEstC.opaque[0] = cand.ioEst ? 1 : 0;
+
+            aq::ContextConfig shareW; memset(&shareW, 0, sizeof(shareW));
+            shareW.option = 0; shareW.customConfig = &shareC;
+            aq::ContextConfig vaOptW; memset(&vaOptW, 0, sizeof(vaOptW));
+            vaOptW.option = 0; vaOptW.customConfig = &vaOptC;
+            aq::ContextConfig ioEstW; memset(&ioEstW, 0, sizeof(ioEstW));
+            ioEstW.option = 0; ioEstW.customConfig = &ioEstC;
+
+            std::vector<const void*> listVec;
+            if (cand.share) listVec.push_back(&shareW);
+            if (cand.vaOpt) listVec.push_back(&vaOptW);
+            if (cand.ioEst) listVec.push_back(&ioEstW);
+            listVec.push_back(nullptr);
+
+            std::vector<std::vector<const void*>> perCfgVecs(binPaths.size());
+            std::vector<aq::ContextParams> params(binPaths.size());
+            std::vector<BatchSlotInfo> slots(binPaths.size());
+            std::vector<aq::ContextHandle> created;
+            std::vector<BatchNotifyParam> nparams(binPaths.size());
+            std::vector<BatchSharedNotify> sharedHolder(1);
+            BatchSharedNotify& shared = sharedHolder[0];
+            shared.slots = &slots; shared.createdContexts = &created;
+
+            for (size_t i = 0; i < binPaths.size(); ++i) {
+                auto& pv = perCfgVecs[i];
+                pv.push_back(&prioCfg);
+                if (cand.share) pv.push_back(&shareW);
+                if (cand.vaOpt) pv.push_back(&vaOptW);
+                if (cand.ioEst) pv.push_back(&ioEstW);
+                pv.push_back(nullptr);
+                memset(&params[i], 0, sizeof(aq::ContextParams));
+                params[i].version = aq::kContextParamsVersion1;
+                params[i].v1.config = pv.data();
+                params[i].v1.binaryBuffer = tmpStages[i]->mapped->addr;
+                params[i].v1.binaryBufferSize = (uint64_t)tmpStages[i]->mapped->size;
+                params[i].v1.profile = nullptr;
+                params[i].v1.notifyFunc = pipelineBatchNotify;
+                nparams[i].shared = &shared; nparams[i].idx = i;
+                params[i].v1.notifyParam = &nparams[i];
+            }
+            std::vector<const aq::ContextParams*> paramsArr(binPaths.size() + 1, nullptr);
+            for (size_t i = 0; i < binPaths.size(); ++i) paramsArr[i] = &params[i];
+
+            aq::ErrorHandle e = aq::kSuccess;
+            std::string htpTailStr;
+            {
+                HtpLogLevelGuard lg(rt.get(), aq::kLogLevelInfo);
+                htpLogClear();
+                long long tStart = nowMs();
+                e = rt->contextCreateFromBinaryListAsync(backend, sharedDevice,
+                        paramsArr.data(), listVec.data(), nullptr);
+                long long tCost = nowMs() - tStart;
+                htpTailStr = htpLogTail(14);
+                AQ_LOGI("QNN %s createFromBinaryListAsync ret=%llu cost=%lldms",
+                        cand.label, (unsigned long long)e, tCost);
+            }
+
+            int okCtx = 0;
+            uint64_t cbErr = 0;
+            for (const auto& s : slots) {
+                if (s.context) ++okCtx;
+                if (s.errStatus != aq::kSuccess && cbErr == 0) cbErr = s.errStatus;
+            }
+            bool allOk = (e == aq::kSuccess) && (okCtx == (int)binPaths.size());
+            if (allOk) {
+                for (size_t i = 0; i < binPaths.size(); ++i) {
+                    tmpStages[i]->context = slots[i].context;
+                    tmpStages[i]->deviceH = sharedDevice;
+                    tmpStages[i]->ownsDevice = false;
+                    tmpStages[i]->loadMode = cand.label;
+                }
+                outStages = std::move(tmpStages);
+                usedMode = cand.label;
+                return true;
+            }
+
+            // Clean up every context handle delivered via callbacks (deduped)
+            std::set<aq::ContextHandle> uniq(created.begin(), created.end());
+            for (const auto& s : slots) if (s.context) uniq.insert(s.context);
+            size_t freed = 0;
+            if (rt->contextFree) {
+                for (aq::ContextHandle h : uniq) {
+                    if (h) { rt->contextFree(h, nullptr); ++freed; }
+                }
+            }
+            std::ostringstream os;
+            os << "\n[批量 " << cand.label << " 失败] listAsync ret=" << e
+               << " okContexts=" << okCtx << "/" << binPaths.size()
+               << " cbFirstErr=" << cbErr << " 已回收context数=" << freed
+               << "\n最后HTP日志:\n" << htpTailStr;
+            traceErr += os.str();
+            AQ_LOGW("QNN batch candidate %s failed: ret=%llu okCtx=%d freed=%zu",
+                    cand.label, (unsigned long long)e, okCtx, freed);
+        }
+        (void)groupMaxSf;
+        return false;
+    }
+
     bool open(const std::shared_ptr<RuntimeApi>& rtIn, const std::vector<std::string>& binPaths,
               const std::string& cfgJson, const std::string& embedPathOverride, std::string& err) {
         rt = rtIn;
@@ -2152,6 +2411,7 @@ struct PipelineRunner : EngineBase {
                   "\nADSP_LIBRARY_PATH=" + (getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "");
             return false;
         }
+        applyHtpPerfVote();
 
         bool useGroup = cfg["groupMultiContexts"].boolean(true) && binPaths.size() > 1;
         uint64_t groupMaxSf = 0;
@@ -2178,9 +2438,24 @@ struct PipelineRunner : EngineBase {
         std::string firstGroupFailErr;
         std::vector<std::string> stageTrace;
 
+        // First try official batch context creation with SHARE_RESOURCES (VA sharing across
+        // sequential contexts inside one PD) before sequential per-context opens occupy PD0.
+        std::vector<std::unique_ptr<PStage>> preStages;
+        std::string batchModeLabel;
+        std::string batchTraceErr;
+        if (binPaths.size() > 1 && cfg["batchShareResources"].boolean(true)) {
+            if (tryBatchSharedOpen(binPaths, groupMaxSf, preStages, batchModeLabel, batchTraceErr)) {
+                AQ_LOGI("QNN pipeline batch load succeeded via %s (%zu contexts)", batchModeLabel.c_str(), preStages.size());
+            } else {
+                AQ_LOGW("QNN batch shared context load failed; falling back to sequential group/per-context load");
+            }
+        }
+
         for (size_t binIdx = 0; binIdx < binPaths.size(); ++binIdx) {
             const std::string& binPath = binPaths[binIdx];
             auto st = std::make_unique<PStage>();
+            if (binIdx < preStages.size()) st = std::move(preStages[binIdx]);
+            bool openedViaBatch = (st->context != nullptr);
             // 当 binPath 是 /proc/self/fd/N 时 baseName 只是 fd 号，必须用逻辑文件名判定 embed/seg/lm_head 角色
             st->binName = (binIdx < cfgBinNames.size() && !cfgBinNames[binIdx].empty())
                           ? cfgBinNames[binIdx] : baseNameOf(binPath);
@@ -2190,8 +2465,8 @@ struct PipelineRunner : EngineBase {
             else if (lb.find("embed") != std::string::npos) st->role = "embed";
             else st->role = "seg";
 
-            st->mapped = std::make_unique<MappedFile>();
-            if (!st->mapped->map(binPath, err)) { releaseResources(); return false; }
+            if (!st->mapped) st->mapped = std::make_unique<MappedFile>();
+            if (!st->mapped->addr && !st->mapped->map(binPath, err)) { releaseResources(); return false; }
             std::vector<RawGraphInfo> infos;
             if (!readBinaryMetadata(rt.get(), *st->mapped, infos, err)) { releaseResources(); return false; }
             if (infos.empty()) { err = st->binName + " 中没有图"; releaseResources(); return false; }
@@ -2201,7 +2476,7 @@ struct PipelineRunner : EngineBase {
             std::string grpErr;
             bool opened = false;
             bool openedViaGroup = false;
-            if (useGroup && !groupBroken) {
+            if (useGroup && !groupBroken && !openedViaBatch) {
                 aq::ContextHandle fg = groupFirstCtx;
                 std::string gTmp;
                 if (openHtpContextGrouped(rt.get(), backend, sharedDevice, st->mapped->addr, (uint64_t)st->mapped->size,
@@ -2217,7 +2492,7 @@ struct PipelineRunner : EngineBase {
                     }
                 }
             }
-            if (!opened) {
+            if (!opened && !openedViaBatch) {
                 if (!openHtpContextAuto(rt.get(), backend, st->mapped->addr, (uint64_t)st->mapped->size,
                                         cfg["weightSharing"].boolean(false), co, fbErr)) {
                     auto tailOf = [](const std::string& v, size_t maxLen) {
@@ -2235,14 +2510,28 @@ struct PipelineRunner : EngineBase {
                         msg += "\n--- 此前已加载成功的分片 ---\n";
                         for (const auto& t : stageTrace) msg += t + "\n";
                     }
+                    if (!batchTraceErr.empty()) {
+                        std::string bt = batchTraceErr.size() > 6000
+                            ? batchTraceErr.substr(0, 3000) + "\n...(中段略)...\n" + batchTraceErr.substr(batchTraceErr.size() - 3000)
+                            : batchTraceErr;
+                        msg += "\n--- 批量共享模式尝试失败记录 ---\n" + bt + "\n";
+                    }
                     err = msg;
                     releaseResources();
                     return false;
                 }
             }
-            st->context = co.context;
-            stageTrace.push_back(st->binName + " -> " + co.usedMode);
-            if (openedViaGroup) {
+            if (!openedViaBatch) {
+                st->context = co.context;
+                stageTrace.push_back(st->binName + " -> " + co.usedMode);
+            } else {
+                co.usedMode = st->loadMode;
+                stageTrace.push_back(st->binName + " -> " + st->loadMode);
+            }
+            if (openedViaBatch) {
+                st->deviceH = sharedDevice;
+                st->ownsDevice = false;
+            } else if (openedViaGroup) {
                 st->deviceH = sharedDevice;
                 st->ownsDevice = false;
                 if (!groupFirstCtx) {
@@ -2263,6 +2552,7 @@ struct PipelineRunner : EngineBase {
                 st->deviceH = co.device;
                 st->ownsDevice = true;
             }
+            st->loadMode = co.usedMode;
             AQ_LOGI("QNN stage %s loaded via %s", st->binName.c_str(), co.usedMode.c_str());
 
             for (const auto& rg : infos) {
@@ -2278,12 +2568,37 @@ struct PipelineRunner : EngineBase {
                 gi->ins = rg.ins; gi->outs = rg.outs;
                 gi->outLogical.resize(gi->outs.size());
                 for (size_t i = 0; i < gi->outs.size(); ++i) gi->outLogical[i] = gi->outs[i].name;
+                const std::map<std::string, std::string>* chosenAlias = nullptr;
                 auto aliasIt = cfgOutAliases.find(rg.name);
-                if (aliasIt != cfgOutAliases.end()) {
-                    for (size_t i = 0; i < gi->outs.size(); ++i) {
-                        auto mIt = aliasIt->second.find(gi->outs[i].name);
-                        if (mIt != aliasIt->second.end() && !mIt->second.empty()) gi->outLogical[i] = mIt->second;
+                if (aliasIt != cfgOutAliases.end()) chosenAlias = &aliasIt->second;
+                if (!chosenAlias && !cfgOutAliases.empty()) {
+                    // Fallback: match alias table entry by native output names (robust to internal binary graph naming)
+                    size_t bestHits = 0;
+                    for (const auto& cand : cfgOutAliases) {
+                        size_t hits = 0;
+                        for (const auto& om : gi->outs) {
+                            if (cand.second.find(om.name) != cand.second.end()) ++hits;
+                        }
+                        if (hits > bestHits) { bestHits = hits; chosenAlias = &cand.second; }
                     }
+                    if (bestHits == 0) chosenAlias = nullptr;
+                }
+                int mappedCnt = 0;
+                if (chosenAlias) {
+                    for (size_t i = 0; i < gi->outs.size(); ++i) {
+                        auto mIt = chosenAlias->find(gi->outs[i].name);
+                        if (mIt != chosenAlias->end() && !mIt->second.empty()) {
+                            gi->outLogical[i] = mIt->second;
+                            if (gi->outLogical[i] != gi->outs[i].name) ++mappedCnt;
+                        }
+                    }
+                }
+                totalGraphs++;
+                if (mappedCnt > 0) aliasMappedGraphs++;
+                if (totalGraphs <= 16) {
+                    AQ_LOGI("QNN graph %s (bin %s): outputs=%zu logicalAliasMapped=%d firstOut=%s",
+                            rg.name.c_str(), st->binName.c_str(), gi->outs.size(), mappedCnt,
+                            gi->outs.empty() ? "-" : gi->outName(0).c_str());
                 }
                 for (size_t i = 0; i < gi->ins.size(); ++i) {
                     const auto& m = gi->ins[i];
@@ -2369,10 +2684,109 @@ struct PipelineRunner : EngineBase {
         else if (maskWindow > 0 && (size_t)contextMax < maskWindow) contextMax = (int)maskWindow;
         if (stages.empty()) { err = "没有可加载的 QNN context binary"; return false; }
 
+        for (auto& s : stages) computeStateMaps(*s);
+        {
+            std::set<std::string> modes;
+            for (const auto& s : stages) modes.insert(s->loadMode.empty() ? "unknown" : s->loadMode);
+            std::string ms;
+            for (const auto& m : modes) { if (!ms.empty()) ms += "+"; ms += m; }
+            loadSummary = "aliasGraphs:" + std::to_string(aliasMappedGraphs) + "/" + std::to_string(totalGraphs) + " modes:" + ms;
+        }
+        AQ_LOGI("QNN pipeline load summary: %s", loadSummary.c_str());
         aq::SignalConfig sc{}; sc.option = aq::kSignalOptionAbort;
         const void* scArr[2] = {&sc, nullptr};
         if (rt->signalCreate) rt->signalCreate(backend, scArr, &signalH);
         return true;
+    }
+
+    // Mirrors every non-state branch of fillCommonInputs so stateMap covers exactly the inputs
+    // that consult st.states for persistent feedback (conv_state / recurrent_state / full KV).
+    bool isPersistentStateInput(const GraphInst* g, size_t i) const {
+        if (!g || i >= g->ins.size()) return false;
+        const auto& m = g->ins[i];
+        const std::string ln = lowerStr(m.name);
+        if (ln.find("cache_index") != std::string::npos || ln.find("write_index") != std::string::npos ||
+            ln.find("cache_pos") != std::string::npos) return false;
+        if (ln.find("mask") != std::string::npos) return false;
+        if (ln.find("cos") != std::string::npos || ln.find("sin") != std::string::npos) return false;
+        if (ln.find("position") != std::string::npos || ln.find("pos_id") != std::string::npos ||
+            ln.find("posids") != std::string::npos) return false;
+        if ((int)i == g->tokenIdx || (int)i == g->embedIdx) return false;
+        if (i == (size_t)findHiddenInput(g, hiddenSize)) return false;
+        int kvOutIdx = -1;
+        if (ln.find("past_key") != std::string::npos || ln.find("past_value") != std::string::npos) {
+            if (isIncrementalKv(g, i, kvOutIdx)) return false;
+        }
+        return true;
+    }
+
+    void computeStateMaps(PStage& st) {
+        for (auto& wp : st.works) {
+            PWorkGraph& w = *wp;
+            GraphInst* g = w.g;
+            size_t ni = g->ins.size(), no = g->outs.size();
+            w.stateMap.assign(ni, -1);
+            std::vector<bool> usedOut(no, false), kvIncOut(no, false);
+            std::vector<size_t> pendingIn;
+            for (size_t i = 0; i < ni; ++i) {
+                int kvOutIdx = -1;
+                if (isIncrementalKv(g, i, kvOutIdx) && kvOutIdx >= 0 && (size_t)kvOutIdx < no) {
+                    kvIncOut[kvOutIdx] = true;
+                    continue;
+                }
+                if (isPersistentStateInput(g, i)) pendingIn.push_back(i);
+            }
+            // Pass 1: canonical stateKey name match + identical byte size / dtype
+            for (size_t i : pendingIn) {
+                const auto& inM = g->ins[i];
+                std::string want = stateKey(inM.name);
+                for (size_t o = 0; o < no; ++o) {
+                    if (usedOut[o] || kvIncOut[o]) continue;
+                    if (g->outs[o].bytes() != inM.bytes() || g->outs[o].dataType != inM.dataType) continue;
+                    if (stateKey(g->outName(o)) == want || stateKey(g->outs[o].name) == want) {
+                        w.stateMap[i] = (int)o; usedOut[o] = true; break;
+                    }
+                }
+            }
+            int hi = findHiddenInput(g, hiddenSize);
+            int ho = findHiddenOutput(g, hiddenSize, hi);
+            // Pass 2: deterministic positional fallback among unmatched state inputs and unused non-KV outputs of same size
+            for (size_t i : pendingIn) {
+                if (w.stateMap[i] >= 0) continue;
+                const auto& inM = g->ins[i];
+                for (size_t o = 0; o < no; ++o) {
+                    if (usedOut[o] || kvIncOut[o]) continue;
+                    if ((int)o == ho || (int)o == g->logitsIdx) continue;
+                    if (g->outs[o].bytes() != inM.bytes() || g->outs[o].dataType != inM.dataType) continue;
+                    w.stateMap[i] = (int)o; usedOut[o] = true; break;
+                }
+            }
+        }
+    }
+
+    std::string statsJson() override {
+        std::string base = EngineBase::statsJson();
+        std::lock_guard<std::mutex> lk(telemM);
+        if (!base.empty() && base.back() == '}') base.pop_back();
+        std::ostringstream os;
+        double decAvg = telem.decodeSteps > 0 ? telem.decodeMsTotal / telem.decodeSteps : 0.0;
+        os << ",\"prefillMs\":" << telem.prefillMs
+           << ",\"prefillBreakdownMs\":[" << telem.prefillEmbMs << "," << telem.prefillSegMs << "," << telem.prefillHeadMs << "]"
+           << ",\"decodeSteps\":" << telem.decodeSteps
+           << ",\"decodeAvgMs\":" << decAvg << ",\"lastDecodeMs\":" << telem.lastDecodeMs
+           << ",\"decodeBreakdownMs\":[" << telem.lastEmbMs << "," << telem.lastSegMs << "," << telem.lastHeadMs << "]"
+           << ",\"segFillExecCollectMs\":[" << telem.lastFillMs << "," << telem.lastExecMs << "," << telem.lastCollectMs << "]"
+           << ",\"hiddenStats\":{" << "\"maxAbs\":" << telem.hiddenMaxAbs
+           << ",\"nonZero\":" << telem.hiddenNonZero << ",\"total\":" << telem.hiddenTotal
+           << ",\"nan\":" << telem.hiddenNan << "}"
+           << ",\"logitsMax\":" << telem.logitsMax << ",\"logitsMin\":" << telem.logitsMin << ",\"logitsTop5\":[";
+        for (size_t i = 0; i < telem.logitsTop5.size(); ++i) { if (i) os << ","; os << telem.logitsTop5[i]; }
+        os << "],\"stateFeedback\":[" << telem.stateHits << "," << telem.stateMisses << "]"
+           << ",\"kvAppends\":" << telem.kvAppends << ",\"kvCount\":" << telem.lastKvCount
+           << ",\"aliasGraphs\":[" << aliasMappedGraphs << "," << totalGraphs << "]"
+           << ",\"perf\":\"" << perfStatus << "\""
+           << ",\"loadPath\":\"" << loadSummary << "\"";
+        return base + os.str() + "}";
     }
 
     void writeIntVal(uint8_t* dst, uint32_t dtype, int64_t val) {
@@ -2612,13 +3026,17 @@ struct PipelineRunner : EngineBase {
             auto it = st.states.find(ck);
             if (it != st.states.end() && it->second.size() == w.inBuf[i].size()) {
                 memcpy(base, it->second.data(), w.inBuf[i].size());
-            } else if (!w.loggedStateMismatch) {
-                bool stateLike = ln.find("past") != std::string::npos || ln.find("state") != std::string::npos ||
-                                 ln.find("cache") != std::string::npos;
-                if (stateLike) {
-                    w.loggedStateMismatch = true;
-                    AQ_LOGW("QNN state feedback skipped for %s (%zu bytes): %s", m.name.c_str(), w.inBuf[i].size(),
-                            it == st.states.end() ? "no matching output state key yet" : "output state size differs (sliding/chunked KV not wired)");
+                ++stateHitsAcc;
+            } else {
+                ++stateMissesAcc;
+                if (!w.loggedStateMismatch) {
+                    bool stateLike = ln.find("past") != std::string::npos || ln.find("state") != std::string::npos ||
+                                     ln.find("cache") != std::string::npos;
+                    if (stateLike) {
+                        w.loggedStateMismatch = true;
+                        AQ_LOGW("QNN state feedback skipped for %s (%zu bytes): %s", m.name.c_str(), w.inBuf[i].size(),
+                                it == st.states.end() ? "no matching output state key yet" : "output state size differs (sliding/chunked KV not wired)");
+                    }
                 }
             }
         }
@@ -2627,6 +3045,12 @@ struct PipelineRunner : EngineBase {
     void collectOutputs(PStage& st, PWorkGraph& w, int validCount = 0) {
         for (size_t o = 0; o < w.g->outs.size(); ++o) {
             st.states[stateKey(w.g->outName(o))] = w.outBuf[o];
+        }
+        for (size_t i = 0; i < w.g->ins.size() && i < w.stateMap.size(); ++i) {
+            int o = w.stateMap[i];
+            if (o >= 0 && (size_t)o < w.outBuf.size()) {
+                st.states[stateKey(w.g->ins[i].name)] = w.outBuf[o];
+            }
         }
         for (const auto& kv : cfgStatePairs) {
             for (size_t o = 0; o < w.g->outs.size(); ++o) {
@@ -2661,6 +3085,7 @@ struct PipelineRunner : EngineBase {
                                          nCopy, isKey);
             if (copied > 0) {
                 hCount += nCopy;
+                ++kvAppendsAcc;
                 st.kvHistTokens[kvCk] = (int)hCount;
                 if ((int)hCount > newTotal) newTotal = (int)hCount;
             }
@@ -2722,13 +3147,39 @@ struct PipelineRunner : EngineBase {
 
     int runPipeline(const std::vector<int32_t>& toks, int startPos, int validCount,
                     bool isPrefill, bool needLogits, std::string& err) {
+        long long tRunStart = nowMs();
+        int maxKvCur = 0;
+        double embMs = 0, segMs = 0, headMs = 0, fillMs = 0, execMs = 0, collectMs = 0;
+        stateHitsAcc = 0; stateMissesAcc = 0; kvAppendsAcc = 0;
         std::vector<float> curHidden;
         int curRows = 0;
         int curHDim = hiddenSize > 0 ? hiddenSize : 0;
+        double hMaxAbs = 0; int hTotal = 0, hNonZero = 0, hNan = 0;
+        float lgMax = 0, lgMin = 0; std::vector<int> lgTop5;
+
+        ScopeExitGuard telemGuard; telemGuard.fn = [&]() {
+            long long dt = nowMs() - tRunStart;
+            std::lock_guard<std::mutex> lk(telemM);
+            if (isPrefill) {
+                telem.prefillMs += (double)dt;
+                telem.prefillEmbMs += embMs; telem.prefillSegMs += segMs; telem.prefillHeadMs += headMs;
+            } else {
+                telem.decodeMsTotal += (double)dt; telem.decodeSteps++; telem.lastDecodeMs = (double)dt;
+                telem.lastEmbMs = embMs; telem.lastSegMs = segMs; telem.lastHeadMs = headMs;
+                telem.lastFillMs = fillMs; telem.lastExecMs = execMs; telem.lastCollectMs = collectMs;
+                telem.hiddenMaxAbs = hMaxAbs; telem.hiddenTotal = hTotal;
+                telem.hiddenNonZero = hNonZero; telem.hiddenNan = hNan;
+                telem.logitsMax = lgMax; telem.logitsMin = lgMin; telem.logitsTop5 = lgTop5;
+            }
+            telem.stateHits += stateHitsAcc; telem.stateMisses += stateMissesAcc;
+            telem.kvAppends += kvAppendsAcc;
+            telem.lastKvCount = maxKvCur;
+        };
 
         // 1. Embedding stages
         for (auto& stp : stages) {
             if (stp->role != "embed") continue;
+            long long te0 = nowMs();
             int gi = isPrefill ? stp->prefillIdx : stp->decodeIdx;
             PWorkGraph& w = *stp->works[gi];
             int Bemb = std::max(1, w.g->blockLen);
@@ -2761,12 +3212,14 @@ struct PipelineRunner : EngineBase {
                 got += (int)takeRows;
                 if (takeRows == 0) { err = stp->binName + " embed 输出为空"; return -1; }
             }
+            embMs += (double)(nowMs() - te0);
             break;
         }
 
         // 2. Decoder segments in order
         for (auto& stp : stages) {
             if (stp->role != "seg") continue;
+            long long ts0 = nowMs();
             int gi = isPrefill ? stp->prefillIdx : stp->decodeIdx;
             PWorkGraph& w = *stp->works[gi];
             int hi = findHiddenInput(w.g, curHDim);
@@ -2774,11 +3227,16 @@ struct PipelineRunner : EngineBase {
             if (hi >= 0 && !curHidden.empty()) {
                 writeHiddenToInput(w.inBuf[hi].data(), w.g->ins[hi], curHidden, curRows, curHDim, false);
             }
+            long long ts1 = nowMs();
+            fillMs += (double)(ts1 - ts0);
             if (!execOne(w, err)) {
                 if (!abortFlag.load()) err = stp->binName + ": " + (err.empty() ? "segment 执行失败" : err);
                 return -1;
             }
+            long long ts2 = nowMs();
+            execMs += (double)(ts2 - ts1);
             collectOutputs(*stp, w, validCount);
+            segMs += (double)(nowMs() - ts0);
             int ho = findHiddenOutput(w.g, curHDim, hi);
             if (ho >= 0) {
                 std::vector<float> nextHidden;
@@ -2794,6 +3252,16 @@ struct PipelineRunner : EngineBase {
             }
         }
 
+        collectMs = (double)(nowMs() - tRunStart) - embMs - fillMs - execMs;
+        if (collectMs < 0) collectMs = 0;
+        hTotal = (int)curHidden.size(); hNonZero = 0; hNan = 0; hMaxAbs = 0;
+        for (float v : curHidden) {
+            if (std::isnan(v) || std::isinf(v)) { ++hNan; continue; }
+            float a = std::fabs(v);
+            if (a > 1e-12f) ++hNonZero;
+            if (a > hMaxAbs) hMaxAbs = a;
+        }
+        for (const auto& s : stages) if (s->kvCount > maxKvCur) maxKvCur = s->kvCount;
         contextUsed = std::max(contextUsed, startPos + validCount);
         if (!needLogits) return -2;  // distinct from error -1: chunk executed fine, caller did not request logits
 
@@ -2809,11 +3277,13 @@ struct PipelineRunner : EngineBase {
             if (hi >= 0 && !curHidden.empty()) {
                 writeHiddenToInput(w.inBuf[hi].data(), w.g->ins[hi], curHidden, curRows, curHDim, true);
             }
+            long long th0 = nowMs();
             if (!execOne(w, err)) {
                 if (!abortFlag.load()) err = stp->binName + ": " + (err.empty() ? "lm_head 执行失败" : err);
                 return -1;
             }
             collectOutputs(*stp, w, validCount);
+            headMs += (double)(nowMs() - th0);
             int li = w.g->logitsIdx;
             if (li < 0) {
                 size_t best = 0;
@@ -2828,6 +3298,19 @@ struct PipelineRunner : EngineBase {
             const uint8_t* base = w.outBuf[li].data();
             samplerScratch.resize(vocab);
             for (size_t i = 0; i < vocab; ++i) samplerScratch[i] = readTensorElem(base + i * es, m);
+            if (vocab > 0) {
+                lgMax = lgMin = samplerScratch[0];
+                std::vector<int> idxAll(vocab);
+                std::iota(idxAll.begin(), idxAll.end(), 0);
+                size_t tk = std::min((size_t)5, vocab);
+                std::partial_sort(idxAll.begin(), idxAll.begin() + tk, idxAll.end(),
+                                  [&](int a, int b) { return samplerScratch[a] > samplerScratch[b]; });
+                lgTop5.assign(idxAll.begin(), idxAll.begin() + tk);
+                for (size_t i = 1; i < vocab; ++i) {
+                    if (samplerScratch[i] > lgMax) lgMax = samplerScratch[i];
+                    if (samplerScratch[i] < lgMin) lgMin = samplerScratch[i];
+                }
+            }
 
             if (lastRepeatPenalty != 1.0f && !recentTokens.empty()) {
                 std::set<int> seen;
@@ -2937,6 +3420,13 @@ struct PipelineRunner : EngineBase {
         }
         worker = std::thread([this, tokens, mt, prefillB]() {
             std::string runErr;
+            {
+                std::lock_guard<std::mutex> lk(telemM);
+                telem.prefillMs = 0; telem.decodeMsTotal = 0; telem.lastDecodeMs = 0; telem.decodeSteps = 0;
+                telem.prefillEmbMs = telem.prefillSegMs = telem.prefillHeadMs = 0;
+                telem.stateHits = telem.stateMisses = telem.kvAppends = 0;
+            }
+            long long prefillStartMs = nowMs();
             int pos = 0, nextTok = -1;
             if (!tokens.empty()) {
                 while (pos < (int)tokens.size() && !abortFlag.load()) {
@@ -2945,8 +3435,11 @@ struct PipelineRunner : EngineBase {
                     if (n <= 0) break;
                     std::vector<int32_t> chunk(tokens.begin() + pos, tokens.begin() + pos + n);
                     bool lastChunk = (pos + n >= (int)tokens.size());
-                    bool tightWindow = (contextMax > 0 && (contextMax - pos) <= prefillB);
-                    bool stepByOne = tightWindow || (n < prefillB && hasRecurrentState);
+                    // Author contract: use s1 decode graphs only when fewer than prefillB context slots remain.
+                    // Normal partial prefill chunks must run ONE s64 pass (GenieX does the same; stepByOne per-token
+                    // passes multiply KV-window transfers by 64 and destroy both prefill latency and throughput).
+                    bool tightWindow = (contextMax > 0 && (contextMax - pos) < prefillB);
+                    bool stepByOne = tightWindow;
                     if (stepByOne) {
                         for (int k = 0; k < n && !abortFlag.load(); ++k) {
                             bool lastOne = (k == n - 1);
@@ -2978,6 +3471,10 @@ struct PipelineRunner : EngineBase {
                 int r = runPipeline(dummy, 0, 1, false, true, runErr);
                 if (r < 0) { finishWith(abortFlag.load() ? 1 : -10, runErr); return; }
                 nextTok = r; pos = 1;
+            }
+            {
+                std::lock_guard<std::mutex> lk(telemM);
+                telem.prefillMs = (double)(nowMs() - prefillStartMs);
             }
             int emitted = 0;
             if (nextTok >= 0 && !isStopToken(nextTok) && !abortFlag.load()) {
