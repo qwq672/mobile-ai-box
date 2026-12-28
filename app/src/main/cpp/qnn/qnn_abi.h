@@ -152,6 +152,85 @@ using ContextCreateFromBinaryFn = ErrorHandle (*)(BackendHandle backend, DeviceH
                                                   ProfileHandle profile);
 using ContextFreeFn = ErrorHandle (*)(ContextHandle context, ProfileHandle profile);
 using ContextGetPropertyFn = ErrorHandle (*)(ContextHandle context, void* const* properties);
+
+// QnnContext_createFromBinaryListAsync + notify callback ABI (verified against official QnnContext.h).
+using ContextCreateNotifyFn = void (*)(ContextHandle context, GraphHandle graph, const char* graphName,
+                                       int32_t notifyType, void* notifyParam, ErrorHandle status);
+struct ContextParamsV1 {
+    const void* const* config;          // const QnnContext_Config_t** (NULL-terminated)
+    const void* binaryBuffer;
+    ContextBinarySize binaryBufferSize; // uint64_t
+    ProfileHandle profile;
+    ContextCreateNotifyFn notifyFunc;
+    void* notifyParam;
+};
+static_assert(sizeof(ContextParamsV1) == 48, "ContextParamsV1 must be 48 bytes");
+static_assert(offsetof(ContextParamsV1, notifyFunc) == 32 && offsetof(ContextParamsV1, notifyParam) == 40,
+              "ContextParamsV1 offsets mismatch");
+
+struct ContextParams {
+    uint32_t version;
+    uint32_t versionPad;
+    ContextParamsV1 v1;
+};
+static_assert(sizeof(ContextParams) == 56 && offsetof(ContextParams, v1) == 8,
+              "ContextParams must have v1 at offset 8 and size 56");
+
+using ContextCreateFromBinaryListAsyncFn = ErrorHandle (*)(BackendHandle backend, DeviceHandle device,
+    const ContextParams* const* contextParams, const void* const* listConfig, SignalHandle signal);
+
+// HTP PerfInfrastructure DCVS ABI (verified against official QnnHtpPerfInfrastructure.h / QnnHtpDevice.h).
+using DeviceGetInfrastructureFn = ErrorHandle (*)(void** infra);
+using CreatePowerConfigIdFn = ErrorHandle (*)(uint32_t deviceId, uint32_t coreId, uint32_t* powerConfigId);
+using DestroyPowerConfigIdFn = ErrorHandle (*)(uint32_t powerConfigId);
+using SetPowerConfigFn = ErrorHandle (*)(uint32_t powerConfigId, const void* const* configArr);
+
+struct PowerDcvsV3 {
+    uint32_t contextId;
+    uint32_t setDcvsEnable;
+    uint32_t dcvsEnable;
+    uint32_t powerMode;
+    uint32_t setSleepLatency;
+    uint32_t sleepLatency;
+    uint32_t setSleepDisable;
+    uint32_t sleepDisable;
+    uint32_t setBusParams;
+    uint32_t busVoltageCornerMin;
+    uint32_t busVoltageCornerTarget;
+    uint32_t busVoltageCornerMax;
+    uint32_t setCoreParams;
+    uint32_t coreVoltageCornerMin;
+    uint32_t coreVoltageCornerTarget;
+    uint32_t coreVoltageCornerMax;
+};
+
+struct PowerConfig {
+    uint32_t option;  // 1 = POWER_CONFIGOPTION_DCVS_V3 (union starts at offset 4)
+    union {
+        PowerDcvsV3 dcvsV3;
+        uint32_t u32val;
+        uint32_t opaque[16];  // official union max alignment is 4 (size 64B, outer size 68B)
+    };
+};
+static_assert(sizeof(PowerDcvsV3) == 64, "PowerDcvsV3 must be 64 bytes");
+static_assert(sizeof(PowerConfig) == 68 && offsetof(PowerConfig, dcvsV3) == 4,
+              "PowerConfig must be 68 bytes with union at offset 4");
+
+struct HtpPerfInfra {
+    CreatePowerConfigIdFn createPowerConfigId;
+    DestroyPowerConfigIdFn destroyPowerConfigId;
+    SetPowerConfigFn setPowerConfig;
+    void* setMemoryConfig;
+};
+
+struct HtpDeviceInfra {
+    uint32_t infraType;  // 0 = QNN_HTP_DEVICE_INFRASTRUCTURE_TYPE_PERF
+    uint32_t infraPad;
+    HtpPerfInfra perfInfra;
+};
+static_assert(sizeof(HtpPerfInfra) == 32, "HtpPerfInfra must be 32 bytes");
+static_assert(sizeof(HtpDeviceInfra) == 40 && offsetof(HtpDeviceInfra, perfInfra) == 8,
+              "HtpDeviceInfra must have inline perfInfra at offset 8");
 using GraphRetrieveFn = ErrorHandle (*)(ContextHandle context, const char* graphName, GraphHandle* graph);
 using GraphExecuteFn = ErrorHandle (*)(GraphHandle graph, const Tensor* inputs, uint32_t numInputs,
                                        Tensor* outputs, uint32_t numOutputs, ProfileHandle profile,
@@ -184,6 +263,8 @@ constexpr size_t kFnBackendFree = 64;
 constexpr size_t kFnContextCreateFromBinary = 104;
 constexpr size_t kFnContextFree = 112;
 constexpr size_t kFnContextGetProperty = 504; // idx 63 * 8, relative to inline function table (kInterfaceFnsOffset)
+constexpr size_t kFnContextCreateFromBinaryListAsync = 448; // verified offsetof minus backendCreate base
+constexpr size_t kFnDeviceGetInfrastructure = 312;          // verified offsetof minus backendCreate base
 constexpr size_t kFnGraphRetrieve = 160;
 constexpr size_t kFnGraphExecute = 168;
 constexpr size_t kFnDeviceCreate = 320;
@@ -230,6 +311,17 @@ constexpr int32_t kPriorityHigh = 200;
 constexpr uint32_t kHtpContextWeightSharing = 1;
 constexpr uint32_t kHtpContextMultiContextGroup = 2;   // QNN_HTP_CONTEXT_CONFIG_OPTION_REGISTER_MULTI_CONTEXTS
 constexpr uint32_t kHtpContextIoMemEstimation = 6;     // QNN_HTP_CONTEXT_CONFIG_OPTION_IO_MEM_ESTIMATION
+constexpr uint32_t kHtpContextShareResources = 5;      // QNN_HTP_CONTEXT_CONFIG_OPTION_SHARE_RESOURCES (bool @ union+0)
+constexpr uint32_t kHtpContextShareResOptType = 10;    // QNN_HTP_CONTEXT_CONFIG_OPTION_SHARE_RESOURCES_OPTIMIZATION_TYPE
+constexpr uint32_t kHtpContextReusedIoLimit = 17;      // QNN_HTP_CONTEXT_CONFIG_OPTION_REUSED_IO_LIMIT (uint64 MB)
+constexpr uint32_t kContextParamsVersion1 = 1;
+constexpr int32_t kContextNotifyTypeGraphInit = 0;
+constexpr int32_t kContextNotifyTypeContextInit = 1;
+constexpr uint32_t kPowerConfigOptionDcvsV3 = 1;
+constexpr uint32_t kPowerModePerformance = 0x10;       // QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE
+constexpr uint32_t kCornerTurboPlus = 0x90;
+constexpr uint32_t kCornerTurbo = 0x80;
+constexpr uint32_t kCornerNomPlus = 0x70;
 constexpr uint32_t kDeviceConfigOptionCustom = 0;
 constexpr uint32_t kHtpDeviceOptionSignedPd = 2;
 constexpr int32_t kLogLevelInfo = 3;

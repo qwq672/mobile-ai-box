@@ -6,6 +6,7 @@ import com.aibox.domain.inference.BackendStats
 import com.aibox.domain.inference.BackendType
 import com.aibox.domain.inference.InferenceConfig
 import com.aibox.infra.jni.NativeBridge
+import com.aibox.util.log.LogSystem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
@@ -185,6 +186,9 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 contextMax = effectiveContextMax
                 lastContextUsed = 0
                 lastTokensPerSec = 0f
+                runCatching {
+                    LogSystem.info("aibox.qnn", "QNN load stats ($chosenMode): ${QnnNativeBridge.nativeStatsJson(h)}")
+                }
                 true
             } catch (t: Throwable) {
                 lastError = "QNN load 异常: ${t.javaClass.simpleName}: ${t.message}"
@@ -465,6 +469,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                 if (tail.isNotEmpty()) onToken(tail)
 
                 val st = JSONObject(QnnNativeBridge.nativeStatsJson(h))
+                runCatching { LogSystem.info("aibox.qnn", "QNN gen stats: ${st}") }
                 lastStatus = st.optInt("status", 0)
                 errText = st.optString("error", "")
                 lastTokensPerSec = st.optDouble("tokensPerSecond", 0.0).toFloat()
