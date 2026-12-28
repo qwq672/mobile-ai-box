@@ -233,6 +233,7 @@ constexpr uint32_t kHtpContextIoMemEstimation = 6;     // QNN_HTP_CONTEXT_CONFIG
 constexpr uint32_t kDeviceConfigOptionCustom = 0;
 constexpr uint32_t kHtpDeviceOptionSignedPd = 2;
 constexpr int32_t kLogLevelInfo = 3;
+constexpr uint32_t kLogLevelVerbose = 4;  // QNN_LOG_LEVEL_VERBOSE
 constexpr uint32_t kSignalOptionAbort = 1;
 constexpr int32_t kGraphErrorAborted = 6031;
 

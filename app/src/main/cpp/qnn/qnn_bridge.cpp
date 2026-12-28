@@ -448,8 +448,14 @@ void qnnHtpLogCallback(const char* fmt, int32_t level, uint64_t /*ts*/, va_list 
     __android_log_print(level <= 1 ? ANDROID_LOG_ERROR : (level == 2 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO),
                         "AIBoxQnnHtp", "%s", buf);
     buf[sizeof(buf) - 1] = '\0';
+    // Filter known-benign spam out of the diagnostic ring buffer so root-cause lines survive (GenieX same policy).
+    if (strstr(buf, "[SetBufName]") || strstr(buf, "UnMapping buffer fd") ||
+        strstr(buf, "memory failed to unmap") || strstr(buf, "memory unmap error reporting failed") ||
+        strstr(buf, "m_CFBCallbackInfoObj")) {
+        return;
+    }
     std::lock_guard<std::mutex> lk(g_htpLogMutex);
-    if (g_htpLogs.size() >= 800) g_htpLogs.pop_front();
+    if (g_htpLogs.size() >= 2000) g_htpLogs.pop_front();
     g_htpLogs.emplace_back(buf);
 }
 
@@ -611,8 +617,10 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
     }
 
     if (rt->hHtp && rt->logCreate && !rt->logH) {
-        if (rt->logCreate(reinterpret_cast<void*>(qnnHtpLogCallback), aq::kLogLevelWarn, &rt->logH) != aq::kSuccess) {
+        if (rt->logCreate(reinterpret_cast<void*>(qnnHtpLogCallback), aq::kLogLevelVerbose, &rt->logH) != aq::kSuccess) {
             rt->logH = nullptr;
+        } else if (rt->logSetLogLevel) {
+            rt->logSetLogLevel(rt->logH, aq::kLogLevelWarn);
         }
     }
 
@@ -1049,8 +1057,8 @@ struct ContextOpenOut {
 // device config for unsigned AOT binaries with QNN_DEVICE_ERROR_INVALID_CONFIG (14001).
 struct HtpLogLevelGuard {
     RuntimeApi* rt;
-    explicit HtpLogLevelGuard(RuntimeApi* r) : rt(r) {
-        if (rt && rt->logH && rt->logSetLogLevel) rt->logSetLogLevel(rt->logH, aq::kLogLevelInfo);
+    explicit HtpLogLevelGuard(RuntimeApi* r, int32_t level = aq::kLogLevelInfo) : rt(r) {
+        if (rt && rt->logH && rt->logSetLogLevel) rt->logSetLogLevel(rt->logH, level);
     }
     ~HtpLogLevelGuard() {
         if (rt && rt->logH && rt->logSetLogLevel) rt->logSetLogLevel(rt->logH, aq::kLogLevelWarn);
@@ -1060,14 +1068,16 @@ struct HtpLogLevelGuard {
 bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* binAddr, uint64_t binSize,
                         bool weightSharing, ContextOpenOut& out, std::string& err) {
     HtpLogLevelGuard logGuard(rt);
-    struct Cand { const char* label; int devMode; bool usePrio; };
+    struct Cand { const char* label; int devMode; bool usePrio; bool wsExtra; };
     const Cand cands[] = {
-        {"unsignedPdCustom+prio", 0, true},
-        {"unsignedPdCustom+defaultCfg", 0, false},
-        {"defaultDeviceHandle+defaultCfg", 1, false},
-        {"nullDevice+defaultCfg", 2, false},
-        {"defaultDeviceHandle+prio", 1, true},
-        {"nullDevice+prio", 2, true},
+        {"unsignedPdCustom+prio", 0, true, false},
+        {"unsignedPdCustom+defaultCfg", 0, false, false},
+        {"defaultDeviceHandle+defaultCfg", 1, false, false},
+        {"nullDevice+defaultCfg", 2, false, false},
+        {"defaultDeviceHandle+prio", 1, true, false},
+        {"nullDevice+prio", 2, true, false},
+        {"unsignedPdCustom+prio+ws", 0, true, true},
+        {"nullDevice+defaultCfg+ws", 2, false, true},
     };
     std::string attemptsJson = "[";
     bool firstJson = true;
@@ -1114,7 +1124,7 @@ bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* b
 
         aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
         aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
-        ws.weightSharingEnabled = weightSharing ? 1 : 0;
+        ws.weightSharingEnabled = (weightSharing || c.wsExtra) ? 1 : 0;
         aq::ContextConfig wsWrap{}; wsWrap.option = 0; wsWrap.customConfig = &ws;
         const void* cfgArr[3] = {nullptr, nullptr, nullptr};
         int nCfg = 0;
@@ -1222,12 +1232,14 @@ bool openHtpContextGrouped(RuntimeApi* rt, aq::BackendHandle backend, aq::Device
                            const void* binAddr, uint64_t binSize, bool weightSharing,
                            uint64_t maxSpillFill, aq::ContextHandle firstGroupCtx,
                            ContextOpenOut& out, std::string& err) {
-    HtpLogLevelGuard logGuard(rt);
-    struct Cand { const char* label; bool usePrio; bool useIoEst; };
+    HtpLogLevelGuard logGuard(rt, aq::kLogLevelVerbose);
+    struct Cand { const char* label; bool usePrio; bool useIoEst; bool useWs; };
     const Cand cands[] = {
-        {"groupPrio+ioEst", true, true},
-        {"groupIoEst", false, true},
-        {"groupBasic", false, false},
+        {"groupPrio+ioEst", true, true, false},
+        {"groupIoEst", false, true, false},
+        {"groupBasic", false, false, false},
+        {"groupBasic+ws", false, false, true},
+        {"groupPrio+ws", true, false, true},
     };
     std::string brief;
     std::string lastLogs;
@@ -1250,7 +1262,7 @@ bool openHtpContextGrouped(RuntimeApi* rt, aq::BackendHandle backend, aq::Device
 
         aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
         aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
-        ws.weightSharingEnabled = weightSharing ? 1 : 0;
+        ws.weightSharingEnabled = (weightSharing || c.useWs) ? 1 : 0;
         aq::ContextConfig wsWrap{}; wsWrap.option = 0; wsWrap.customConfig = &ws;
 
         const void* cfgArr[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
@@ -1258,7 +1270,7 @@ bool openHtpContextGrouped(RuntimeApi* rt, aq::BackendHandle backend, aq::Device
         if (c.usePrio) cfgArr[nCfg++] = &prio;
         cfgArr[nCfg++] = &regWrap;
         if (c.useIoEst) cfgArr[nCfg++] = &ioWrap;
-        if (weightSharing) cfgArr[nCfg++] = &wsWrap;
+        if (weightSharing || c.useWs) cfgArr[nCfg++] = &wsWrap;
         cfgArr[nCfg] = nullptr;
 
         aq::ContextHandle ctx = nullptr;
@@ -2163,6 +2175,8 @@ struct PipelineRunner : EngineBase {
         }
         aq::ContextHandle groupFirstCtx = nullptr;
         bool groupBroken = false;
+        std::string firstGroupFailErr;
+        std::vector<std::string> stageTrace;
 
         for (size_t binIdx = 0; binIdx < binPaths.size(); ++binIdx) {
             const std::string& binPath = binPaths[binIdx];
@@ -2183,29 +2197,51 @@ struct PipelineRunner : EngineBase {
             if (infos.empty()) { err = st->binName + " 中没有图"; releaseResources(); return false; }
 
             ContextOpenOut co;
-            std::string openErr;
+            std::string fbErr;
+            std::string grpErr;
             bool opened = false;
             bool openedViaGroup = false;
             if (useGroup && !groupBroken) {
                 aq::ContextHandle fg = groupFirstCtx;
+                std::string gTmp;
                 if (openHtpContextGrouped(rt.get(), backend, sharedDevice, st->mapped->addr, (uint64_t)st->mapped->size,
-                                          cfg["weightSharing"].boolean(false), groupMaxSf, fg, co, openErr)) {
+                                          cfg["weightSharing"].boolean(false), groupMaxSf, fg, co, gTmp)) {
                     opened = true;
                     openedViaGroup = true;
                 } else {
-                    AQ_LOGW("QNN group open failed for %s: %s", st->binName.c_str(), openErr.c_str());
-                    if (!groupFirstCtx) groupBroken = true;  // first stage failed -> keep group consistent
+                    grpErr = gTmp;
+                    AQ_LOGW("QNN group open failed for %s: %s", st->binName.c_str(), gTmp.c_str());
+                    if (!groupFirstCtx) {
+                        groupBroken = true;  // first stage failed -> keep group consistent
+                        firstGroupFailErr = gTmp;
+                    }
                 }
             }
             if (!opened) {
                 if (!openHtpContextAuto(rt.get(), backend, st->mapped->addr, (uint64_t)st->mapped->size,
-                                        cfg["weightSharing"].boolean(false), co, openErr)) {
-                    err = st->binName + " contextCreateFromBinary 失败:\n" + openErr;
+                                        cfg["weightSharing"].boolean(false), co, fbErr)) {
+                    auto tailOf = [](const std::string& v, size_t maxLen) {
+                        return v.size() > maxLen ? v.substr(0, 1600) + "\n...(中段略)...\n" + v.substr(v.size() - (maxLen - 1600)) : v;
+                    };
+                    std::string msg = st->binName + " contextCreateFromBinary 失败:\n";
+                    if (!grpErr.empty()) {
+                        msg += "[分组尝试失败原因]\n" + tailOf(grpErr, 4500) + "\n[普通回退失败原因]\n";
+                    } else if (!firstGroupFailErr.empty()) {
+                        msg += "[分组已在首个分片失败并停用，首个分片分组失败原因]\n" +
+                               tailOf(firstGroupFailErr, 2500) + "\n[本分片普通回退失败原因]\n";
+                    }
+                    msg += fbErr;
+                    if (!stageTrace.empty()) {
+                        msg += "\n--- 此前已加载成功的分片 ---\n";
+                        for (const auto& t : stageTrace) msg += t + "\n";
+                    }
+                    err = msg;
                     releaseResources();
                     return false;
                 }
             }
             st->context = co.context;
+            stageTrace.push_back(st->binName + " -> " + co.usedMode);
             if (openedViaGroup) {
                 st->deviceH = sharedDevice;
                 st->ownsDevice = false;
@@ -2759,7 +2795,7 @@ struct PipelineRunner : EngineBase {
         }
 
         contextUsed = std::max(contextUsed, startPos + validCount);
-        if (!needLogits) return -1;
+        if (!needLogits) return -2;  // distinct from error -1: chunk executed fine, caller did not request logits
 
         // 3. LM head stage
         for (auto& stp : stages) {
@@ -2915,18 +2951,22 @@ struct PipelineRunner : EngineBase {
                         for (int k = 0; k < n && !abortFlag.load(); ++k) {
                             bool lastOne = (k == n - 1);
                             std::vector<int32_t> single{chunk[k]};
+                            runErr.clear();
                             int r = runPipeline(single, pos + k, 1, false, lastOne, runErr);
-                            if (r < 0) {
+                            bool stepOk = lastOne ? (r >= 0) : (r == -2);
+                            if (!stepOk) {
                                 if (abortFlag.load()) { finishWith(1, ""); return; }
-                                finishWith(-10, runErr.empty() ? "prefill decode-step 失败" : runErr); return;
+                                finishWith(-10, runErr.empty() ? "prefill decode-step 失败 (code=" + std::to_string(r) + ")" : runErr); return;
                             }
                             if (lastOne) nextTok = r;
                         }
                     } else {
+                        runErr.clear();
                         int r = runPipeline(chunk, pos, n, true, lastChunk, runErr);
-                        if (r < 0) {
+                        bool chunkOk = lastChunk ? (r >= 0) : (r == -2);
+                        if (!chunkOk) {
                             if (abortFlag.load()) { finishWith(1, ""); return; }
-                            finishWith(-10, runErr.empty() ? "prefill 失败" : runErr); return;
+                            finishWith(-10, runErr.empty() ? "prefill 失败 (code=" + std::to_string(r) + ")" : runErr); return;
                         }
                         if (lastChunk) nextTok = r;
                     }
