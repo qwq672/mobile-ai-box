@@ -396,6 +396,7 @@ struct RuntimeApi {
     aq::BackendCreateFn backendCreate = nullptr;
     aq::BackendFreeFn backendFree = nullptr;
     aq::ContextCreateFromBinaryFn contextCreateFromBinary = nullptr;
+    aq::ContextGetPropertyFn contextGetProperty = nullptr;
     aq::ContextFreeFn contextFree = nullptr;
     aq::GraphRetrieveFn graphRetrieve = nullptr;
     aq::GraphExecuteFn graphExecute = nullptr;
@@ -584,6 +585,7 @@ std::shared_ptr<RuntimeApi> ensureRuntime(
                     rt->backendCreate = fnAt<aq::BackendCreateFn>(table, aq::kFnBackendCreate);
                     rt->backendFree = fnAt<aq::BackendFreeFn>(table, aq::kFnBackendFree);
                     rt->contextCreateFromBinary = fnAt<aq::ContextCreateFromBinaryFn>(table, aq::kFnContextCreateFromBinary);
+                    rt->contextGetProperty = fnAt<aq::ContextGetPropertyFn>(table, aq::kFnContextGetProperty);
                     rt->contextFree = fnAt<aq::ContextFreeFn>(table, aq::kFnContextFree);
                     rt->graphRetrieve = fnAt<aq::GraphRetrieveFn>(table, aq::kFnGraphRetrieve);
                     rt->graphExecute = fnAt<aq::GraphExecuteFn>(table, aq::kFnGraphExecute);
@@ -1026,6 +1028,11 @@ struct GraphInst {
     std::string name;
     aq::GraphHandle handle = nullptr;
     std::vector<TensorMeta> ins, outs;
+    std::vector<std::string> outLogical;
+    std::string outName(size_t i) const {
+        if (i < outLogical.size() && !outLogical[i].empty()) return outLogical[i];
+        return i < outs.size() ? outs[i].name : std::string();
+    }
     int tokenIdx = -1, embedIdx = -1, logitsIdx = -1;
     int blockLen = 1, vocabSize = 0;
 };
@@ -1150,6 +1157,129 @@ bool openHtpContextAuto(RuntimeApi* rt, aq::BackendHandle backend, const void* b
     out.attemptsJson = attemptsJson;
     if (!lastLogs.empty()) brief += "\n最后尝试的 HTP 日志:\n" + lastLogs;
     err = brief;
+    return false;
+}
+
+// Reads max per-graph spill-fill requirement from context binary metadata (GraphInfo V3 graphBlobInfo V1).
+// Returns 0 when metadata does not expose graph blobs; caller then skips group registration.
+uint64_t readBinaryMaxSpillFill(RuntimeApi* rt, const MappedFile& mf) {
+    if (!rt || !rt->sysCreate || !rt->sysGetMetaData || !rt->sysFree) return 0;
+    aq::SystemContextHandle sysCtx = nullptr;
+    if (rt->sysCreate(&sysCtx) != aq::kSuccess || !sysCtx) return 0;
+    uint64_t maxSf = 0;
+    const void* binInfo = nullptr;
+    auto e = rt->sysGetMetaData(sysCtx, mf.addr, mf.size, &binInfo);
+    if (e == aq::kSuccess && binInfo) {
+        const char* base = (const char*)binInfo;
+        int32_t version = *(const int32_t*)base;
+        size_t numOff = 120, ptrOff = 128;
+        if (version == 3) { numOff = 96; ptrOff = 104; }
+        else if (version != 1 && version != 2) { rt->sysFree(sysCtx); return 0; }
+        uint32_t numGraphs = *(const uint32_t*)(base + numOff);
+        const char* graphs = *(const char* const*)(base + ptrOff);
+        if (numGraphs <= 256 && (numGraphs == 0 || graphs)) {
+            const size_t graphStride = sizeof(aq::SystemGraphInfo);
+            for (uint32_t g = 0; g < numGraphs; ++g) {
+                const char* gp = graphs + (size_t)g * graphStride;
+                uint32_t gv = *(const uint32_t*)gp;
+                if (gv != 3) continue;  // QNN_SYSTEM_CONTEXT_GRAPH_INFO_VERSION_3
+                uint32_t blobSize = *(const uint32_t*)(gp + 64);
+                const char* blob = *(const char* const*)(gp + 72);
+                if (!blob || blobSize < 16) continue;
+                uint32_t bv = *(const uint32_t*)blob;
+                if (bv != 1) continue;  // QNN_SYSTEM_CONTEXT_HTP_GRAPH_INFO_BLOB_VERSION_V1
+                uint64_t sf = 0;
+                memcpy(&sf, blob + 8, sizeof(uint64_t));
+                if (sf > maxSf && sf < (8ULL << 30)) maxSf = sf;
+            }
+        }
+    }
+    rt->sysFree(sysCtx);
+    return maxSf;
+}
+
+aq::DeviceHandle createGroupSharedDevice(RuntimeApi* rt) {
+    if (!rt || !rt->deviceCreate) return nullptr;
+    aq::DeviceHandle dev = nullptr;
+    aq::HtpSignedPdCustomConfig htpDc{};
+    htpDc.option = aq::kHtpDeviceOptionSignedPd;
+    htpDc.deviceId = 0;
+    htpDc.useSignedPd = 0;
+    aq::DeviceConfig dc{};
+    dc.option = aq::kDeviceConfigOptionCustom;
+    dc.customConfig = &htpDc;
+    const void* dcArr[2] = {&dc, nullptr};
+    if (rt->deviceCreate(rt->logH, dcArr, &dev) == aq::kSuccess && dev) return dev;
+    dev = nullptr;
+    if (rt->deviceCreate(rt->logH, nullptr, &dev) == aq::kSuccess && dev) return dev;
+    return nullptr;
+}
+
+// Creates context inside a shared multi-context group (REGISTER_MULTI_CONTEXTS) on one shared device handle.
+// Group registration lets QNN share one spill-fill buffer of maxSpillFillBuffer bytes and place contexts that
+// overflow the first ~3.75GB PD address space into additional process domains (pdId 1/2/3).
+bool openHtpContextGrouped(RuntimeApi* rt, aq::BackendHandle backend, aq::DeviceHandle sharedDev,
+                           const void* binAddr, uint64_t binSize, bool weightSharing,
+                           uint64_t maxSpillFill, aq::ContextHandle firstGroupCtx,
+                           ContextOpenOut& out, std::string& err) {
+    HtpLogLevelGuard logGuard(rt);
+    struct Cand { const char* label; bool usePrio; bool useIoEst; };
+    const Cand cands[] = {
+        {"groupPrio+ioEst", true, true},
+        {"groupIoEst", false, true},
+        {"groupBasic", false, false},
+    };
+    std::string brief;
+    std::string lastLogs;
+    for (const auto& c : cands) {
+        htpLogClear();
+        aq::HtpContextCustomConfig reg{};
+        reg.option = aq::kHtpContextMultiContextGroup;
+        reg.opaque[0] = reinterpret_cast<uint64_t>(firstGroupCtx);
+        reg.opaque[1] = maxSpillFill;
+        aq::ContextConfig regWrap{};
+        regWrap.option = 0;  // QNN_CONTEXT_CONFIG_OPTION_CUSTOM
+        regWrap.customConfig = &reg;
+
+        aq::HtpContextCustomConfig ioEst{};
+        ioEst.option = aq::kHtpContextIoMemEstimation;
+        ioEst.weightSharingEnabled = 1;  // union offset 0 = bool ioMemEstimation
+        aq::ContextConfig ioWrap{};
+        ioWrap.option = 0;
+        ioWrap.customConfig = &ioEst;
+
+        aq::ContextConfig prio{}; prio.option = aq::kContextOptionPriority; prio.priority = aq::kPriorityHigh;
+        aq::HtpContextCustomConfig ws{}; ws.option = aq::kHtpContextWeightSharing;
+        ws.weightSharingEnabled = weightSharing ? 1 : 0;
+        aq::ContextConfig wsWrap{}; wsWrap.option = 0; wsWrap.customConfig = &ws;
+
+        const void* cfgArr[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+        int nCfg = 0;
+        if (c.usePrio) cfgArr[nCfg++] = &prio;
+        cfgArr[nCfg++] = &regWrap;
+        if (c.useIoEst) cfgArr[nCfg++] = &ioWrap;
+        if (weightSharing) cfgArr[nCfg++] = &wsWrap;
+        cfgArr[nCfg] = nullptr;
+
+        aq::ContextHandle ctx = nullptr;
+        aq::ErrorHandle ce = rt->contextCreateFromBinary(backend, sharedDev, cfgArr, binAddr,
+                                                         (aq::ContextBinarySize)binSize, &ctx, nullptr);
+        std::string lt = htpLogTail(60);
+        if (ce == aq::kSuccess && ctx) {
+            out.context = ctx;
+            out.device = nullptr;  // shared device owned by caller
+            out.usedMode = std::string("sharedDev+") + c.label;
+            out.attemptsJson = "[]";
+            AQ_LOGI("QNN group contextCreateFromBinary ok via %s", out.usedMode.c_str());
+            return true;
+        }
+        if (ctx && rt->contextFree) rt->contextFree(ctx, nullptr);
+        std::string msg = qnnErrText(rt, ce);
+        if (!brief.empty()) brief += "\n";
+        brief += std::string(c.label) + ": " + msg;
+        lastLogs = lt;
+    }
+    err = brief + "\n最后尝试的 HTP 日志:\n" + lastLogs;
     return false;
 }
 
@@ -1306,7 +1436,8 @@ struct GraphRunner : EngineBase {
         cfgEmbedFile = embedPathOverride.empty() ? cfg["embeddingFile"].str() : embedPathOverride;
         cfgEmbedDtype = cfg["embeddingDtype"].str("fp16");
         maskAdditive = cfg["maskAdditive"].boolean(true);
-        maskNegFp16 = (float)cfg["maskNegValue"].number(-65504.0);
+        maskNegFp16 = (float)cfg["maskNegFp16Value"].number(cfg["maskNegValue"].number(-65504.0));
+        maskNegFp32 = (float)cfg["maskNegFp32Value"].number(cfg["maskNegValue"].number(-10000.0));
         padToken = cfg["padToken"].integer(248046);
         ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
         ropeHalfPacked = cfg["ropeHalfPacked"].boolean(true);
@@ -1766,10 +1897,15 @@ struct PStage {
     std::string role = "seg";  // embed | seg | head
     aq::ContextHandle context = nullptr;
     aq::DeviceHandle deviceH = nullptr;
+    bool ownsDevice = true;
     std::vector<std::unique_ptr<GraphInst>> graphs;
     std::vector<std::unique_ptr<PWorkGraph>> works;
     int prefillIdx = 0, decodeIdx = 0;
     std::unordered_map<std::string, std::vector<uint8_t>> states;
+    // Concat fixed-window KV cache store: holds up to storeCap tokens per state key (token 0 = oldest retained).
+    std::unordered_map<std::string, std::vector<uint8_t>> kvHist;
+    std::unordered_map<std::string, int> kvHistTokens;
+    int kvCount = 0;  // total tokens currently represented by KV cache cursors
     std::unique_ptr<MappedFile> mapped;
 };
 
@@ -1782,10 +1918,13 @@ struct PipelineRunner : EngineBase {
     std::string cfgTokenInput, cfgEmbedInput, cfgHiddenInput, cfgHiddenOutput, cfgLogitsOutput;
     std::map<std::string, std::string> cfgStatePairs;
     std::map<std::string, std::string> cfgRoles;
+    std::map<std::string, std::map<std::string, std::string>> cfgOutAliases;
+    aq::DeviceHandle sharedDevice = nullptr;
+    bool hasRecurrentState = false;
     std::vector<int> stopIds{248044, 248046};
     int padToken = 248044;
     bool maskAdditive = true;
-    float maskNegFp16 = -65504.0f, maskNegFp32 = -1e9f;
+    float maskNegFp16 = -65504.0f, maskNegFp32 = -10000.0f;
     int maskActiveInt = 1, maskInactiveInt = 0;
     float ropeTheta = 10000000.0f;
     int ropeDim = 64;
@@ -1843,13 +1982,16 @@ struct PipelineRunner : EngineBase {
     void releaseResources() override {
         destroySignal();
         for (auto& s : stages) {
+            if (!s) continue;
             for (auto& g : s->graphs) g->handle = nullptr;
             if (s->context && rt && rt->contextFree) rt->contextFree(s->context, nullptr);
             s->context = nullptr;
-            if (s->deviceH && rt && rt->deviceFree) { rt->deviceFree(s->deviceH); s->deviceH = nullptr; }
+            if (s->deviceH && s->ownsDevice && rt && rt->deviceFree) { rt->deviceFree(s->deviceH); }
+            s->deviceH = nullptr;
             s->mapped.reset();
         }
         stages.clear();
+        if (sharedDevice && rt && rt->deviceFree) { rt->deviceFree(sharedDevice); sharedDevice = nullptr; }
         if (backend && rt && rt->backendFree) { rt->backendFree(backend); backend = nullptr; }
     }
 
@@ -1915,7 +2057,7 @@ struct PipelineRunner : EngineBase {
 
     int findHiddenOutput(const GraphInst* g, int hs, int refInIdx) const {
         if (!cfgHiddenOutput.empty()) {
-            for (size_t i = 0; i < g->outs.size(); ++i) if (g->outs[i].name == cfgHiddenOutput) return (int)i;
+            for (size_t i = 0; i < g->outs.size(); ++i) if (g->outName(i) == cfgHiddenOutput || g->outs[i].name == cfgHiddenOutput) return (int)i;
         }
         // Prefer exact shape match with hidden input (residual stream)
         if (refInIdx >= 0) {
@@ -1925,7 +2067,7 @@ struct PipelineRunner : EngineBase {
             }
         }
         for (size_t o = 0; o < g->outs.size(); ++o) {
-            const std::string ln = lowerStr(g->outs[o].name);
+            const std::string ln = lowerStr(g->outName(o));
             if (ln.find("hidden") != std::string::npos && ln.find("past") == std::string::npos &&
                 ln.find("cache") == std::string::npos) return (int)o;
         }
@@ -1938,7 +2080,7 @@ struct PipelineRunner : EngineBase {
 
     int pickEmbedOutput(const GraphInst* g) const {
         for (size_t o = 0; o < g->outs.size(); ++o) {
-            const std::string ln = lowerStr(g->outs[o].name);
+            const std::string ln = lowerStr(g->outName(o));
             if (ln.find("embed") != std::string::npos || ln.find("hidden") != std::string::npos) return (int)o;
         }
         if (hiddenSize > 0) {
@@ -1962,7 +2104,8 @@ struct PipelineRunner : EngineBase {
         cfgHiddenOutput = cfg["hiddenOutput"].str();
         cfgLogitsOutput = cfg["logitsOutput"].str();
         maskAdditive = cfg["maskAdditive"].boolean(true);
-        maskNegFp16 = (float)cfg["maskNegValue"].number(-65504.0);
+        maskNegFp16 = (float)cfg["maskNegFp16Value"].number(cfg["maskNegValue"].number(-65504.0));
+        maskNegFp32 = (float)cfg["maskNegFp32Value"].number(cfg["maskNegValue"].number(-10000.0));
         padToken = cfg["padToken"].integer(248044);
         ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
         ropeDim = cfg["ropeDim"].integer(64);
@@ -1977,6 +2120,14 @@ struct PipelineRunner : EngineBase {
             for (const auto& kv : cfg["statePairs"].obj) cfgStatePairs[kv.first] = kv.second.str();
         if (cfg["roles"].type == Json::OBJ)
             for (const auto& kv : cfg["roles"].obj) cfgRoles[kv.first] = lowerStr(kv.second.str());
+        if (cfg["outputAliasesByGraph"].type == Json::OBJ) {
+            for (const auto& gkv : cfg["outputAliasesByGraph"].obj) {
+                if (gkv.second.type != Json::OBJ) continue;
+                std::map<std::string, std::string> m;
+                for (const auto& okv : gkv.second.obj) m[okv.first] = okv.second.str();
+                cfgOutAliases[gkv.first] = std::move(m);
+            }
+        }
         std::vector<std::string> cfgBinNames;
         if (cfg["binNames"].type == Json::ARR) {
             for (const auto& x : cfg["binNames"].arr) if (x.type == Json::STR) cfgBinNames.push_back(x.s);
@@ -1989,6 +2140,29 @@ struct PipelineRunner : EngineBase {
                   "\nADSP_LIBRARY_PATH=" + (getenv("ADSP_LIBRARY_PATH") ? getenv("ADSP_LIBRARY_PATH") : "");
             return false;
         }
+
+        bool useGroup = cfg["groupMultiContexts"].boolean(true) && binPaths.size() > 1;
+        uint64_t groupMaxSf = 0;
+        if (useGroup) {
+            for (const auto& bp : binPaths) {
+                MappedFile tmpMf;
+                std::string tmpErr;
+                if (tmpMf.map(bp, tmpErr)) {
+                    uint64_t sf = readBinaryMaxSpillFill(rt.get(), tmpMf);
+                    if (sf > groupMaxSf) groupMaxSf = sf;
+                }
+            }
+            if (groupMaxSf == 0) {
+                // Newer GraphBlobInfo V2 omits spillFillBufferSize; group is still valuable for PD placement.
+                groupMaxSf = 64ULL * 1024 * 1024;
+                AQ_LOGW("QNN binary metadata has no V1 spillFillBufferSize; using fallback group maxSpillFill=64MiB");
+            }
+            sharedDevice = createGroupSharedDevice(rt.get());
+            AQ_LOGI("QNN pipeline multi-context group enabled: maxSpillFill=%llu sharedDev=%p",
+                    (unsigned long long)groupMaxSf, (void*)sharedDevice);
+        }
+        aq::ContextHandle groupFirstCtx = nullptr;
+        bool groupBroken = false;
 
         for (size_t binIdx = 0; binIdx < binPaths.size(); ++binIdx) {
             const std::string& binPath = binPaths[binIdx];
@@ -2010,14 +2184,49 @@ struct PipelineRunner : EngineBase {
 
             ContextOpenOut co;
             std::string openErr;
-            if (!openHtpContextAuto(rt.get(), backend, st->mapped->addr, (uint64_t)st->mapped->size,
-                                    cfg["weightSharing"].boolean(false), co, openErr)) {
-                err = st->binName + " contextCreateFromBinary 失败:\n" + openErr;
-                releaseResources();
-                return false;
+            bool opened = false;
+            bool openedViaGroup = false;
+            if (useGroup && !groupBroken) {
+                aq::ContextHandle fg = groupFirstCtx;
+                if (openHtpContextGrouped(rt.get(), backend, sharedDevice, st->mapped->addr, (uint64_t)st->mapped->size,
+                                          cfg["weightSharing"].boolean(false), groupMaxSf, fg, co, openErr)) {
+                    opened = true;
+                    openedViaGroup = true;
+                } else {
+                    AQ_LOGW("QNN group open failed for %s: %s", st->binName.c_str(), openErr.c_str());
+                    if (!groupFirstCtx) groupBroken = true;  // first stage failed -> keep group consistent
+                }
+            }
+            if (!opened) {
+                if (!openHtpContextAuto(rt.get(), backend, st->mapped->addr, (uint64_t)st->mapped->size,
+                                        cfg["weightSharing"].boolean(false), co, openErr)) {
+                    err = st->binName + " contextCreateFromBinary 失败:\n" + openErr;
+                    releaseResources();
+                    return false;
+                }
             }
             st->context = co.context;
-            st->deviceH = co.device;
+            if (openedViaGroup) {
+                st->deviceH = sharedDevice;
+                st->ownsDevice = false;
+                if (!groupFirstCtx) {
+                    groupFirstCtx = st->context;
+                    if (rt->contextGetProperty) {
+                        uint64_t sfSize = 0;
+                        struct { uint32_t option; uint32_t pad; uint64_t val; } htpProp{2, 0, 0};
+                        struct { uint32_t option; uint32_t pad; void* custom; } ctxProp{0, 0, &htpProp};
+                        void* propsArr[2] = {&ctxProp, nullptr};
+                        if (rt->contextGetProperty(st->context, propsArr) == aq::kSuccess && htpProp.val > 0) {
+                            sfSize = htpProp.val;
+                            AQ_LOGI("QNN contextGetProperty first group context spillfillBufferSize=%llu",
+                                    (unsigned long long)sfSize);
+                        }
+                    }
+                }
+            } else {
+                st->deviceH = co.device;
+                st->ownsDevice = true;
+            }
             AQ_LOGI("QNN stage %s loaded via %s", st->binName.c_str(), co.usedMode.c_str());
 
             for (const auto& rg : infos) {
@@ -2031,9 +2240,19 @@ struct PipelineRunner : EngineBase {
                     return false;
                 }
                 gi->ins = rg.ins; gi->outs = rg.outs;
+                gi->outLogical.resize(gi->outs.size());
+                for (size_t i = 0; i < gi->outs.size(); ++i) gi->outLogical[i] = gi->outs[i].name;
+                auto aliasIt = cfgOutAliases.find(rg.name);
+                if (aliasIt != cfgOutAliases.end()) {
+                    for (size_t i = 0; i < gi->outs.size(); ++i) {
+                        auto mIt = aliasIt->second.find(gi->outs[i].name);
+                        if (mIt != aliasIt->second.end() && !mIt->second.empty()) gi->outLogical[i] = mIt->second;
+                    }
+                }
                 for (size_t i = 0; i < gi->ins.size(); ++i) {
                     const auto& m = gi->ins[i];
                     std::string ln = lowerStr(m.name);
+                    if (ln.find("recurrent_state") != std::string::npos) hasRecurrentState = true;
                     if (!cfgTokenInput.empty() && m.name == cfgTokenInput) { gi->tokenIdx = (int)i; continue; }
                     if (!cfgEmbedInput.empty() && m.name == cfgEmbedInput) { gi->embedIdx = (int)i; continue; }
                     if ((ln.find("input_ids") != std::string::npos || ln.find("token_ids") != std::string::npos ||
@@ -2050,8 +2269,9 @@ struct PipelineRunner : EngineBase {
                 for (size_t i = 0; i < gi->outs.size(); ++i) {
                     const auto& m = gi->outs[i];
                     std::string ln = lowerStr(m.name);
-                    if (!cfgLogitsOutput.empty() && m.name == cfgLogitsOutput) { gi->logitsIdx = (int)i; continue; }
-                    if (ln.find("logits") != std::string::npos) gi->logitsIdx = (int)i;
+                    std::string llog = lowerStr(gi->outName(i));
+                    if (!cfgLogitsOutput.empty() && (m.name == cfgLogitsOutput || gi->outName(i) == cfgLogitsOutput)) { gi->logitsIdx = (int)i; continue; }
+                    if (ln.find("logits") != std::string::npos || llog.find("logits") != std::string::npos) gi->logitsIdx = (int)i;
                 }
                 if (gi->logitsIdx < 0 && st->role == "head" && !gi->outs.empty()) {
                     size_t best = 0;
@@ -2076,12 +2296,22 @@ struct PipelineRunner : EngineBase {
             stages.push_back(std::move(st));
         }
 
-        // Stable order: embed stages -> seg stages (input order preserved) -> head stages
-        std::vector<std::unique_ptr<PStage>> ordered;
-        for (const char* roleName : {"embed", "seg", "head"}) {
-            for (auto& s : stages) if (s->role == roleName) ordered.push_back(std::move(s));
-        }
-        stages = std::move(ordered);
+        // Stable order: embed stages -> seg stages (input order preserved) -> head stages.
+        // Never std::move out of stages in place: moved-from unique_ptrs are nullptr and a later role pass dereferences them.
+        auto roleRank = [](const std::string& r) {
+            if (r == "embed") return 0;
+            if (r == "seg") return 1;
+            if (r == "head") return 2;
+            return 3;
+        };
+        std::stable_sort(stages.begin(), stages.end(),
+                         [&](const std::unique_ptr<PStage>& a, const std::unique_ptr<PStage>& b) {
+                             if (!a) return false;
+                             if (!b) return true;
+                             return roleRank(a->role) < roleRank(b->role);
+                         });
+        stages.erase(std::remove_if(stages.begin(), stages.end(),
+                                    [](const std::unique_ptr<PStage>& s) { return !s; }), stages.end());
 
         if (hiddenSize <= 0) {
             for (const auto& s : stages) {
@@ -2118,9 +2348,125 @@ struct PipelineRunner : EngineBase {
         }
     }
 
+    static bool isPastKvInputName(const std::string& ln) {
+        return ln.find("past_key") != std::string::npos || ln.find("past_value") != std::string::npos;
+    }
+
+    static size_t kvSeqAxisOf(const TensorMeta& m, bool isKey) {
+        if (m.dims.size() < 3) return 0;
+        return isKey ? (m.dims.size() - 1) : (m.dims.size() - 2);
+    }
+
+    static size_t kvSeqCap(const TensorMeta& m, bool isKey) {
+        if (m.dims.empty()) return 1;
+        return std::max<size_t>(1, m.dims[kvSeqAxisOf(m, isKey)]);
+    }
+
+    static std::vector<uint32_t> kvStoreDims(const TensorMeta& inM, bool isKey, size_t storeCapToks) {
+        std::vector<uint32_t> d = inM.dims;
+        size_t a = kvSeqAxisOf(inM, isKey);
+        if (a < d.size()) d[a] = (uint32_t)std::max<size_t>(1, storeCapToks);
+        return d;
+    }
+
+    size_t kvStoreCapTokens(const TensorMeta& inM, bool isKey) const {
+        (void)inM; (void)isKey;
+        // Must NOT depend on the graph's kv_in width: prefill (CL - 64) and decode (CL - 1) differ,
+        // and a changing storeCap would resize/wipe kvHist on every prefill<->decode transition.
+        return (size_t)std::max(contextMax > 0 ? contextMax : 4096, 1024) + 512;
+    }
+
+    int findKvOutForIn(const GraphInst* g, size_t inIdx) const {
+        if (!g || inIdx >= g->ins.size()) return -1;
+        const auto& inM = g->ins[inIdx];
+        std::string ln = lowerStr(inM.name);
+        if (!isPastKvInputName(ln)) return -1;
+        bool isKey = ln.find("key") != std::string::npos;
+        size_t inAxis = kvSeqAxisOf(inM, isKey);
+        std::string wantCk = stateKey(inM.name);
+        for (size_t o = 0; o < g->outs.size(); ++o) {
+            if (g->outs[o].dims.size() < 3 || g->outs[o].dataType != inM.dataType) continue;
+            if (stateKey(g->outName(o)) == wantCk) return (int)o;
+        }
+        for (size_t o = 0; o < g->outs.size(); ++o) {
+            const auto& om = g->outs[o];
+            if (om.dims.size() != inM.dims.size() || om.dataType != inM.dataType) continue;
+            size_t oAxis = isKey ? (om.dims.size() - 1) : (om.dims.size() - 2);
+            bool same = true;
+            for (size_t d = 0; d < om.dims.size(); ++d) {
+                if (d == inAxis || d == oAxis) continue;
+                if (om.dims[d] != inM.dims[d]) { same = false; break; }
+            }
+            if (same) return (int)o;
+        }
+        return -1;
+    }
+
+    bool isIncrementalKv(const GraphInst* g, size_t inIdx, int& outIdx) const {
+        outIdx = -1;
+        if (!g || inIdx >= g->ins.size()) return false;
+        const auto& inM = g->ins[inIdx];
+        std::string ln = lowerStr(inM.name);
+        if (!isPastKvInputName(ln)) return false;
+        int o = findKvOutForIn(g, inIdx);
+        if (o < 0) return false;
+        bool isKey = ln.find("key") != std::string::npos;
+        if (kvSeqCap(g->outs[o], isKey) >= kvSeqCap(inM, isKey)) return false;
+        outIdx = o;
+        return true;
+    }
+
+    // Row-major token copy where each token occupies contiguous innerBytes within each outer block.
+    static size_t copyKvTokens(uint8_t* dst, const std::vector<uint32_t>& dstDims, uint32_t dstType, size_t dstTokOff,
+                               const uint8_t* src, const std::vector<uint32_t>& srcDims, uint32_t srcType, size_t srcTokOff,
+                               size_t nTok, bool isKey) {
+        if (!dst || !src || nTok == 0 || dstDims.size() != srcDims.size() || dstDims.size() < 3 || dstType != srcType) return 0;
+        size_t a = isKey ? (dstDims.size() - 1) : (dstDims.size() - 2);
+        size_t innerBytes = elemByteSize(dstType);
+        for (size_t d = a + 1; d < dstDims.size(); ++d) innerBytes *= dstDims[d];
+        size_t dstLen = dstDims[a], srcLen = srcDims[a];
+        size_t outer = 1;
+        for (size_t d = 0; d < a; ++d) outer *= dstDims[d];
+        if (dstTokOff + nTok > dstLen || srcTokOff + nTok > srcLen) return 0;
+        for (size_t b = 0; b < outer; ++b) {
+            memcpy(dst + b * dstLen * innerBytes + dstTokOff * innerBytes,
+                   src + b * srcLen * innerBytes + srcTokOff * innerBytes,
+                   nTok * innerBytes);
+        }
+        return nTok;
+    }
+
+    static void shiftKvStoreLeft(std::vector<uint8_t>& hist, const std::vector<uint32_t>& sd, uint32_t type,
+                                 size_t shiftTok, bool isKey) {
+        if (shiftTok == 0 || hist.empty() || sd.size() < 3) return;
+        size_t a = isKey ? (sd.size() - 1) : (sd.size() - 2);
+        size_t innerBytes = elemByteSize(type);
+        for (size_t d = a + 1; d < sd.size(); ++d) innerBytes *= sd[d];
+        size_t outer = 1;
+        for (size_t d = 0; d < a; ++d) outer *= sd[d];
+        size_t dstLen = sd[a];
+        if (shiftTok >= dstLen) { std::fill(hist.begin(), hist.end(), 0); return; }
+        for (size_t b = 0; b < outer; ++b) {
+            uint8_t* baseP = hist.data() + b * dstLen * innerBytes;
+            memmove(baseP, baseP + shiftTok * innerBytes, (dstLen - shiftTok) * innerBytes);
+        }
+    }
+
     void fillCommonInputs(PStage& st, PWorkGraph& w, const std::vector<int32_t>& toks, int startPos, int validCount, bool skipTokenAndHidden) {
         for (auto& b : w.inBuf) std::fill(b.begin(), b.end(), 0);
         GraphInst* g = w.g;
+        int pastVisibleForMask = 0;
+        bool hasConcatKv = false;
+        for (size_t i = 0; i < g->ins.size(); ++i) {
+            int kvOutIdx = -1;
+            if (isIncrementalKv(g, i, kvOutIdx)) {
+                hasConcatKv = true;
+                bool isKey = lowerStr(g->ins[i].name).find("key") != std::string::npos;
+                int loadCnt = std::min((int)kvSeqCap(g->ins[i], isKey),
+                                       (int)std::min((size_t)std::max(0, st.kvCount), (size_t)std::max(0, startPos)));
+                if (loadCnt > pastVisibleForMask) pastVisibleForMask = loadCnt;
+            }
+        }
         for (size_t i = 0; i < g->ins.size(); ++i) {
             const auto& m = g->ins[i];
             std::string ln = lowerStr(m.name);
@@ -2142,7 +2488,15 @@ struct PipelineRunner : EngineBase {
                     size_t qIdx = (k / dK);
                     size_t kIdx = k % dK;
                     bool ok;
-                    if (m.dims.size() >= 4 || (m.dims.size() == 3) || (m.dims.size() == 2 && m.dims[0] != 1)) {
+                    if (hasConcatKv && m.dims.size() >= 4) {
+                        size_t qDim = m.dims[m.dims.size() - 2];
+                        size_t qq = qIdx % std::max<size_t>(1, qDim);
+                        size_t seqBlk = (size_t)std::max(1, g->blockLen);
+                        size_t newBase = dK > seqBlk ? dK - seqBlk : 0;
+                        size_t pv = (size_t)std::max(0, pastVisibleForMask);
+                        ok = (qq < (size_t)std::max(validCount, 0)) &&
+                             (kIdx < pv || (kIdx >= newBase && kIdx <= newBase + qq));
+                    } else if (m.dims.size() >= 4 || (m.dims.size() == 3) || (m.dims.size() == 2 && m.dims[0] != 1)) {
                         size_t qDim = (m.dims.size() >= 2) ? m.dims[m.dims.size() - 2] : 1;
                         size_t qq = qIdx % std::max<size_t>(1, qDim);
                         ok = (qq < (size_t)std::max(validCount, 0)) &&
@@ -2195,7 +2549,29 @@ struct PipelineRunner : EngineBase {
                 }
                 continue;
             }
-            // Persistent state input (KV / recurrent / conv state), scoped to this stage
+            // Incremental concat KV window: past_key_in / past_value_in hold the left-aligned past tokens.
+            if (ln.find("past_key") != std::string::npos || ln.find("past_value") != std::string::npos) {
+                int kvOutIdx = -1;
+                if (isIncrementalKv(g, i, kvOutIdx)) {
+                    bool isKey = ln.find("key") != std::string::npos;
+                    std::string kvCk = stateKey(m.name);
+                    size_t kvInSeq = kvSeqCap(m, isKey);
+                    size_t pastLoad = std::min(kvInSeq, std::min((size_t)std::max(0, st.kvCount), (size_t)std::max(0, startPos)));
+                    auto hIt = st.kvHist.find(kvCk);
+                    if (hIt != st.kvHist.end() && pastLoad > 0) {
+                        auto tkIt = st.kvHistTokens.find(kvCk);
+                        size_t stored = tkIt != st.kvHistTokens.end() ? (size_t)std::max(0, tkIt->second) : 0;
+                        if (stored >= pastLoad) {
+                            size_t storeCap = kvStoreCapTokens(m, isKey);
+                            std::vector<uint32_t> sd = kvStoreDims(m, isKey, storeCap);
+                            copyKvTokens(base, m.dims, m.dataType, 0,
+                                         hIt->second.data(), sd, m.dataType, stored - pastLoad, pastLoad, isKey);
+                        }
+                    }
+                    continue;  // already zero-filled remainder; never treat concat KV as full-buffer state
+                }
+            }
+            // Persistent state input (recurrent / conv state / full-size KV), scoped to this stage
             std::string ck = stateKey(m.name);
             auto it = st.states.find(ck);
             if (it != st.states.end() && it->second.size() == w.inBuf[i].size()) {
@@ -2212,16 +2588,48 @@ struct PipelineRunner : EngineBase {
         }
     }
 
-    void collectOutputs(PStage& st, PWorkGraph& w) {
+    void collectOutputs(PStage& st, PWorkGraph& w, int validCount = 0) {
         for (size_t o = 0; o < w.g->outs.size(); ++o) {
-            st.states[stateKey(w.g->outs[o].name)] = w.outBuf[o];
+            st.states[stateKey(w.g->outName(o))] = w.outBuf[o];
         }
         for (const auto& kv : cfgStatePairs) {
             for (size_t o = 0; o < w.g->outs.size(); ++o) {
-                if (w.g->outs[o].name == kv.first)
+                if (w.g->outName(o) == kv.first || w.g->outs[o].name == kv.first)
                     st.states[stateKey(kv.second)] = w.outBuf[o];
             }
         }
+        // Concat KV append: write only the validCount real new tokens from KV output slices into canonical KV store.
+        int newTotal = 0;
+        for (size_t i = 0; i < w.g->ins.size(); ++i) {
+            int kvOutIdx = -1;
+            if (!isIncrementalKv(w.g, i, kvOutIdx)) continue;
+            const auto& inM = w.g->ins[i];
+            bool isKey = lowerStr(inM.name).find("key") != std::string::npos;
+            size_t outSeq = kvSeqCap(w.g->outs[kvOutIdx], isKey);
+            size_t nCopy = std::min((size_t)std::max(0, validCount), outSeq);
+            if (nCopy == 0) continue;
+            std::string kvCk = stateKey(inM.name);
+            size_t storeCap = kvStoreCapTokens(inM, isKey);
+            std::vector<uint32_t> sd = kvStoreDims(inM, isKey, storeCap);
+            auto& hist = st.kvHist[kvCk];
+            size_t totalBytes = (inM.bytes() / kvSeqCap(inM, isKey)) * storeCap;
+            if (hist.size() != totalBytes) { hist.assign(totalBytes, 0); st.kvHistTokens[kvCk] = 0; }
+            size_t hCount = (size_t)std::max(0, st.kvHistTokens[kvCk]);
+            if (hCount + nCopy > storeCap) {
+                size_t shift = hCount + nCopy - storeCap;
+                shiftKvStoreLeft(hist, sd, inM.dataType, shift, isKey);
+                hCount -= shift;
+            }
+            size_t copied = copyKvTokens(hist.data(), sd, inM.dataType, hCount,
+                                         w.outBuf[kvOutIdx].data(), w.g->outs[kvOutIdx].dims, w.g->outs[kvOutIdx].dataType, 0,
+                                         nCopy, isKey);
+            if (copied > 0) {
+                hCount += nCopy;
+                st.kvHistTokens[kvCk] = (int)hCount;
+                if ((int)hCount > newTotal) newTotal = (int)hCount;
+            }
+        }
+        if (newTotal > st.kvCount) st.kvCount = newTotal;
     }
 
     bool execOne(PWorkGraph& w, std::string& err) {
@@ -2334,7 +2742,7 @@ struct PipelineRunner : EngineBase {
                 if (!abortFlag.load()) err = stp->binName + ": " + (err.empty() ? "segment 执行失败" : err);
                 return -1;
             }
-            collectOutputs(*stp, w);
+            collectOutputs(*stp, w, validCount);
             int ho = findHiddenOutput(w.g, curHDim, hi);
             if (ho >= 0) {
                 std::vector<float> nextHidden;
@@ -2342,7 +2750,7 @@ struct PipelineRunner : EngineBase {
                 size_t hDim2 = lastDimOf(w.g->outs[ho]);
                 if (hDim2 > 0 && !nextHidden.empty()) {
                     curHDim = (int)hDim2;
-                    curRows = (int)(nextHidden.size() / hDim2);
+                    curRows = std::min((int)(nextHidden.size() / hDim2), std::max(1, validCount));
                     curHidden.swap(nextHidden);
                 }
             } else if (hi >= 0) {
@@ -2369,7 +2777,7 @@ struct PipelineRunner : EngineBase {
                 if (!abortFlag.load()) err = stp->binName + ": " + (err.empty() ? "lm_head 执行失败" : err);
                 return -1;
             }
-            collectOutputs(*stp, w);
+            collectOutputs(*stp, w, validCount);
             int li = w.g->logitsIdx;
             if (li < 0) {
                 size_t best = 0;
@@ -2459,6 +2867,9 @@ struct PipelineRunner : EngineBase {
     void resetState() {
         for (auto& st : stages) {
             st->states.clear();
+            st->kvHist.clear();
+            st->kvHistTokens.clear();
+            st->kvCount = 0;
             for (auto& w : st->works) {
                 for (auto& b : w->inBuf) std::fill(b.begin(), b.end(), 0);
                 for (auto& b : w->outBuf) std::fill(b.begin(), b.end(), 0);
@@ -2494,14 +2905,31 @@ struct PipelineRunner : EngineBase {
             if (!tokens.empty()) {
                 while (pos < (int)tokens.size() && !abortFlag.load()) {
                     int n = std::min(prefillB, (int)tokens.size() - pos);
+                    if (contextMax > 0 && pos + n > contextMax) n = contextMax - pos;
+                    if (n <= 0) break;
                     std::vector<int32_t> chunk(tokens.begin() + pos, tokens.begin() + pos + n);
                     bool lastChunk = (pos + n >= (int)tokens.size());
-                    int r = runPipeline(chunk, pos, n, true, lastChunk, runErr);
-                    if (r < 0) {
-                        if (abortFlag.load()) { finishWith(1, ""); return; }
-                        finishWith(-10, runErr.empty() ? "prefill 失败" : runErr); return;
+                    bool tightWindow = (contextMax > 0 && (contextMax - pos) <= prefillB);
+                    bool stepByOne = tightWindow || (n < prefillB && hasRecurrentState);
+                    if (stepByOne) {
+                        for (int k = 0; k < n && !abortFlag.load(); ++k) {
+                            bool lastOne = (k == n - 1);
+                            std::vector<int32_t> single{chunk[k]};
+                            int r = runPipeline(single, pos + k, 1, false, lastOne, runErr);
+                            if (r < 0) {
+                                if (abortFlag.load()) { finishWith(1, ""); return; }
+                                finishWith(-10, runErr.empty() ? "prefill decode-step 失败" : runErr); return;
+                            }
+                            if (lastOne) nextTok = r;
+                        }
+                    } else {
+                        int r = runPipeline(chunk, pos, n, true, lastChunk, runErr);
+                        if (r < 0) {
+                            if (abortFlag.load()) { finishWith(1, ""); return; }
+                            finishWith(-10, runErr.empty() ? "prefill 失败" : runErr); return;
+                        }
+                        if (lastChunk) nextTok = r;
                     }
-                    if (lastChunk) nextTok = r;
                     for (int t : chunk) { recentTokens.push_back(t); if (recentTokens.size() > 64) recentTokens.pop_front(); }
                     pos += n;
                 }

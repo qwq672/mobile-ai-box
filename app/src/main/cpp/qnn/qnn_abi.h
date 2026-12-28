@@ -115,6 +115,8 @@ struct HtpSignedPdCustomConfig {
     uint8_t tailPad[11];
 };
 static_assert(sizeof(DeviceConfig) == 16, "DeviceConfig must be 16 bytes");
+static_assert(sizeof(HtpContextCustomConfig) == 24, "HtpContextCustomConfig must be 24 bytes");
+static_assert(offsetof(HtpContextCustomConfig, weightSharingEnabled) == 8, "Htp custom union offset 8");
 static_assert(sizeof(HtpSignedPdCustomConfig) == 24, "HtpSignedPdCustomConfig must be 24 bytes");
 static_assert(offsetof(HtpSignedPdCustomConfig, deviceId) == 8, "deviceId offset 8");
 static_assert(offsetof(HtpSignedPdCustomConfig, useSignedPd) == 12, "useSignedPd offset 12");
@@ -149,6 +151,7 @@ using ContextCreateFromBinaryFn = ErrorHandle (*)(BackendHandle backend, DeviceH
                                                   ContextBinarySize binarySize, ContextHandle* context,
                                                   ProfileHandle profile);
 using ContextFreeFn = ErrorHandle (*)(ContextHandle context, ProfileHandle profile);
+using ContextGetPropertyFn = ErrorHandle (*)(ContextHandle context, void* const* properties);
 using GraphRetrieveFn = ErrorHandle (*)(ContextHandle context, const char* graphName, GraphHandle* graph);
 using GraphExecuteFn = ErrorHandle (*)(GraphHandle graph, const Tensor* inputs, uint32_t numInputs,
                                        Tensor* outputs, uint32_t numOutputs, ProfileHandle profile,
@@ -180,6 +183,7 @@ constexpr size_t kFnBackendCreate = 8;
 constexpr size_t kFnBackendFree = 64;
 constexpr size_t kFnContextCreateFromBinary = 104;
 constexpr size_t kFnContextFree = 112;
+constexpr size_t kFnContextGetProperty = 504; // idx 63 * 8, relative to inline function table (kInterfaceFnsOffset)
 constexpr size_t kFnGraphRetrieve = 160;
 constexpr size_t kFnGraphExecute = 168;
 constexpr size_t kFnDeviceCreate = 320;
@@ -224,6 +228,8 @@ constexpr int32_t kQuantEncodingScaleOffset = 0;
 constexpr uint32_t kContextOptionPriority = 1;
 constexpr int32_t kPriorityHigh = 200;
 constexpr uint32_t kHtpContextWeightSharing = 1;
+constexpr uint32_t kHtpContextMultiContextGroup = 2;   // QNN_HTP_CONTEXT_CONFIG_OPTION_REGISTER_MULTI_CONTEXTS
+constexpr uint32_t kHtpContextIoMemEstimation = 6;     // QNN_HTP_CONTEXT_CONFIG_OPTION_IO_MEM_ESTIMATION
 constexpr uint32_t kDeviceConfigOptionCustom = 0;
 constexpr uint32_t kHtpDeviceOptionSignedPd = 2;
 constexpr int32_t kLogLevelInfo = 3;
