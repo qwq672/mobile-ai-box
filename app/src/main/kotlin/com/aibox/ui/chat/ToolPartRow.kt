@@ -276,7 +276,7 @@ private fun DeviceContextCard(part: MsgPart) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ToolBody(part: MsgPart, dim: Color) {
+internal fun ToolBody(part: MsgPart, dim: Color) {
     when (part.toolId) {
         "linux_exec", "shell" -> ExecBody(part, dim)
         "file_write" -> FileWriteBody(part, dim)
@@ -288,14 +288,14 @@ private fun ToolBody(part: MsgPart, dim: Color) {
 
 /** 小圆角标签：退出码 / 模式 / 字节数之类。 */
 @Composable
-private fun ToolChip(text: String, tint: Color, bg: Color) {
+internal fun ToolChip(text: String, tint: Color, bg: Color) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
         color = tint,
         fontFamily = FontFamily.Monospace,
         modifier = Modifier
-            .background(bg, RoundedCornerShape(6.dp))
+            .background(bg, RoundedCornerShape(8.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     )
 }
@@ -305,7 +305,7 @@ private fun ToolChip(text: String, tint: Color, bg: Color) {
 private fun MonoBlock(
     text: String,
     dim: Color,
-    maxLines: Int = 12,
+    maxLines: Int = 7,
     isError: Boolean = false
 ) {
     var expandedBlock by remember(text) { mutableStateOf(false) }
@@ -317,9 +317,9 @@ private fun MonoBlock(
             .fillMaxWidth()
             .background(
                 MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f),
-                RoundedCornerShape(8.dp)
+                RoundedCornerShape(10.dp)
             )
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Column(Modifier.horizontalScroll(rememberScrollState())) {

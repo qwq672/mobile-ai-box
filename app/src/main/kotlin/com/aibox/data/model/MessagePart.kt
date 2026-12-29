@@ -28,7 +28,11 @@ data class MsgPart(
     /** 与 [images] 一一对应的来源/许可署名（CC-BY 等），缩略图下弱化小字展示。默认空，兼容历史会话。 */
     val imageCredits: List<String> = emptyList(),
     /** [KIND_ERROR] 类型段携带的具体报错详情（不落 LLM 上下文，仅供界面展示与持久化）。 */
-    val failure: FailureInfo? = null
+    val failure: FailureInfo? = null,
+    /** 可选：该段开始的 Unix 毫秒时间戳（0 表示未知，历史消息不补假时间）。 */
+    val startedAtMs: Long = 0L,
+    /** 可选：该段实际耗时毫秒（0 表示未知）。 */
+    val durationMs: Long = 0L
 ) {
     companion object {
         const val KIND_TEXT = "text"
@@ -49,7 +53,9 @@ data class MsgPart(
             output: String = "",
             hits: List<ToolHit> = emptyList(),
             images: List<String> = emptyList(),
-            imageCredits: List<String> = emptyList()
+            imageCredits: List<String> = emptyList(),
+            startedAtMs: Long = 0L,
+            durationMs: Long = 0L
         ) = MsgPart(
             kind = KIND_TOOL,
             toolId = toolId,
@@ -60,7 +66,9 @@ data class MsgPart(
             output = output,
             hits = hits,
             images = images,
-            imageCredits = imageCredits
+            imageCredits = imageCredits,
+            startedAtMs = startedAtMs,
+            durationMs = durationMs
         )
     }
 }

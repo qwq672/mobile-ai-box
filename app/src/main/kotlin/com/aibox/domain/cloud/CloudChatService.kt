@@ -294,11 +294,13 @@ class CloudChatService(
                     isKimiFormulaCall || isKimiLegacyCall -> "模型官方联网（服务端搜索）"
                     else -> tool?.displayName ?: call.name
                 }
+                val toolStartMs = System.currentTimeMillis()
                 val running = MsgPart.tool(
                     toolId = if (isKimiFormulaCall || isKimiLegacyCall) "native_web_search" else call.name,
                     toolName = displayToolName,
                     args = call.argumentsJson.take(600),
-                    running = true
+                    running = true,
+                    startedAtMs = toolStartMs
                 )
                 // 用结构化标记推给 UI：消息时间线里渲染成「图标 + 暗色文字」的工具行
                 onToken("\n\n" + encodeToolPartMarker(running) + "\n\n")
@@ -347,7 +349,8 @@ class CloudChatService(
                     // UI 只展示摘要；完整输出仍通过 history 回给模型
                     output = output.take(4000),
                     hits = hits,
-                    images = toolImages
+                    images = toolImages,
+                    durationMs = (System.currentTimeMillis() - toolStartMs).coerceAtLeast(0L)
                 )) + "\n\n")
                 history.add(CloudMsg("tool", output, toolCallId = call.id))
                 // 注意：OpenAI / Kimi 要求 assistant(tool_calls) 后所有 role=tool 回复连续紧跟，
