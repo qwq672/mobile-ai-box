@@ -377,6 +377,8 @@ class ChatViewModel : ViewModel() {
         val sessionTitle: String = "",
         /** 消息呈现：true = 文档流（助手无气泡），false = 双方气泡 */
         val docStyle: Boolean = true,
+        /** 过程与工具显示策略："auto" / "expanded" / "minimal"。 */
+        val processMode: String = "auto",
         /** 待发送附件（图片 / 文件），发送后清空 */
         val pendingAttachments: List<ChatAttachment> = emptyList(),
         /** 思考档位："off" / "low" / "medium" / "high" */
@@ -455,6 +457,11 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch {
             settings.chatDocStyle.collectLatest { on ->
                 _ui.value = _ui.value.copy(docStyle = on)
+            }
+        }
+        viewModelScope.launch {
+            settings.processDisplayMode.collectLatest { mode ->
+                _ui.value = _ui.value.copy(processMode = mode)
             }
         }
         viewModelScope.launch {
@@ -1151,7 +1158,7 @@ class ChatViewModel : ViewModel() {
                 // 模型自己声明的工具调用块不重复展示；用统一的 tool part 表示执行状态
                 parts += parsed.filterNot { it.kind == MsgPart.KIND_TOOL }
                 val displayName = container.toolRegistry.getTool(call.name)?.displayName ?: call.name
-                val toolPart = MsgPart.tool(call.name, displayName, call.argumentsJson, running = true)
+                val toolPart = MsgPart.tool(call.name, displayName, call.argumentsJson, running = true, startedAtMs = System.currentTimeMillis())
                 parts += toolPart
                 publishParts(run, parts.toList())
                 // 让 Compose 真正渲染出「正在调用」这一帧再执行工具。
@@ -1197,7 +1204,8 @@ class ChatViewModel : ViewModel() {
                     output = output.take(4000),
                     hits = hits,
                     images = images,
-                    imageCredits = imageCredits
+                    imageCredits = imageCredits,
+                    durationMs = if (toolPart.startedAtMs > 0L) (System.currentTimeMillis() - toolPart.startedAtMs).coerceAtLeast(0L) else 0L
                 )
                 publishParts(run, parts.toList())
 
@@ -2140,6 +2148,11 @@ class ChatViewModel : ViewModel() {
     /** 快捷切换思考档位（顶栏菜单里用）。 */
     fun setThinkingLevel(level: String) {
         viewModelScope.launch { settings.setThinkingLevel(level) }
+    }
+
+    /** 切换聊天时间线里思考/工具过程的显示策略（持久化到外观设置）。 */
+    fun setProcessDisplayMode(mode: String) {
+        viewModelScope.launch { settings.setProcessDisplayMode(mode) }
     }
 
     override fun onCleared() {

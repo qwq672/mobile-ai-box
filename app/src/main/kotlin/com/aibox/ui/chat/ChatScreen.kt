@@ -346,6 +346,7 @@ fun ChatScreen(
     var sheetOpen by remember { mutableStateOf(false) }
     // 加号菜单/思考档位/联网模式全部走统一 AIBoxSheet（动画与容器由组件自己负责）
     var thinkingDialog by remember { mutableStateOf(false) }
+    var processDialog by remember { mutableStateOf(false) }
     var networkDialog by remember { mutableStateOf(false) }
     var roleplaySheetOpen by remember { mutableStateOf(false) }
     var skillSheetOpen by remember { mutableStateOf(false) }
@@ -808,6 +809,8 @@ fun ChatScreen(
                                 MessageItem(
                                     m = m,
                                     docStyle = ui.docStyle,
+                                    processMode = ui.processMode,
+                                    reduceMotion = ui.reduceMotion,
                                     showActions = !ui.streaming && index == lastAssistantIndex,
                                     highlight = findOpen && findQuery.isNotBlank() && index == currentFindIndex,
                                     animate = false,
@@ -849,9 +852,10 @@ fun ChatScreen(
                                             parts = ui.streamParts
                                         ),
                                         docStyle = ui.docStyle,
+                                        processMode = ui.processMode,
+                                        reduceMotion = ui.reduceMotion,
                                         showActions = false,
                                         animate = true,
-                                        reduceMotion = ui.reduceMotion,
                                         choicesEnabled = ui.choicesBeta,
                                         onChoice = { vm.send(it) }
                                     )
@@ -1117,6 +1121,16 @@ fun ChatScreen(
                         onOpenToolSettings()
                     }
                 )
+                SheetSettingRow(
+                    icon = Icons.Outlined.SmartToy,
+                    title = "过程显示",
+                    value = when (ui.processMode) {
+                        "expanded" -> "保持展开"
+                        "minimal" -> "仅显示结果"
+                        else -> "完成后收起"
+                    },
+                    onClick = { processDialog = true }
+                )
                 HorizontalDivider(
                     Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -1204,6 +1218,35 @@ fun ChatScreen(
     }
 
     // 思考档位 / 联网模式：从 AlertDialog 迁入统一 AIBoxSheet（面板层级：就地完成的一件小事）
+    if (processDialog) {
+        AIBoxSheet(
+            onDismiss = { processDialog = false },
+            title = "过程与工具显示",
+            actions = {
+                TextButton(onClick = { processDialog = false }) { Text("完成") }
+            }
+        ) {
+            listOf(
+                "auto" to "完成后收起（推荐）",
+                "expanded" to "保持展开（适合看调试过程）",
+                "minimal" to "仅显示结果（保留未恢复失败提示）"
+            ).forEach { (id, label) ->
+                SheetRadioRow(
+                    label = label,
+                    selected = ui.processMode == id,
+                    onClick = { vm.setProcessDisplayMode(id) }
+                )
+            }
+            Text(
+                "模型的过渡说明会原样保留在正文里；工具失败没有被后续重试恢复时，过程会自动展开到出错位置。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+
     if (thinkingDialog) {
         AIBoxSheet(
             onDismiss = { thinkingDialog = false },
@@ -2249,62 +2292,7 @@ private fun ErrorBar(text: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun ThinkingIndicator(docStyle: Boolean, reduceMotion: Boolean = false) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = if (docStyle) 0.dp else 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        if (reduceMotion) {
-            // 减弱动态：静态三连点，不做无限循环动画
-            repeat(3) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
-        } else {
-            BouncingDot(delay = 0)
-            BouncingDot(delay = 120)
-            BouncingDot(delay = 240)
-        }
-        Spacer(Modifier.width(4.dp))
-        Text(
-            "正在生成",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun BouncingDot(delay: Int) {
-    val transition = rememberInfiniteTransition(label = "bounce")
-    val dy by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 0f,
-        animationSpec = InfiniteRepeatableSpec(
-            animation = keyframes {
-                durationMillis = 900
-                delayMillis = delay
-                0f at 0
-                -6f at 200
-                0f at 400
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "offset"
-    )
-    Box(
-        Modifier
-            .size(8.dp)
-            .offset(y = dy.toInt().dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
-    )
+    ProcessIdleThinkingRow(reduceMotion = reduceMotion, docStyle = docStyle)
 }
 
 /**
@@ -2320,6 +2308,7 @@ private fun BouncingDot(delay: Int) {
 private fun MessageItem(
     m: ChatMessage,
     docStyle: Boolean,
+    processMode: String = "auto",
     showActions: Boolean,
     animate: Boolean = false,
     reduceMotion: Boolean = false,
@@ -2483,40 +2472,34 @@ private fun MessageItem(
                         onAskTerm = handleAskTerm,
                         choicesEnabled = choicesEnabled,
                         htmlPreview = htmlPreview,
+                        processMode = processMode,
                         onRetryFailure = onRetryFailure,
-                        onOpenCloudModelEdit = onOpenCloudModelEdit,
-                        modifier = if (animate && !reduceMotion) {
-                            Modifier.animateContentSize(animationSpec = tween(120))
-                        } else Modifier
+                        onOpenCloudModelEdit = onOpenCloudModelEdit
                     )
                 }
             }
 
-            // 助手 + 气泡
+            // 助手 + 气泡：过程与图片移出气泡全宽展示，只有正文段落放在气泡里
             else -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = squircleBubbleShape(18.dp, 5.dp, tailAtEnd = false),
-                        modifier = Modifier
-                            .widthIn(max = 340.dp)
-                            .then(longPress)
-                    ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            AssistantParts(
-                                parts = parts,
-                                streaming = animate,
-                                reduceMotion = reduceMotion,
-                                onChoice = onChoice,
-                                onCustomChoice = { customChoiceOpen = true },
-                                onAskTerm = handleAskTerm,
-                                choicesEnabled = choicesEnabled,
-                                htmlPreview = htmlPreview,
-                                onRetryFailure = onRetryFailure,
-                                onOpenCloudModelEdit = onOpenCloudModelEdit
-                            )
-                        }
-                    }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(longPress)
+                ) {
+                    AssistantParts(
+                        parts = parts,
+                        streaming = animate,
+                        reduceMotion = reduceMotion,
+                        onChoice = onChoice,
+                        onCustomChoice = { customChoiceOpen = true },
+                        onAskTerm = handleAskTerm,
+                        choicesEnabled = choicesEnabled,
+                        htmlPreview = htmlPreview,
+                        processMode = processMode,
+                        wrapBodyInBubble = true,
+                        onRetryFailure = onRetryFailure,
+                        onOpenCloudModelEdit = onOpenCloudModelEdit
+                    )
                 }
             }
         }
@@ -2680,10 +2663,50 @@ private fun MessageItem(
  * 正文段落打断分组——过程与答案在视觉上彻底分层。
  */
 @Composable
+private fun AssistantBodyTexts(
+    items: List<Pair<Int, MsgPart>>,
+    parts: List<MsgPart>,
+    streaming: Boolean,
+    reduceMotion: Boolean,
+    htmlPreview: Boolean,
+    choicesEnabled: Boolean,
+    onChoice: (String) -> Unit,
+    onCustomChoice: (() -> Unit)?,
+    onAskTerm: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { (index, part) ->
+            if (part.text.isNotBlank()) {
+                MarkdownText(
+                    text = part.text,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    onChoice = onChoice,
+                    onCustomChoice = onCustomChoice,
+                    onAskTerm = onAskTerm,
+                    choicesEnabled = choicesEnabled,
+                    streaming = streaming,
+                    showCaret = streaming && !reduceMotion && index == parts.lastIndex,
+                    htmlPreview = htmlPreview
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 助手消息时间线：思考 / 工具 / 正文按出现顺序交错渲染。
+ * - 连续「思考 + 工具」交给统一的 [ProcessTimelineBlock]（L0 摘要 / L1 导轨 / L2 详情面板）；
+ * - 过渡碎话（正文段）原样保留在正文流，不被吞进折叠块；
+ * - 气泡模式下过程块与图片全宽展示在气泡外，正文保留气泡包裹。
+ */
+@Composable
 private fun AssistantParts(
     parts: List<MsgPart>,
     streaming: Boolean,
     reduceMotion: Boolean = false,
+    processMode: String = "auto",
+    wrapBodyInBubble: Boolean = false,
     onChoice: (String) -> Unit,
     onCustomChoice: (() -> Unit)? = null,
     onAskTerm: (String, String) -> Unit = { _, _ -> },
@@ -2693,72 +2716,95 @@ private fun AssistantParts(
     onOpenCloudModelEdit: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // 按连续段分组：activity=true 的段包含连续 think/tool；正文每段独立
-    class Chunk(val activity: Boolean) { val items = mutableListOf<Pair<Int, MsgPart>>() }
+    class Chunk(val kind: Int, val items: MutableList<Pair<Int, MsgPart>>) // 0=过程, 1=正文, 2=单条错误
     val chunks = mutableListOf<Chunk>()
     parts.forEachIndexed { index, part ->
-        val isActivity = part.kind == MsgPart.KIND_THINK || part.kind == MsgPart.KIND_TOOL
-        val last = chunks.lastOrNull()
-        if (last == null || last.activity != isActivity) {
-            chunks.add(Chunk(isActivity))
+        val kind = when {
+            part.kind == MsgPart.KIND_THINK || part.kind == MsgPart.KIND_TOOL -> 0
+            part.kind == MsgPart.KIND_TEXT -> 1
+            else -> 2
         }
-        chunks.last().items.add(index to part)
+        val last = chunks.lastOrNull()
+        if (last == null || last.kind != kind || kind == 2) {
+            chunks.add(Chunk(kind, mutableListOf(index to part)))
+        } else {
+            last.items.add(index to part)
+        }
     }
+    val lastActivityChunk = chunks.indexOfLast { it.kind == 0 }
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (wrapBodyInBubble) 10.dp else 8.dp)
     ) {
-        chunks.forEach { chunk ->
-            if (chunk.activity) {
-                // 进行中且本段仍是时间线末尾：保持实时展开的竖线时间线。
-                // 一旦被后续正文段"盖上"（或消息已完成），收为可就地展开的聚合行。
-                val isLiveTail = streaming && chunk.items.last().first == parts.lastIndex
-                if (isLiveTail) {
-                    ActivityFeed {
-                        chunk.items.forEach { (index, part) ->
-                            when (part.kind) {
-                                MsgPart.KIND_THINK -> ThinkingSection(
-                                    thinking = part.text,
-                                    streaming = streaming && index == parts.lastIndex
-                                )
-                                else -> ToolPartRow(part)
-                            }
-                        }
-                    }
-                } else {
-                    ProcessGroup(
-                        items = chunk.items,
-                        totalParts = parts.size,
-                        streaming = streaming,
+        chunks.forEachIndexed { cIdx, chunk ->
+            when (chunk.kind) {
+                0 -> {
+                    ProcessTimelineBlock(
+                        items = chunk.items.toList(),
+                        isLiveTail = streaming && chunk.items.last().first == parts.lastIndex,
+                        isLastActivity = cIdx == lastActivityChunk,
+                        processMode = processMode,
                         reduceMotion = reduceMotion
                     )
                 }
-            } else {
-                chunk.items.forEach { (index, part) ->
-                    if (part.kind == MsgPart.KIND_ERROR) {
-                        part.failure?.let { info ->
-                            FailureCard(
-                                info = info,
-                                onRetry = onRetryFailure,
-                                onOpenCloudModelEdit = onOpenCloudModelEdit
+                1 -> {
+                    if (wrapBodyInBubble) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = squircleBubbleShape(18.dp, 5.dp, tailAtEnd = false),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            AssistantBodyTexts(
+                                items = chunk.items.toList(),
+                                parts = parts,
+                                streaming = streaming,
+                                reduceMotion = reduceMotion,
+                                htmlPreview = htmlPreview,
+                                choicesEnabled = choicesEnabled,
+                                onChoice = onChoice,
+                                onCustomChoice = onCustomChoice,
+                                onAskTerm = onAskTerm,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                             )
                         }
-                        return@forEach
-                    }
-                    if (part.text.isNotBlank()) {
-                        MarkdownText(
-                            text = part.text,
-                            color = MaterialTheme.colorScheme.onSurface,
+                    } else {
+                        AssistantBodyTexts(
+                            items = chunk.items.toList(),
+                            parts = parts,
+                            streaming = streaming,
+                            reduceMotion = reduceMotion,
+                            htmlPreview = htmlPreview,
+                            choicesEnabled = choicesEnabled,
                             onChoice = onChoice,
                             onCustomChoice = onCustomChoice,
-                            onAskTerm = onAskTerm,
-                            choicesEnabled = choicesEnabled,
-                            streaming = streaming,
-                            // 光标只挂在最后一段正文末尾；减弱动态时彻底关闭
-                            showCaret = streaming && !reduceMotion && index == parts.lastIndex,
-                            htmlPreview = htmlPreview
+                            onAskTerm = onAskTerm
                         )
+                    }
+                }
+                else -> {
+                    chunk.items.forEach { (_, part) ->
+                        if (part.kind == MsgPart.KIND_ERROR) {
+                            part.failure?.let { info ->
+                                FailureCard(
+                                    info = info,
+                                    onRetry = onRetryFailure,
+                                    onOpenCloudModelEdit = onOpenCloudModelEdit
+                                )
+                            }
+                        } else if (part.text.isNotBlank()) {
+                            MarkdownText(
+                                text = part.text,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                onChoice = onChoice,
+                                onCustomChoice = onCustomChoice,
+                                onAskTerm = onAskTerm,
+                                choicesEnabled = choicesEnabled,
+                                streaming = streaming,
+                                showCaret = false,
+                                htmlPreview = htmlPreview
+                            )
+                        }
                     }
                 }
             }

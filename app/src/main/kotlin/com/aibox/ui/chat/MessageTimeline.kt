@@ -255,7 +255,11 @@ private fun addTool(out: MutableList<MsgPart>, part: MsgPart) {
     if (last != null && last.kind == MsgPart.KIND_TOOL &&
         last.toolId == part.toolId && last.running && !part.running
     ) {
-        out[out.lastIndex] = part
+        val preservedStart = if (part.startedAtMs > 0L) part.startedAtMs else last.startedAtMs
+        val resolvedDuration = if (part.durationMs > 0L) part.durationMs else if (preservedStart > 0L) {
+            (System.currentTimeMillis() - preservedStart).coerceAtLeast(0L)
+        } else 0L
+        out[out.lastIndex] = part.copy(startedAtMs = preservedStart, durationMs = resolvedDuration)
         return
     }
     out.add(part)
