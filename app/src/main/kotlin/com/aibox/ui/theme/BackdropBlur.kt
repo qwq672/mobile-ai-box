@@ -15,7 +15,9 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -120,6 +122,30 @@ fun Modifier.aiboxBackdropGlass(
     }
     val padPx = (blurPx * 2f).roundToInt().coerceAtLeast(1)
 
+    // 渐进模糊专用「模糊阶梯」：3 个不同高斯半径的图层（低/中/高），仅在 progressive=true 时录制使用。
+    // 关键：低层模糊图先接近满不透明铺在背景上，高层模糊图按 S 曲线叠在已模糊内容上，避免半透明模糊图叠在
+    // 清晰原图上产生文字重影（之前用户反馈「到顶栏区域内容也只是稍微虚一点」的根因）。
+    val blurLayerLow = rememberGraphicsLayer()
+    val blurLayerMid = rememberGraphicsLayer()
+    val blurLayerHigh = rememberGraphicsLayer()
+    val rLowPx = (blurPx * 0.30f).coerceAtLeast(1f)
+    val rMidPx = (blurPx * 0.64f).coerceAtLeast(1f)
+    val progFxLow = remember(rLowPx) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            android.graphics.RenderEffect.createBlurEffect(rLowPx, rLowPx, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        } else null
+    }
+    val progFxMid = remember(rMidPx) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            android.graphics.RenderEffect.createBlurEffect(rMidPx, rMidPx, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        } else null
+    }
+    val progFxHigh = remember(blurPx) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        } else null
+    }
+
     this
         .onGloballyPositioned { coords -> holder.coords = coords }
         .drawWithContent {
@@ -146,52 +172,75 @@ fun Modifier.aiboxBackdropGlass(
                     val dx = (localOff?.x ?: ((bp?.x ?: srcX) - srcX)).roundToInt()
                     val dy = (localOff?.y ?: ((bp?.y ?: srcY) - srcY)).roundToInt()
 
-                    blurLayer.renderEffect = blurEffect
-                    blurLayer.topLeft = IntOffset(-pad, -pad)
-                    blurLayer.record(size = IntSize(w + pad * 2, h + pad * 2)) {
-                        // 底纸色铺底，避免源边缘外透明像素混入模糊
-                        drawRect(tintColor)
-                        translate(left = (-dx + pad).toFloat(), top = (-dy + pad).toFloat()) {
-                            drawLayer(cap.sourceLayer)
-                        }
-                    }
                     if (progressive) {
-                        // 渐进模糊：模糊层经垂直 alpha 渐变遮罩后与下方清晰内容自然衔接（控件外严格裁剪）
-                        val canvas = drawContext.canvas
-                        canvas.saveLayer(Rect(0f, 0f, size.width, size.height), layerPaint)
-                        drawLayer(blurLayer)
-                        val maskBrush = Brush.verticalGradient(
-                            colors = if (isTop) listOf(
-                                Color.Black, Color.Black.copy(alpha = 0.95f), Color.Black.copy(alpha = 0f)
-                            ) else listOf(
-                                Color.Black.copy(alpha = 0f), Color.Black.copy(alpha = 0.95f), Color.Black
-                            ),
-                            startY = 0f,
-                            endY = size.height
+                        // S 曲线模糊剖面（顶栏视角）：上段（状态栏+标题区上部）满模糊，中段快速柔和下收，
+                        // 尾段收在顶栏下边缘归零——对应用户手绘红线收短到黄线末端的位置。
+                        val lowStops = listOf(
+                            0.00f to 1.00f, 0.80f to 1.00f, 0.92f to 0.50f, 1.00f to 0.00f
                         )
-                        drawRect(
-                            brush = maskBrush,
-                            size = Size(size.width, size.height),
-                            blendMode = BlendMode.DstIn
+                        val midStops = listOf(
+                            0.00f to 1.00f, 0.50f to 1.00f, 0.66f to 0.90f,
+                            0.82f to 0.50f, 0.93f to 0.12f, 1.00f to 0.00f
                         )
-                        canvas.restore()
+                        val highStops = listOf(
+                            0.00f to 1.00f, 0.38f to 1.00f, 0.55f to 0.94f,
+                            0.72f to 0.66f, 0.86f to 0.28f, 0.95f to 0.05f, 1.00f to 0.00f
+                        )
 
-                        // 纸色蒙层同步渐隐，顶栏底部不留硬边界线
-                        val scrimBrush = Brush.verticalGradient(
-                            colors = if (isTop) listOf(
-                                tintColor.copy(alpha = scrimAlpha),
-                                tintColor.copy(alpha = scrimAlpha * 0.82f),
-                                tintColor.copy(alpha = 0f)
-                            ) else listOf(
-                                tintColor.copy(alpha = 0f),
-                                tintColor.copy(alpha = scrimAlpha * 0.82f),
-                                tintColor.copy(alpha = scrimAlpha)
-                            ),
-                            startY = 0f,
-                            endY = size.height
+                        val ladder = listOf(
+                            Triple(blurLayerLow, progFxLow, lowStops),
+                            Triple(blurLayerMid, progFxMid, midStops),
+                            Triple(blurLayerHigh, progFxHigh, highStops)
                         )
-                        drawRect(brush = scrimBrush, size = Size(size.width, size.height))
+                        for ((lyr, fx, _) in ladder) {
+                            if (fx != null) {
+                                lyr.renderEffect = fx
+                                lyr.topLeft = IntOffset(-pad, -pad)
+                                lyr.record(size = IntSize(w + pad * 2, h + pad * 2)) {
+                                    drawRect(tintColor)
+                                    translate(left = (-dx + pad).toFloat(), top = (-dy + pad).toFloat()) {
+                                        drawLayer(cap.sourceLayer)
+                                    }
+                                }
+                            }
+                        }
+
+                        val canvas = drawContext.canvas
+                        for ((lyr, _, stops) in ladder) {
+                            canvas.saveLayer(Rect(0f, 0f, size.width, size.height), layerPaint)
+                            drawLayer(lyr)
+                            drawRect(
+                                brush = progressiveStopsBrush(stops, isTop, size.height),
+                                size = Size(size.width, size.height),
+                                blendMode = BlendMode.DstIn
+                            )
+                            canvas.restore()
+                        }
+
+                        // 纸色蒙层用同向平滑曲线渐隐，顶部保持纸感浓度、下边缘归零不留硬线
+                        val scrimStops = listOf(
+                            0.00f to 1.00f, 0.42f to 0.98f, 0.62f to 0.76f,
+                            0.82f to 0.36f, 1.00f to 0.00f
+                        )
+                        val scOriented = if (isTop) scrimStops
+                            else scrimStops.map { (f, a) -> (1f - f) to a }.sortedBy { it.first }
+                        val scPairs = Array(scOriented.size) { i ->
+                            scOriented[i].first to tintColor.copy(alpha = scrimAlpha * scOriented[i].second)
+                        }
+                        drawRect(
+                            brush = Brush.verticalGradient(*scPairs, startY = 0f, endY = size.height),
+                            size = Size(size.width, size.height)
+                        )
                     } else {
+                        blurLayer.renderEffect = blurEffect
+                        blurLayer.topLeft = IntOffset(-pad, -pad)
+                        blurLayer.record(size = IntSize(w + pad * 2, h + pad * 2)) {
+                            // 底纸色铺底，避免源边缘外透明像素混入模糊
+                            drawRect(tintColor)
+                            translate(left = (-dx + pad).toFloat(), top = (-dy + pad).toFloat()) {
+                                drawLayer(cap.sourceLayer)
+                            }
+                        }
                         drawLayer(blurLayer)
                         drawRect(tintColor.copy(alpha = scrimAlpha))
                     }
@@ -201,4 +250,13 @@ fun Modifier.aiboxBackdropGlass(
             }
             drawContent()
         }
+}
+/** 把 [(fraction, alpha)]（顶栏方向）转换为可按需反转方向的 DstIn 渐变遮罩（保证 offset 单调递增）。 */
+private fun progressiveStopsBrush(stops: List<Pair<Float, Float>>, isTop: Boolean, heightPx: Float): Brush {
+    val oriented = if (isTop) stops
+        else stops.map { (f, a) -> (1f - f) to a }.sortedBy { it.first }
+    val pairs = Array(oriented.size) { i ->
+        oriented[i].first to Color.Black.copy(alpha = oriented[i].second.coerceIn(0f, 1f))
+    }
+    return Brush.verticalGradient(*pairs, startY = 0f, endY = heightPx)
 }
