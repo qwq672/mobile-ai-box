@@ -9,18 +9,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.Calculate
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.Phone
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -234,18 +234,15 @@ internal fun SearchHits(hits: List<SearchResultItem>) {
 
 /** 工具 id → 图标（未知工具用扳手）。 */
 internal fun toolIcon(toolId: String): ImageVector = when (toolId) {
-    "web_search" -> Icons.Rounded.Search
-    "url_reader" -> Icons.Rounded.Language
-    "datetime" -> Icons.Rounded.Schedule
-    "calculator" -> Icons.Rounded.Calculate
-    "file_read", "file_write" -> Icons.Rounded.Description
-    "email" -> Icons.Rounded.Email
-    "phone_control" -> Icons.Rounded.Phone
-    "device_info_basic", "device_info_advanced" -> Icons.Rounded.Smartphone
-    "linux_exec", "shell" -> Icons.Rounded.Code
-    "generate_image", "edit_image" -> Icons.Rounded.Image
-    "native_web_search" -> Icons.Rounded.Language
-    else -> Icons.Rounded.Build
+    "web_search" -> Icons.Outlined.Search
+    "url_reader" -> Icons.Outlined.Language
+    "datetime" -> Icons.Outlined.Schedule
+    "calculator" -> Icons.Outlined.Calculate
+    "file_read", "file_write" -> Icons.Outlined.Description
+    "email" -> Icons.Outlined.MailOutline
+    "phone_control" -> Icons.Outlined.Phone
+    "device_info_basic", "device_info_advanced" -> Icons.Outlined.Smartphone
+    else -> Icons.Outlined.Build
 }
 
 /** 格式化参数 map 为可读字符串。空 map 返回 "(无参数)"。 */

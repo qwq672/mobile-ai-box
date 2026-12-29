@@ -856,7 +856,6 @@ fun ChatScreen(
                                         reduceMotion = ui.reduceMotion,
                                         showActions = false,
                                         animate = true,
-                                        reduceMotion = ui.reduceMotion,
                                         choicesEnabled = ui.choicesBeta,
                                         onChoice = { vm.send(it) }
                                     )
@@ -2291,7 +2290,6 @@ private fun ErrorBar(text: String, onDismiss: () -> Unit) {
     }
 }
 
-@Composable
 @Composable
 private fun ThinkingIndicator(docStyle: Boolean, reduceMotion: Boolean = false) {
     ProcessIdleThinkingRow(reduceMotion = reduceMotion, docStyle = docStyle)
