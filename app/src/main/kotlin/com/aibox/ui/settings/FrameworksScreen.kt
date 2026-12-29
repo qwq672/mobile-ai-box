@@ -57,7 +57,7 @@ import kotlinx.coroutines.withContext
  * 页面如实区分：运行库本身是否已安装并校验通过 vs 框架推理适配层是否已接入推理管线。
  */
 @Composable
-fun FrameworksScreen(onBack: () -> Unit) {
+fun FrameworksScreen(onBack: () -> Unit, onOpenOnnxLab: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pkgMgr = remember { RuntimePackageManager(context.applicationContext) }
@@ -123,13 +123,22 @@ fun FrameworksScreen(onBack: () -> Unit) {
         if (busyTarget != null) return
         scope.launch {
             busyTarget = target; progressPct = 1; progressStage = "开始下载…"; statusLine = null
-            runCatching {
-                val r = pkgMgr.installFromUrl(target, url, versionLabel) { p, s ->
-                    progressPct = p; progressStage = s
+            val primaryPrefix = "https://repo1.maven.org/maven2"
+            val mirrorPrefix = "https://maven.aliyun.com/repository/central"
+            try {
+                val r = try {
+                    pkgMgr.installFromUrl(target, url, versionLabel) { p, s -> progressPct = p; progressStage = s }
+                } catch (e1: Throwable) {
+                    if (target == "onnx" && url.startsWith(primaryPrefix)) {
+                        val mirrorUrl = mirrorPrefix + url.removePrefix(primaryPrefix)
+                        progressPct = 1; progressStage = "Maven 主源失败，切换阿里云镜像重试…"
+                        pkgMgr.installFromUrl(target, mirrorUrl, versionLabel) { p, s -> progressPct = p; progressStage = s }
+                    } else throw e1
                 }
-                "已安装 ${r.files.joinToString()}（共 ${r.totalBytes / (1024 * 1024)} MB），主库 SHA-256 ${r.mainSoSha256.take(16)}…"
-            }.onSuccess { msg -> statusLine = msg }
-                .onFailure { e -> statusLine = "下载/安装失败：${e.message ?: e.javaClass.simpleName}" }
+                statusLine = "已安装 ${r.files.joinToString()}（共 ${r.totalBytes / (1024 * 1024)} MB），主库 SHA-256 ${r.mainSoSha256.take(16)}…"
+            } catch (err: Throwable) {
+                statusLine = "下载/安装失败：${err.message ?: err.javaClass.simpleName}"
+            }
             busyTarget = null
             refreshTick++
         }
@@ -217,11 +226,15 @@ fun FrameworksScreen(onBack: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            "用途规划：本地 ONNX LLM、离线 ASR / TTS。当前进度：运行库下载/导入已可用；ONNX C API 内置适配层尚未接入推理管线（现有离线 ASR 仍走 sherpa-onnx 编译期 AAR 开关路径，两者不混用）。安装后系统库仍留在 App 私有目录，不会自动替换系统或插件的库。",
+                            "当前进度：运行库下载/导入（含阿里云镜像自动回退）与按需 libonnxruntime.so 动态加载已接入；会话层与 Silero VAD 端到端语音检测已可在「ONNX 语音实验室」实测，ASR/TTS 模型包导入与真实 IO 签名检查也已开放（声学/声学前端按模型逐个接入中）。原有 sherpa 编译期 ASR 路径保持不变。",
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                         )
+                        OutlinedButton(
+                            onClick = onOpenOnnxLab,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("打开 ONNX 语音实验室（VAD 实测 / 模型导入与 IO 签名）") }
                         Button(
                             onClick = { runDownload("onnx", RuntimePackageManager.DEFAULT_ONNX_AAR_URL, RuntimePackageManager.DEFAULT_ONNX_VERSION) },
                             enabled = idle,

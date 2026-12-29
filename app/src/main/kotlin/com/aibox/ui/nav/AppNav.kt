@@ -143,6 +143,7 @@ sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
     data object NetworkDownload : Dest("network_download", R.string.nav_network_download, Icons.Outlined.CloudDownload)
     data object DataManagement : Dest("data_management", R.string.nav_data_management, Icons.Outlined.Settings)
     data object Frameworks : Dest("frameworks", R.string.nav_models, Icons.Outlined.Memory)
+    data object OnnxLab : Dest("onnx_lab", R.string.nav_models, Icons.Outlined.Mic)
 }
 
 /** 抽屉菜单项（不含 History，History 是独立入口） */
@@ -674,7 +675,16 @@ private fun MainNav() {
                     com.aibox.ui.settings.ResetSettingsScreen(onBack = { nav.popBackStack() })
                 }
                 composable(Dest.Frameworks.route) {
-                    com.aibox.ui.settings.FrameworksScreen(onBack = { nav.popBackStack() })
+                    com.aibox.ui.settings.FrameworksScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenOnnxLab = { nav.navigate(Dest.OnnxLab.route) }
+                    )
+                }
+                composable(Dest.OnnxLab.route) {
+                    com.aibox.ui.settings.OnnxLabScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenFrameworks = { nav.navigate(Dest.Frameworks.route) }
+                    )
                 }
             }
         }

@@ -38,13 +38,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aibox.domain.inference.qnn.QnnHtpBackend
 import com.aibox.domain.inference.qnn.QnnModelBundle
 import com.aibox.domain.inference.qnn.QnnRuntimeManager
 
@@ -83,6 +88,10 @@ fun QnnPanelCard(vm: ModelsViewModel) {
         if (uris.isNotEmpty()) vm.qnnHtpProbePickedFiles(uris)
     }
 
+    val context = LocalContext.current
+    val qnnPrefs = remember { QnnHtpBackend.prefs(context) }
+    var forceStepPrefill by remember { mutableStateOf(qnnPrefs.getString("prefill_strategy", "auto") == "step") }
+    var forceGreedy by remember { mutableStateOf(qnnPrefs.getBoolean("force_greedy", false)) }
     val qnnModelCount = ui.models.count { QnnModelBundle.isQnnBundleModel(it.filePath) }
 
     Card(
@@ -197,6 +206,36 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 ) {
                     Text("从 SDK 解压目录导入运行时", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Text("执行诊断开关", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("预填充强制 s1 逐 token", style = MaterialTheme.typography.bodyMedium)
+                    Text("跳过 s64 预填充图（重载模型生效）；关闭为自动，卡死/超时自动回退 s1", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = forceStepPrefill,
+                    onCheckedChange = { v ->
+                        forceStepPrefill = v
+                        qnnPrefs.edit().putString("prefill_strategy", if (v) "step" else "auto").apply()
+                    }
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("强制 greedy 自检（temperature=0）", style = MaterialTheme.typography.bodyMedium)
+                    Text("即时生效；排除采样随机性干扰，配合 greedy 对照输出", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = forceGreedy,
+                    onCheckedChange = { v ->
+                        forceGreedy = v
+                        qnnPrefs.edit().putBoolean("force_greedy", v).apply()
+                    }
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
