@@ -41,6 +41,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
     private var lastTokensPerSec: Float = 0f
     private var lastContextUsed: Int = 0
     private var maxNewTokensDefault: Int = 1024
+    private var lastInferenceConfig: InferenceConfig = InferenceConfig()
     private var activeBinHandle: QnnModelBundle.BinPathHandle? = null
 
     companion object {
@@ -88,6 +89,7 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                     lastError = "QNN 后端仅支持已导入的 QNN 模型包（context binary .bin 目录）。如需加载 GGUF，请在设置中切回 CPU / Vulkan / NPU 后端。"
                     return@withContext false
                 }
+                lastInferenceConfig = config
                 val runtimeMgr = QnnRuntimeManager.get(ctx)
                 val arch = arch(ctx)
                 if (!runtimeMgr.isReady(arch)) {
@@ -135,8 +137,17 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
                     if (outAliasesJson.length() > 0 && !gJson.has("outputAliasesByGraph")) {
                         gJson.put("outputAliasesByGraph", outAliasesJson)
                     }
-                    val ropeTheta = textCfgJson?.optJSONObject("rope_parameters")?.optDouble("rope_theta", 0.0) ?: 0.0
+                    val fullCfgJson = findSmallJson(bundle, "config.json")
+                    val textCfgNested = fullCfgJson?.optJSONObject("text_config") ?: fullCfgJson?.optJSONObject("textConfig")
+                    val ropeObj = textCfgJson?.optJSONObject("rope_parameters")
+                        ?: textCfgNested?.optJSONObject("rope_parameters")
+                        ?: fullCfgJson?.optJSONObject("rope_parameters")
+                    val ropeTheta = ropeObj?.optDouble("rope_theta", 0.0) ?: 0.0
                     if (ropeTheta > 0.0 && !gJson.has("ropeTheta")) gJson.put("ropeTheta", ropeTheta)
+                    if (!gJson.has("prefillStrategy")) {
+                        val ps = prefs(ctx).getString("prefill_strategy", "auto") ?: "auto"
+                        gJson.put("prefillStrategy", ps)
+                    }
                     if (!gJson.has("stopIds")) {
                         val sids = tok.stopIds().toList()
                         if (sids.isNotEmpty()) gJson.put("stopIds", JSONArray(sids))
@@ -427,9 +438,15 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
             val tok = tokenizer
             val decoder = tok?.IncrementalDecoder()
             val stopIds = tok?.stopIds() ?: setOf(248044, 248046)
+            val infCfg = lastInferenceConfig
+            val forceGreedy = appContext?.let { prefs(it).getBoolean("force_greedy", false) } ?: false
+            val useTemp = if (forceGreedy) 0.0f else infCfg.temperature.coerceIn(0f, 2f)
+            val useTopK = if (forceGreedy) 1 else infCfg.topK.coerceIn(1, 1000)
+            val useTopP = infCfg.topP.coerceIn(0.05f, 1.0f)
+            val useRp = infCfg.repeatPenalty.coerceIn(1.0f, 2.0f)
             val startOk = QnnNativeBridge.nativeStartGeneration(
                 h, tokens, maxNewTokensDefault,
-                0.6f, 20, 0.95f, 1.05f
+                useTemp, useTopK, useTopP, useRp
             )
             if (!startOk) {
                 val err = QnnNativeBridge.safeLastError()
@@ -503,9 +520,20 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
         val h = handle
         handle = 0L
         loaded = false
-        if (h != 0L) runCatching { QnnNativeBridge.nativeClose(h) }
-        runCatching { activeBinHandle?.close() }
+        val binH = activeBinHandle
         activeBinHandle = null
+        // nativeClose may join HTP contexts; never run it on Android main thread.
+        if (h != 0L) {
+            val t = Thread {
+                runCatching { QnnNativeBridge.nativeClose(h) }
+                runCatching { binH?.close() }
+            }
+            t.isDaemon = true
+            t.name = "aibox-qnn-close"
+            t.start()
+        } else {
+            runCatching { binH?.close() }
+        }
     }
 
     override fun stats(): BackendStats = BackendStats(

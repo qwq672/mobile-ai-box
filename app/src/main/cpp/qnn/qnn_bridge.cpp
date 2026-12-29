@@ -813,6 +813,7 @@ struct EngineBase {
     bool done = true;
     bool cleaned = false;
     std::atomic<bool> abortFlag{false};
+    std::atomic<bool> leakedWorker{false};
     std::string errMsg;
     int lastStatus = 0;
     long long startMs = 0, firstTokMs = 0, lastTokMs = 0;
@@ -851,12 +852,35 @@ struct EngineBase {
 
     void stopWorker() {
         abortFlag.store(true);
-        interruptImpl();
-        if (worker.joinable()) worker.join();
+        if (!worker.joinable()) return;
+        // Never signalTrigger an abort signal from reset/stop: nativeReset calls this right before
+        // starting a new generation, and a pre-triggered signal handle must not enter graphExecute.
+        {
+            std::unique_lock<std::mutex> lk(stateM);
+            cv.wait_for(lk, std::chrono::milliseconds(2500), [&]() { return done; });
+        }
+        if (!done) {
+            AQ_LOGW("QNN worker stuck >2500ms in native execution; detaching and quarantining engine");
+            {
+                std::lock_guard<std::mutex> lk(stateM);
+                leakedWorker.store(true);
+                lastStatus = -12;
+                errMsg = "上一次推理在 HTP 内超时未退出，已隔离会话，请重新加载模型";
+                done = true;
+            }
+            cv.notify_all();
+            try { worker.detach(); } catch (...) {}
+            return;
+        }
+        worker.join();
     }
 
     void shutdown() {
         stopWorker();
+        if (leakedWorker.load()) {
+            AQ_LOGW("QNN engine quarantined: skip releaseResources to avoid UAF on stuck worker");
+            return;
+        }
         std::lock_guard<std::mutex> lk(opM);
         if (!cleaned) { cleaned = true; releaseResources(); }
     }
@@ -1242,10 +1266,10 @@ bool openHtpContextGrouped(RuntimeApi* rt, aq::BackendHandle backend, aq::Device
     HtpLogLevelGuard logGuard(rt, aq::kLogLevelVerbose);
     struct Cand { const char* label; bool usePrio; bool useIoEst; bool useWs; };
     const Cand cands[] = {
-        {"groupPrio+ioEst", true, true, false},
-        {"groupIoEst", false, true, false},
         {"groupBasic", false, false, false},
+        {"groupIoEst", false, true, false},
         {"groupBasic+ws", false, false, true},
+        {"groupPrio+ioEst", true, true, false},
         {"groupPrio+ws", true, false, true},
     };
     std::string brief;
@@ -2008,10 +2032,21 @@ struct PipelineRunner : EngineBase {
         float logitsMax = 0.0f, logitsMin = 0.0f;
         std::vector<int> logitsTop5;
         int stateHits = 0, stateMisses = 0, kvAppends = 0, lastKvCount = 0;
+        double lmInMean = 0.0, lmInStd = 0.0, lmInMaxAbs = 0.0, logitsStd = 0.0;
+        int logitsRowUsed = 0;
+        std::vector<double> segOutMaxAbs;
+        std::string prefillNote;
     } telem;
     mutable std::mutex telemM;
     int stateHitsAcc = 0, stateMissesAcc = 0, kvAppendsAcc = 0;
     int aliasMappedGraphs = 0, totalGraphs = 0;
+    aq::SignalHandle signalTimeoutH = nullptr;
+    bool timeoutSignalSupported = true;
+    bool lastExecTimedOut = false;
+    std::string prefillStrategy = "auto";
+    int pass2StatePairs = 0;
+    std::vector<std::string> pass2Samples;
+    std::string stagesMetaJson = "[]";
 
     ~PipelineRunner() override { shutdown(); }
 
@@ -2053,6 +2088,7 @@ struct PipelineRunner : EngineBase {
 
     void destroySignal() {
         if (signalH && rt && rt->signalFree) { rt->signalFree(signalH); signalH = nullptr; }
+        if (signalTimeoutH && rt && rt->signalFree) { rt->signalFree(signalTimeoutH); signalTimeoutH = nullptr; }
     }
 
     void releaseResources() override {
@@ -2119,7 +2155,7 @@ struct PipelineRunner : EngineBase {
         for (size_t i = 0; i < g->ins.size(); ++i) {
             const std::string ln = lowerStr(g->ins[i].name);
             if (ln.find("input_embeds") != std::string::npos || ln.find("inputs_embeds") != std::string::npos ||
-                ln.find("hidden") != std::string::npos) {
+                ln.find("hidden") != std::string::npos || ln == "seg_input" || ln == "seg_in") {
                 if (ln.find("mask") == std::string::npos) return (int)i;
             }
         }
@@ -2381,6 +2417,8 @@ struct PipelineRunner : EngineBase {
         ropeTheta = (float)cfg["ropeTheta"].number(10000000.0);
         ropeDim = cfg["ropeDim"].integer(64);
         ropeHalfPacked = cfg["ropeHalfPacked"].boolean(true);
+        prefillStrategy = lowerStr(cfg["prefillStrategy"].str());
+        if (prefillStrategy.empty()) prefillStrategy = "auto";
         hiddenSize = cfg["hiddenSize"].integer(0);
         contextMax = cfg["contextMax"].integer(cfg["contextLength"].integer(4096));
         if (cfg["stopIds"].type == Json::ARR) {
@@ -2684,7 +2722,37 @@ struct PipelineRunner : EngineBase {
         else if (maskWindow > 0 && (size_t)contextMax < maskWindow) contextMax = (int)maskWindow;
         if (stages.empty()) { err = "没有可加载的 QNN context binary"; return false; }
 
+        pass2StatePairs = 0; pass2Samples.clear();
         for (auto& s : stages) computeStateMaps(*s);
+        {
+            std::ostringstream sm;
+            sm << "[";
+            for (size_t si = 0; si < stages.size(); ++si) {
+                const auto& stp = stages[si];
+                if (si) sm << ",";
+                int pi = stp->prefillIdx, di = stp->decodeIdx;
+                GraphInst* pg = (pi >= 0 && pi < (int)stp->graphs.size()) ? stp->graphs[pi].get() : nullptr;
+                GraphInst* dg = (di >= 0 && di < (int)stp->graphs.size()) ? stp->graphs[di].get() : nullptr;
+                int hi = pg ? findHiddenInput(pg, hiddenSize) : -1;
+                int ho = pg ? findHiddenOutput(pg, hiddenSize, hi) : -1;
+                sm << "{\"bin\":" << jesc(stp->binName)
+                   << ",\"role\":" << jesc(stp->role)
+                   << ",\"pi\":" << pi << ",\"di\":" << di
+                   << ",\"pg\":" << jesc(pg ? pg->name : "")
+                   << ",\"dg\":" << jesc(dg ? dg->name : "")
+                   << ",\"bl\":" << (pg ? pg->blockLen : 0)
+                   << ",\"hi\":" << hi << ",\"ho\":" << ho
+                   << ",\"inDims\":\"" ;
+                if (pg && hi >= 0) sm << dimsJson(pg->ins[hi].dims); else sm << "none";
+                sm << "\",\"outDims\":\"";
+                if (pg && ho >= 0) sm << dimsJson(pg->outs[ho].dims); else sm << "none";
+                sm << "\",\"outDtype\":" << (pg && ho >= 0 ? pg->outs[ho].dataType : 0)
+                   << ",\"nIns\":" << (pg ? (int)pg->ins.size() : 0)
+                   << ",\"nOuts\":" << (pg ? (int)pg->outs.size() : 0) << "}";
+            }
+            sm << "]";
+            stagesMetaJson = sm.str();
+        }
         {
             std::set<std::string> modes;
             for (const auto& s : stages) modes.insert(s->loadMode.empty() ? "unknown" : s->loadMode);
@@ -2693,9 +2761,20 @@ struct PipelineRunner : EngineBase {
             loadSummary = "aliasGraphs:" + std::to_string(aliasMappedGraphs) + "/" + std::to_string(totalGraphs) + " modes:" + ms;
         }
         AQ_LOGI("QNN pipeline load summary: %s", loadSummary.c_str());
-        aq::SignalConfig sc{}; sc.option = aq::kSignalOptionAbort;
-        const void* scArr[2] = {&sc, nullptr};
-        if (rt->signalCreate) rt->signalCreate(backend, scArr, &signalH);
+        // Never pass an ABORT signal handle into graphExecute (GenieX/MNN pass nullptr).
+        // Create a TIMEOUT signal instead to bound any stuck DSP execution to 25s.
+        signalH = nullptr;
+        if (rt->signalCreate) {
+            aq::SignalConfig tc{}; memset(&tc, 0, sizeof(tc));
+            tc.option = 2;  // QNN_SIGNAL_CONFIG_OPTION_TIMEOUT
+            tc.timeoutDurationUs = 25000000ULL;
+            const void* tcArr[2] = {&tc, nullptr};
+            aq::ErrorHandle se = rt->signalCreate(backend, tcArr, &signalTimeoutH);
+            if (se != aq::kSuccess) {
+                AQ_LOGW("QNN TIMEOUT signalCreate failed: %llu", (unsigned long long)se);
+                signalTimeoutH = nullptr;
+            }
+        }
         return true;
     }
 
@@ -2758,7 +2837,10 @@ struct PipelineRunner : EngineBase {
                     if (usedOut[o] || kvIncOut[o]) continue;
                     if ((int)o == ho || (int)o == g->logitsIdx) continue;
                     if (g->outs[o].bytes() != inM.bytes() || g->outs[o].dataType != inM.dataType) continue;
-                    w.stateMap[i] = (int)o; usedOut[o] = true; break;
+                    w.stateMap[i] = (int)o; usedOut[o] = true;
+                    ++pass2StatePairs;
+                    if (pass2Samples.size() < 8) pass2Samples.push_back(st.binName + ":" + inM.name + "->" + g->outName(o));
+                    break;
                 }
             }
         }
@@ -2785,7 +2867,25 @@ struct PipelineRunner : EngineBase {
            << ",\"kvAppends\":" << telem.kvAppends << ",\"kvCount\":" << telem.lastKvCount
            << ",\"aliasGraphs\":[" << aliasMappedGraphs << "," << totalGraphs << "]"
            << ",\"perf\":\"" << perfStatus << "\""
-           << ",\"loadPath\":\"" << loadSummary << "\"";
+           << ",\"loadPath\":\"" << loadSummary << "\""
+           << ",\"prefillNote\":" << jesc(telem.prefillNote)
+           << ",\"pass2StatePairs\":" << pass2StatePairs
+           << ",\"pass2Samples\":[";
+        for (size_t i = 0; i < pass2Samples.size(); ++i) { if (i) os << ","; os << jesc(pass2Samples[i]); }
+        int unmappedPersistent = 0;
+        for (const auto& stp : stages) {
+            for (const auto& wp : stp->works) {
+                for (size_t i = 0; i < wp->g->ins.size() && i < wp->stateMap.size(); ++i) {
+                    if (isPersistentStateInput(wp->g, i) && wp->stateMap[i] < 0) ++unmappedPersistent;
+                }
+            }
+        }
+        os << "],\"unmappedPersistent\":" << unmappedPersistent
+           << ",\"lmInStats\":[" << telem.lmInMean << "," << telem.lmInStd << "," << telem.lmInMaxAbs << "]"
+           << ",\"logitsStd\":" << telem.logitsStd << ",\"logitsRowUsed\":" << telem.logitsRowUsed
+           << ",\"segOutMaxAbs\":[";
+        for (size_t i = 0; i < telem.segOutMaxAbs.size(); ++i) { if (i) os << ","; os << telem.segOutMaxAbs[i]; }
+        os << "],\"stageMeta\":" << stagesMetaJson;
         return base + os.str() + "}";
     }
 
@@ -3022,6 +3122,7 @@ struct PipelineRunner : EngineBase {
                 }
             }
             // Persistent state input (recurrent / conv state / full-size KV), scoped to this stage
+            if (i == (size_t)findHiddenInput(g, hiddenSize) || (int)i == g->embedIdx || (int)i == g->tokenIdx) continue;
             std::string ck = stateKey(m.name);
             auto it = st.states.find(ck);
             if (it != st.states.end() && it->second.size() == w.inBuf[i].size()) {
@@ -3095,13 +3196,32 @@ struct PipelineRunner : EngineBase {
 
     bool execOne(PWorkGraph& w, std::string& err) {
         prepareTensors(w);
-        aq::ErrorHandle e = rt->graphExecute(w.g->handle,
-                                             w.inT.empty() ? nullptr : w.inT.data(), (uint32_t)w.inT.size(),
-                                             w.outT.empty() ? nullptr : w.outT.data(), (uint32_t)w.outT.size(),
-                                             nullptr, signalH);
+        lastExecTimedOut = false;
+        bool useTo = timeoutSignalSupported && signalTimeoutH != nullptr;
+        auto runGraph = [&](aq::SignalHandle sh) {
+            return rt->graphExecute(w.g->handle,
+                                    w.inT.empty() ? nullptr : w.inT.data(), (uint32_t)w.inT.size(),
+                                    w.outT.empty() ? nullptr : w.outT.data(), (uint32_t)w.outT.size(),
+                                    nullptr, sh);
+        };
+        aq::ErrorHandle e = runGraph(useTo ? signalTimeoutH : nullptr);
+        if (e != aq::kSuccess && useTo) {
+            uint32_t code = (uint32_t)((uint64_t)e & 0xFFFFFFFFULL);
+            uint32_t low16 = code & 0xFFFFu;
+            // Signal unsupported / incompatible on graphExecute -> permanently fall back to nullptr signal.
+            if (code == 1000u || low16 == 1000u || code == 9005u || low16 == 9005u || code == 9001u || low16 == 9001u) {
+                timeoutSignalSupported = false;
+                useTo = false;
+                AQ_LOGW("QNN TIMEOUT signal rejected on graphExecute (code=%u); using nullptr signal", code);
+                e = runGraph(nullptr);
+            }
+        }
         if (e != aq::kSuccess) {
+            uint32_t code = (uint32_t)((uint64_t)e & 0xFFFFFFFFULL);
+            bool isTo = (code == 9004u || (code & 0xFFFFu) == 9004u);
+            if (isTo) lastExecTimedOut = true;
             if (abortFlag.load() || e == aq::kGraphErrorAborted) { err.clear(); return false; }
-            err = "graphExecute(" + w.g->name + ") 失败: " + qnnErrText(rt.get(), e);
+            err = std::string("graphExecute(") + w.g->name + (isTo ? ") 执行超时(25s): " : ") 失败: ") + qnnErrText(rt.get(), e);
             return false;
         }
         return true;
@@ -3123,11 +3243,14 @@ struct PipelineRunner : EngineBase {
                 writeQuantElem(dst + k * elemByteSize(inMeta.dataType), inMeta, 0.0f);
                 continue;
             }
-            if (lastRowBroadcast) {
-                srcRow = std::min((size_t)(curRows - 1), hidden.size() / srcLD ? (hidden.size() / srcLD) - 1 : 0);
+            size_t availRows = hidden.size() / srcLD;
+            if (availRows == 0) { writeQuantElem(dst + k * elemByteSize(inMeta.dataType), inMeta, 0.0f); continue; }
+            if (lastRowBroadcast || seqMod == 1) {
+                // seqMod==1 (s1 lm_head input) must receive the LAST valid hidden row, never row 0 of a prefill block.
+                srcRow = std::min<size_t>((size_t)(curRows - 1), availRows - 1);
             } else {
                 if ((int)r >= curRows) { writeQuantElem(dst + k * elemByteSize(inMeta.dataType), inMeta, 0.0f); continue; }
-                srcRow = r;
+                srcRow = std::min<size_t>(r, availRows - 1);
             }
             float v = 0.0f;
             size_t flat = srcRow * srcLD + std::min(c, srcLD - 1);
@@ -3156,6 +3279,10 @@ struct PipelineRunner : EngineBase {
         int curHDim = hiddenSize > 0 ? hiddenSize : 0;
         double hMaxAbs = 0; int hTotal = 0, hNonZero = 0, hNan = 0;
         float lgMax = 0, lgMin = 0; std::vector<int> lgTop5;
+        double lmInMean = 0.0, lmInStd = 0.0, lmInMaxAbs = 0.0, lgStd = 0.0;
+        int lgRowUsed = 0;
+        std::vector<double> segMaxVec;
+        segMaxVec.clear();
 
         ScopeExitGuard telemGuard; telemGuard.fn = [&]() {
             long long dt = nowMs() - tRunStart;
@@ -3170,6 +3297,9 @@ struct PipelineRunner : EngineBase {
                 telem.hiddenMaxAbs = hMaxAbs; telem.hiddenTotal = hTotal;
                 telem.hiddenNonZero = hNonZero; telem.hiddenNan = hNan;
                 telem.logitsMax = lgMax; telem.logitsMin = lgMin; telem.logitsTop5 = lgTop5;
+                telem.lmInMean = lmInMean; telem.lmInStd = lmInStd; telem.lmInMaxAbs = lmInMaxAbs;
+                telem.logitsStd = lgStd; telem.logitsRowUsed = lgRowUsed;
+                telem.segOutMaxAbs = segMaxVec;
             }
             telem.stateHits += stateHitsAcc; telem.stateMisses += stateMissesAcc;
             telem.kvAppends += kvAppendsAcc;
@@ -3241,6 +3371,9 @@ struct PipelineRunner : EngineBase {
             if (ho >= 0) {
                 std::vector<float> nextHidden;
                 readOutAsFloat(w, ho, nextHidden);
+                float sMaxAbs = 0.0f;
+                for (float v : nextHidden) { float av = std::fabs(v); if (!std::isnan(av) && av > sMaxAbs) sMaxAbs = av; }
+                segMaxVec.push_back((double)sMaxAbs);
                 size_t hDim2 = lastDimOf(w.g->outs[ho]);
                 if (hDim2 > 0 && !nextHidden.empty()) {
                     curHDim = (int)hDim2;
@@ -3275,7 +3408,7 @@ struct PipelineRunner : EngineBase {
             int hi = findHiddenInput(w.g, curHDim);
             fillCommonInputs(*stp, w, toks, startPos, validCount, hi >= 0);
             if (hi >= 0 && !curHidden.empty()) {
-                writeHiddenToInput(w.inBuf[hi].data(), w.g->ins[hi], curHidden, curRows, curHDim, true);
+                writeHiddenToInput(w.inBuf[hi].data(), w.g->ins[hi], curHidden, curRows, curHDim, false);
             }
             long long th0 = nowMs();
             if (!execOne(w, err)) {
@@ -3296,9 +3429,33 @@ struct PipelineRunner : EngineBase {
             if (vocab == 0) vocab = 1;
             size_t es = elemByteSize(m.dataType);
             const uint8_t* base = w.outBuf[li].data();
+            size_t totalElems = es ? w.outBuf[li].size() / es : 0;
+            size_t outRows = (vocab > 0 && totalElems >= vocab) ? (totalElems / vocab) : 1;
+            size_t rowIdx = std::min<size_t>((curRows > 0 ? (size_t)(curRows - 1) : 0), outRows - 1);
+            size_t rowBase = rowIdx * vocab;
+            if (rowBase + vocab > totalElems) { rowBase = 0; rowIdx = 0; }
+            lgRowUsed = (int)rowIdx;
+            // Measure the exact input row fed to lm_head (stride curHDim).
+            if (curHDim > 0 && !curHidden.empty()) {
+                size_t availRows = curHidden.size() / (size_t)curHDim;
+                size_t inRow = (curRows > 0) ? std::min<size_t>((size_t)(curRows - 1), availRows ? availRows - 1 : 0) : 0;
+                double sum = 0.0, sq = 0.0, mx = 0.0;
+                for (int c = 0; c < curHDim; ++c) {
+                    float v = curHidden[inRow * (size_t)curHDim + (size_t)c];
+                    double dv = (double)v; sum += dv; sq += dv * dv; if (std::fabs(dv) > mx) mx = std::fabs(dv);
+                }
+                lmInMean = sum / curHDim;
+                double var = sq / curHDim - lmInMean * lmInMean;
+                lmInStd = sqrt(var > 0.0 ? var : 0.0);
+                lmInMaxAbs = mx;
+            }
             samplerScratch.resize(vocab);
-            for (size_t i = 0; i < vocab; ++i) samplerScratch[i] = readTensorElem(base + i * es, m);
+            for (size_t i = 0; i < vocab; ++i) samplerScratch[i] = readTensorElem(base + (rowBase + i) * es, m);
             if (vocab > 0) {
+                double lsum = 0.0, lsq = 0.0;
+                for (size_t i = 0; i < vocab; ++i) { double v = (double)samplerScratch[i]; lsum += v; lsq += v * v; }
+                double lmean = lsum / vocab; double lvar = lsq / vocab - lmean * lmean;
+                lgStd = sqrt(lvar > 0.0 ? lvar : 0.0);
                 lgMax = lgMin = samplerScratch[0];
                 std::vector<int> idxAll(vocab);
                 std::iota(idxAll.begin(), idxAll.end(), 0);
@@ -3403,7 +3560,8 @@ struct PipelineRunner : EngineBase {
                          std::string& err) override {
         std::lock_guard<std::mutex> lk(opM);
         if (stages.empty()) { err = "pipeline 未初始化"; return false; }
-        if (worker.joinable()) worker.join();
+        if (leakedWorker.load()) { err = "上一会话推理线程超时未退出已被隔离，请重新加载模型"; return false; }
+        stopWorker();
         {
             std::lock_guard<std::mutex> slk(stateM);
             queue.clear(); done = false; errMsg.clear(); lastStatus = 0;
@@ -3418,7 +3576,8 @@ struct PipelineRunner : EngineBase {
         for (const auto& s : stages) {
             if (s->role == "seg" && !s->graphs.empty()) { prefillB = std::max(1, s->graphs[s->prefillIdx]->blockLen); break; }
         }
-        worker = std::thread([this, tokens, mt, prefillB]() {
+        const std::string pStrategy = prefillStrategy;
+        worker = std::thread([this, tokens, mt, prefillB, pStrategy]() {
             std::string runErr;
             {
                 std::lock_guard<std::mutex> lk(telemM);
@@ -3428,6 +3587,11 @@ struct PipelineRunner : EngineBase {
             }
             long long prefillStartMs = nowMs();
             int pos = 0, nextTok = -1;
+            bool blockPrefillBroken = (pStrategy == "step" || pStrategy == "s1");
+            if (blockPrefillBroken) {
+                std::lock_guard<std::mutex> tlk(telemM);
+                telem.prefillNote = "prefillStrategy=" + pStrategy + " (s1 prefill)";
+            }
             if (!tokens.empty()) {
                 while (pos < (int)tokens.size() && !abortFlag.load()) {
                     int n = std::min(prefillB, (int)tokens.size() - pos);
@@ -3439,10 +3603,10 @@ struct PipelineRunner : EngineBase {
                     // Normal partial prefill chunks must run ONE s64 pass (GenieX does the same; stepByOne per-token
                     // passes multiply KV-window transfers by 64 and destroy both prefill latency and throughput).
                     bool tightWindow = (contextMax > 0 && (contextMax - pos) < prefillB);
-                    bool stepByOne = tightWindow;
+                    bool stepByOne = tightWindow || blockPrefillBroken;
                     if (stepByOne) {
                         for (int k = 0; k < n && !abortFlag.load(); ++k) {
-                            bool lastOne = (k == n - 1);
+                            bool lastOne = (pos + k == (int)tokens.size() - 1);
                             std::vector<int32_t> single{chunk[k]};
                             runErr.clear();
                             int r = runPipeline(single, pos + k, 1, false, lastOne, runErr);
@@ -3459,6 +3623,19 @@ struct PipelineRunner : EngineBase {
                         bool chunkOk = lastChunk ? (r >= 0) : (r == -2);
                         if (!chunkOk) {
                             if (abortFlag.load()) { finishWith(1, ""); return; }
+                            if (pStrategy == "auto" && !blockPrefillBroken) {
+                                // Block prefill (e.g. s64) failed/timed out -> rebuild states from 0 with s1 decode graphs.
+                                blockPrefillBroken = true;
+                                {
+                                    std::lock_guard<std::mutex> tlk(telemM);
+                                    telem.prefillNote = "block prefill fallback to s1: " + runErr;
+                                }
+                                AQ_LOGW("QNN block prefill failed (%s); rebuilding prefill via s1 steps", runErr.c_str());
+                                resetState();
+                                pos = 0;
+                                runErr.clear();
+                                continue;
+                            }
                             finishWith(-10, runErr.empty() ? "prefill 失败 (code=" + std::to_string(r) + ")" : runErr); return;
                         }
                         if (lastChunk) nextTok = r;
