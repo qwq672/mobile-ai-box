@@ -16,6 +16,9 @@ import com.aibox.data.model.ToolHit
 import com.aibox.data.repo.ChatRepository
 import com.aibox.data.repo.SettingsRepository
 import com.aibox.domain.inference.InferenceEngine
+import com.aibox.domain.chat.ChatRunCoordinator
+import com.aibox.domain.chat.LiveGeneration
+import com.aibox.domain.chat.RunDraftStore
 import com.aibox.domain.shortcut.PresetConfig
 import com.aibox.domain.shortcut.Shortcut
 import com.aibox.domain.shortcut.ShortcutTargetType
@@ -31,6 +34,8 @@ import com.aibox.util.log.LogSystem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -421,7 +426,11 @@ class ChatViewModel : ViewModel() {
     private val thinkingEnabled: Boolean
         get() = _ui.value.thinkingLevel != "off"
 
+    private val coordinator: ChatRunCoordinator get() = container.chatRunCoordinator
+    private val draftStore: RunDraftStore by lazy { RunDraftStore(AIBoxApp.instance) }
+
     init {
+        recoverStaleDraftsOnce()
         // 把前台 UI 回调注册进桥，让云端工具循环（CloudChatService）也能弹
         // user_choice 选择面板 / 高级工具确认面板——此前云端路径无 callback，
         // 调用 user_choice 必然报「当前没有可用的选择界面」。
@@ -598,7 +607,8 @@ class ChatViewModel : ViewModel() {
         // 立刻把视图切到目标会话，并挂上它的实时生成快照：
         // 旧会话的流式尾巴（currentStream / streamParts / streaming）绝不带进新会话；
         // 若目标会话本身有后台生成在跑，则恢复它的流式显示，而不是从零开始。
-        val activeRun = live?.takeIf { it.sid == sessionId }
+        if (sessionId != 0L) coordinator.markRead(sessionId)
+        val activeRun = coordinator.get(sessionId)
         _ui.value = _ui.value.copy(
             sessionId = sessionId,
             sessionTitle = "",
@@ -638,7 +648,7 @@ class ChatViewModel : ViewModel() {
             } else null
             if (seq != loadSeq) return@launch
             // 加载期间后台生成可能已经起/停，这里以最新实时快照为准
-            val run = live?.takeIf { it.sid == sessionId }
+            val run = coordinator.get(sessionId)
             _ui.value = _ui.value.copy(
                 sessionId = sessionId,
                 sessionTitle = session?.title ?: "",
@@ -811,13 +821,13 @@ class ChatViewModel : ViewModel() {
 
     fun send(text: String) {
         val curSid = _ui.value.sessionId
-        val active = live
-        if (active != null && active.sid == curSid && active.cancelRequested) {
+        val active = coordinator.get(curSid)
+        if (active != null && active.cancelRequested) {
             // 上一轮正在停止的收尾窗口里不允许插话：此时回合已取消，插话永远不会被消费
             _ui.value = _ui.value.copy(errorMessage = "正在停止上一轮回复，请稍候再发送")
             return
         }
-        if (active != null && active.sid == curSid) {
+        if (active != null) {
             // 当前会话推理中「插话」：不打断当前生成，排队后在下一个轮次边界注入上下文。
             val t = text.trim()
             if (t.isEmpty()) return
@@ -837,7 +847,7 @@ class ChatViewModel : ViewModel() {
             LogSystem.info("aibox.ui.chat", "ChatViewModel: 插话入队 ${t.length} chars")
             return
         }
-        // 另一个会话正在后台生成（底层引擎单槽）：给出可读提示，绝不把消息塞进别人的回合
+        // 当前会话已有回合在跑时阻止重复发送；不同会话的本地回合由协调器串行排队，云端回合可并行
         if (blockedByOtherLive()) return
         // 兜底：不属于任何活动回合的残留流式态（历史 bug 可能留下的脏状态）在这里清掉
         if (_ui.value.streaming) {
@@ -993,7 +1003,7 @@ class ChatViewModel : ViewModel() {
         sessionMode: String = _ui.value.mode
     ): Generated {
         // 本回合归属的会话运行时：所有流式写入只发给它（不在看该会话时不碰界面）
-        val run = live?.takeIf { it.sid == sid } ?: startLive(sid)
+        val run = coordinator.get(sid) ?: startLive(sid)
         // 注意：不要在这里把 cancelRequested 重置为 false，否则 stop() 在 generate 启动前
         // 打进来的取消标记会被抹掉，协程已取消却还会继续跑推理。
         // 记下当前协程的 Job：stop() 里会 cancel 它，覆盖 retry / regenerate / edit 等所有入口。
@@ -1056,6 +1066,25 @@ class ChatViewModel : ViewModel() {
             )
         } else null
         typewriter?.start()
+        if (!coordinator.awaitTurnSlot(run)) {
+            typewriter?.stop()
+            return Generated("", parts, null, 0f, cancelled = true)
+        }
+        val baseUserTs = runCatching {
+            chatRepo.getMessages(sid).filter { it.role == "user" }.maxOfOrNull { it.ts }
+        }.getOrNull() ?: (conv.lastOrNull { it.role == "user" }?.ts ?: 0L)
+        var lastTurnBuilder: StringBuilder? = null
+        var caughtCancel = false
+        val draftJob: Job = inferenceScope.launch {
+            while (isActive) {
+                delay(2000L)
+                val turnSnap = lastTurnBuilder?.let { b -> synchronized(b) { b.toString() } }.orEmpty()
+                val partsSnap = parts.toList()
+                if (turnSnap.isNotBlank() || partsSnap.isNotEmpty()) {
+                    draftStore.write(RunDraftStore.Draft(sid, baseUserTs, run.startedAtMs, partsSnap, turnSnap))
+                }
+            }
+        }
 
         try {
             while (rounds < hardRoundCap) {
@@ -1075,6 +1104,7 @@ class ChatViewModel : ViewModel() {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 注入插话 $injected 条")
                 }
                 val turn = StringBuilder()
+                lastTurnBuilder = turn
                 val roundBase = rawAll.toString()
                 baseLen = roundBase.length
                 typewriter?.reset(baseLen, roundBase)
@@ -1089,7 +1119,7 @@ class ChatViewModel : ViewModel() {
                     onToken = { tok ->
                         if (firstTokMs == 0L) firstTokMs = System.currentTimeMillis()
                         tokCount++
-                        turn.append(tok)
+                        synchronized(turn) { turn.append(tok) }
                         if (typewriter != null) {
                             // 打字机模式：O(1) 追加到增量缓冲，UI 由独立协程自适应节奏推进。
                             typewriter.append(tok)
@@ -1114,6 +1144,7 @@ class ChatViewModel : ViewModel() {
                     onFailure = { f ->
                         failure = f
                     },
+                    chatSessionId = sid,
                     onUsage = { promptTokens, sentChars ->
                         if (promptTokens > 0) {
                             lastCloudPromptTokens = promptTokens
@@ -1173,7 +1204,9 @@ class ChatViewModel : ViewModel() {
                         params = call.arguments,
                         sessionId = "chat-$sid",
                         deviceInfo = buildDeviceInfo(),
-                        fromCloud = false
+                        fromCloud = false,
+                        confirmOverride = { promptText, p -> container.uiPromptBroker.requestConfirm(sid, promptText, p) },
+                        choiceOverride = { req -> container.uiPromptBroker.requestChoice(sid, req) }
                     )
                 }
                 var success = false
@@ -1237,14 +1270,31 @@ class ChatViewModel : ViewModel() {
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException || run.cancelRequested) {
+                caughtCancel = true
                 LogSystem.info("aibox.ui.chat", "ChatViewModel: generate cancelled by user")
             } else {
                 LogSystem.error("aibox.ui.chat", "ChatViewModel: generate threw", t)
                 failure = com.aibox.domain.cloud.CloudErrorParser.fromThrowable(t, "", _ui.value.modelName)
             }
         } finally {
-            // 无论正常结束、工具多轮 break 还是异常，都要停掉打字机协程，避免泄漏 / 残留覆盖。
+            // 无论正常结束、工具多轮 break 还是异常，都要停掉打字机协程并释放执行槽位。
+            draftJob.cancel()
             typewriter?.stop()
+            coordinator.releaseSlotIfHeld(run)
+        }
+
+        val stoppedByUser = run.cancelRequested || caughtCancel
+        if (stoppedByUser) {
+            runCatching { typewriter?.flush() }
+            val turnRaw = lastTurnBuilder?.let { b -> synchronized(b) { b.toString() } }.orEmpty()
+            val assembled = assembleStoppedParts(parts, turnRaw, isCloud, "已停止")
+            val mergedParts = assembled.second
+            val mergedText = mergedParts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
+                .joinToString("\n\n") { it.text.trim() }.trim()
+                .ifBlank { cleanRawVisibleText(turnRaw) }
+            val genMsStop = if (firstTokMs > 0) (System.currentTimeMillis() - firstTokMs).coerceAtLeast(1) else 0L
+            val tpsStop = if (tokCount > 0 && genMsStop > 0) tokCount * 1000f / genMsStop else 0f
+            return Generated(mergedText, mergedParts, null, tpsStop, cancelled = true)
         }
 
         val text = parts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
@@ -1261,7 +1311,7 @@ class ChatViewModel : ViewModel() {
             }
         val genMs = if (firstTokMs > 0) (System.currentTimeMillis() - firstTokMs).coerceAtLeast(1) else 0L
         val tps = if (tokCount > 0 && genMs > 0) tokCount * 1000f / genMs else 0f
-        return Generated(text, parts, failure, tps, cancelled = run.cancelRequested && failure == null)
+        return Generated(text, parts, failure, tps, cancelled = false)
     }
 
     /** 一次生成回合的结果。 */
@@ -1272,25 +1322,6 @@ class ChatViewModel : ViewModel() {
         val tps: Float,
         val cancelled: Boolean = false
     )
-
-    /**
-     * 一次进行中的生成回合（按会话归属）。
-     *
-     * 流式文本、结构化时间线、插话队列、取消标记都属于这个回合而不是「当前界面」：
-     * 用户切到别的会话时回合继续在后台跑并落库，但绝不再往当前会话的界面写；
-     * 回到原会话时 [loadSession] 按这里的快照恢复流式显示。
-     * 底层推理引擎是单槽的，因此同一时刻只允许一个 [live] 回合。
-     */
-    private class LiveGeneration(val sid: Long) {
-        @Volatile var currentStream: String = ""
-        @Volatile var streamParts: List<MsgPart> = emptyList()
-        @Volatile var cancelRequested: Boolean = false
-        @Volatile var job: Job? = null
-        val interjections = java.util.concurrent.ConcurrentLinkedQueue<String>()
-    }
-
-    @Volatile
-    private var live: LiveGeneration? = null
 
     /** 会话切换序号：切会话时递增，用于丢弃过期的异步加载结果 / 中止过期草稿会话的发送。 */
     private var sessionEpoch: Long = 0L
@@ -1306,7 +1337,7 @@ class ChatViewModel : ViewModel() {
     private fun publishStream(run: LiveGeneration, stream: String, parts: List<MsgPart>) {
         run.currentStream = stream
         run.streamParts = parts
-        if (live === run && _ui.value.sessionId == run.sid) {
+        if (coordinator.get(run.sid) === run && _ui.value.sessionId == run.sid) {
             _ui.value = _ui.value.copy(currentStream = stream, streamParts = parts)
         }
     }
@@ -1317,9 +1348,9 @@ class ChatViewModel : ViewModel() {
 
     /** 回合收尾：清理活动回合，并把当前会话的流式态复位（仅当仍是该回合且正在看该会话）。 */
     private fun finishLive(run: LiveGeneration) {
-        if (live !== run) return
-        live = null
+        if (!coordinator.removeRun(run)) return
         if (_ui.value.sessionId == run.sid) {
+            coordinator.markRead(run.sid)
             _ui.value = _ui.value.copy(
                 streaming = false,
                 currentStream = "",
@@ -1331,9 +1362,9 @@ class ChatViewModel : ViewModel() {
     /** 把一条已落库的消息合并进当前会话界面（按 id / role+ts 去重替换）；不在看该会话时 no-op。 */
     private fun upsertUiMessage(sid: Long, message: ChatMessage) {
         if (_ui.value.sessionId != sid) return
+        coordinator.markRead(sid)
         val list = _ui.value.messages.filterNot { m ->
-            (message.id > 0L && m.id == message.id && m.role == message.role) ||
-                (m.role == message.role && m.ts == message.ts)
+            message.id > 0L && m.id == message.id && m.role == message.role
         } + message
         _ui.value = _ui.value.copy(
             messages = list,
@@ -1346,26 +1377,21 @@ class ChatViewModel : ViewModel() {
 
     /** 另一个会话正在后台生成时阻止并发推理（底层引擎单槽），并给出可读提示。 */
     private fun blockedByOtherLive(): Boolean {
-        val active = live ?: return false
-        if (active.sid == _ui.value.sessionId) return false
-        _ui.value = _ui.value.copy(errorMessage = "另一个会话正在生成回复，请等待它完成或回到该会话停止")
+        val active = coordinator.get(_ui.value.sessionId) ?: return false
+        if (active.cancelRequested) return true
+        _ui.value = _ui.value.copy(errorMessage = "当前会话有回复正在进行，请稍候或先停止")
         return true
     }
 
-    /** 登记一个新的活动生成回合；调用方须先确保没有别的活动回合。 */
+    /** 登记一个新的活动生成回合（本地排队由协调器串行调度，云端按会话并行）。 */
     private fun startLive(sid: Long): LiveGeneration {
-        val run = LiveGeneration(sid)
-        live = run
-        return run
+        val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
+        return coordinator.startRun(sid, isCloud, _ui.value.sessionTitle)
     }
 
     /** 协程异常/取消退出时的兜底：仅当仍是这个回合时才清理，避免误清新回合。 */
     private fun releaseLiveIfCurrent(run: LiveGeneration) {
-        if (live !== run) return
-        live = null
-        if (_ui.value.sessionId == run.sid) {
-            _ui.value = _ui.value.copy(streaming = false, currentStream = "", streamParts = emptyList())
-        }
+        finishLive(run)
     }
 
     /** 助手消息落库并返回新 id；同时推进 DB 写入版本号。失败只记日志返回 null。 */
@@ -1377,25 +1403,34 @@ class ChatViewModel : ViewModel() {
         val id = runCatching { chatRepo.addMessage(sid, message) }
             .onFailure { LogSystem.error("aibox.ui.chat", "ChatVM: persist $what failed", it) }
             .getOrNull()
-        if (id != null) dbMutationRev++
+        if (id != null) {
+            dbMutationRev++
+            draftStore.clear(sid)
+            if (_ui.value.sessionId != sid) coordinator.markUnread(sid)
+        }
         return id
     }
 
     fun stop() {
-        val run = live
-        if (run != null) run.cancelRequested = true
-        engine.interrupt()
-        // 硬保险：native 的 interrupt 在某些阶段（工具执行中 / prefill 中 / 后端切换中）打不进去，
-        // 再把协程取消一次，保证最迟在下一个挂起点退出，而不是「有时候停不了」。
-        run?.job?.cancel()
-        LogSystem.info("aibox.ui.chat", "ChatViewModel: stop() flag+interrupt+cancel")
+        stopSession(_ui.value.sessionId)
+    }
+
+    /** 精确停止指定会话：本地占槽才打断引擎，排队或云端回合只取消自己的协程。 */
+    fun stopSession(sid: Long) {
+        val ok = coordinator.requestStop(sid)
+        LogSystem.info("aibox.ui.chat", "ChatViewModel: stopSession($sid) requested=$ok")
     }
 
     /** 用户主动停止：半截正文照常保留；未出字则直接收起流式态，绝不弹假错误卡。 */
     private suspend fun finishCancelledTurn(run: LiveGeneration, gen: Generated, restoreMessages: List<ChatMessage>? = null) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val sid = run.sid
-            if (gen.text.isBlank()) {
+            val hasSubstance = gen.text.isNotBlank() || gen.parts.any {
+                it.kind == MsgPart.KIND_TOOL || (it.kind == MsgPart.KIND_THINK && it.text.isNotBlank()) ||
+                    (it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank())
+            }
+            if (!hasSubstance) {
+                draftStore.clear(sid)
                 if (_ui.value.sessionId == sid) {
                     _ui.value = _ui.value.copy(
                         messages = restoreMessages ?: _ui.value.messages,
@@ -1408,21 +1443,23 @@ class ChatViewModel : ViewModel() {
                 finishLive(run)
                 return@withContext
             }
-            val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR }
+            val cleanParts = gen.parts.filter { it.kind != MsgPart.KIND_ERROR && it.kind != MsgPart.KIND_STOP }
+                .let { it + MsgPart.stop("已停止") }
             val assistant = ChatMessage(
                 role = "assistant",
                 content = gen.text,
                 sessionId = sid,
                 tokensPerSecond = gen.tps,
-                parts = if (cleanParts.any { it.kind == MsgPart.KIND_TEXT }) cleanParts else cleanParts + MsgPart.text(gen.text),
+                parts = if (cleanParts.any { it.kind == MsgPart.KIND_TEXT }) cleanParts else cleanParts + listOfNotNull(if (gen.text.isNotBlank()) MsgPart.text(gen.text) else null),
                 versions = listOf(gen.text),
                 versionIndex = 0
             )
             val newId = persistAssistant(sid, assistant, "partial assistant msg")
             if (_ui.value.sessionId == sid) {
+                coordinator.markRead(sid)
                 val baseList = restoreMessages ?: _ui.value.messages
                 _ui.value = _ui.value.copy(
-                    messages = baseList.filterNot { it.role == assistant.role && it.ts == assistant.ts } +
+                    messages = baseList.filterNot { m -> newId != null && m.id == newId } +
                         assistant.copy(id = newId ?: assistant.id),
                     streaming = false,
                     currentStream = "",
@@ -2045,6 +2082,202 @@ class ChatViewModel : ViewModel() {
         }
     }
 
+    private fun cleanRawVisibleText(raw: String): String =
+        raw.replace(Regex("<think>[\\s\\S]*?</think>"), "")
+            .replace(Regex("```aibox:tool[\\s\\S]*?```"), "")
+            .replace(Regex("```aibox:tool[\\s\\S]*$"), "")
+            .trim()
+
+    /** 把已落盘 parts 与取消瞬间尚未提交的当前轮输出合并，收尾所有 running 工具并打上「已停止」。 */
+    private fun assembleStoppedParts(
+        base: List<MsgPart>,
+        turnRaw: String,
+        isCloud: Boolean,
+        reason: String
+    ): Pair<String, List<MsgPart>> {
+        val result = base.filter { it.kind != MsgPart.KIND_ERROR && it.kind != MsgPart.KIND_STOP }
+            .map { p ->
+                if (p.kind == MsgPart.KIND_TOOL && p.running) {
+                    p.copy(
+                        running = false,
+                        success = false,
+                        stopped = true,
+                        output = p.output.ifBlank { "已手动停止，工具未完成" },
+                        durationMs = if (p.startedAtMs > 0L) (System.currentTimeMillis() - p.startedAtMs).coerceAtLeast(0L) else p.durationMs
+                    )
+                } else p
+            }.toMutableList()
+        val existingText = result.filter { it.kind == MsgPart.KIND_TEXT }.map { it.text.trim() }.toHashSet()
+        val existingThink = result.filter { it.kind == MsgPart.KIND_THINK }.map { it.text.trim() }.toHashSet()
+        val existingTools = result.filter { it.kind == MsgPart.KIND_TOOL }.map { it.toolId + "|" + it.args }.toHashSet()
+        val tail = parseTimeline(turnRaw).let { list ->
+            if (isCloud) list else list.filterNot { it.kind == MsgPart.KIND_TOOL }
+        }
+        for (p in tail) {
+            when (p.kind) {
+                MsgPart.KIND_TEXT -> {
+                    val key = p.text.trim()
+                    if (key.isNotEmpty() && existingText.add(key)) result += p
+                }
+                MsgPart.KIND_THINK -> {
+                    val key = p.text.trim()
+                    if (key.isNotEmpty() && existingThink.add(key)) result += p
+                }
+                MsgPart.KIND_TOOL -> {
+                    val key = p.toolId + "|" + p.args
+                    if (existingTools.add(key)) result += p
+                }
+            }
+        }
+        val hasContent = result.isNotEmpty()
+        if (hasContent && result.lastOrNull()?.kind != MsgPart.KIND_STOP) result += MsgPart.stop(reason)
+        return "" to result
+    }
+
+    private fun buildToolAndStopContextNote(parts: List<MsgPart>): String {
+        if (parts.isEmpty()) return ""
+        val tools = parts.filter { it.kind == MsgPart.KIND_TOOL && !it.running && it.output.isNotBlank() }.takeLast(4)
+        val stopped = parts.any { it.kind == MsgPart.KIND_STOP || it.stopped }
+        if (tools.isEmpty() && !stopped) return ""
+        val sb = StringBuilder()
+        if (tools.isNotEmpty()) {
+            sb.append("\n\n[本轮已执行工具摘要（供衔接上下文）]")
+            for (t in tools) {
+                val out = t.output.replace('\n', ' ').take(500)
+                val argBrief = runCatching { summarizeArgs(t.args).take(80) }.getOrDefault(t.args.take(60))
+                sb.append("\n- ").append(t.toolName.ifBlank { t.toolId })
+                    .append("(").append(argBrief).append("): ").append(out)
+            }
+        }
+        if (stopped) sb.append("\n[系统注：本次回复被用户提前停止，内容未完整结束，上述工具已执行，请勿重复调用]")
+        return sb.toString()
+    }
+
+    private fun recoverStaleDraftsOnce() {
+        if (!coordinator.draftRecoveryDone.compareAndSet(false, true)) return
+        inferenceScope.launch {
+            for (d in draftStore.readAll()) {
+                val sid = d.sessionId
+                runCatching {
+                    val msgs = chatRepo.getMessages(sid)
+                    if (msgs.any { it.role == "assistant" && it.ts > d.lastUserTs }) {
+                        draftStore.clear(sid)
+                        return@runCatching
+                    }
+                    val assembled = assembleStoppedParts(d.parts, d.turnText, false, "已停止（进程中断恢复）").second
+                    val content = assembled.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
+                        .joinToString("\n\n") { it.text.trim() }.trim()
+                        .ifBlank { cleanRawVisibleText(d.turnText) }
+                    val hasSubstance = content.isNotBlank() || assembled.any { it.kind == MsgPart.KIND_TOOL }
+                    if (hasSubstance) {
+                        val msg = ChatMessage(
+                            role = "assistant",
+                            content = content,
+                            sessionId = sid,
+                            parts = assembled,
+                            versions = listOf(content),
+                            versionIndex = 0
+                        )
+                        withContext(NonCancellable) {
+                            chatRepo.addMessage(sid, msg)
+                            dbMutationRev++
+                        }
+                        if (_ui.value.sessionId == sid && !_ui.value.streaming) {
+                            val fresh = chatRepo.getMessages(sid)
+                            _ui.value = _ui.value.copy(messages = fresh)
+                            coordinator.markRead(sid)
+                        } else {
+                            coordinator.markUnread(sid)
+                        }
+                    }
+                    draftStore.clear(sid)
+                }.onFailure { LogSystem.warn("aibox.ui.chat", "draft recover failed sid=$sid: ${it.message}") }
+            }
+        }
+    }
+
+    /** 在被提前停止的消息上接着断点续写：旧内容作为版本保留，新结果追加为新版本。 */
+    fun continueFromStopped(message: ChatMessage) {
+        if (_ui.value.streaming || message.sessionId != _ui.value.sessionId) return
+        if (blockedByOtherLive()) return
+        if (!message.parts.any { it.kind == MsgPart.KIND_STOP }) return
+        val sid = _ui.value.sessionId
+        val sessionMode = _ui.value.mode
+        val visible = visibleMessages()
+        val idx = visible.indexOfFirst { (it.id > 0L && it.id == message.id) || it.ts == message.ts }
+        val baseConv = if (idx >= 0) visible.take(idx + 1) else visible
+        val instruction = ChatMessage(
+            role = "user",
+            sessionId = sid,
+            content = "（系统衔接提示：上一条助手回复被用户提前停止。请紧接着断点继续把话说完，不要从头重复，也不要重复调用上面已经执行成功的工具。）"
+        )
+        val historyForModel = baseConv + instruction
+        val baseParts = message.parts.filterNot { it.kind == MsgPart.KIND_STOP }
+        _ui.value = _ui.value.copy(streaming = true, currentStream = "", streamParts = emptyList(), errorMessage = null)
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                val gen = generate(sid, historyForModel, sessionMode)
+                withContext(NonCancellable) {
+                    if (gen.cancelled) {
+                        val mergedParts = (baseParts + gen.parts.filterNot { it.kind == MsgPart.KIND_STOP || it.kind == MsgPart.KIND_ERROR })
+                            .let { if (it.any { p -> p.kind != MsgPart.KIND_STOP }) it + MsgPart.stop("已停止") else it }
+                        val combined = combineContinuationText(baseParts, gen.parts)
+                        val oldVersions = message.versions.ifEmpty { listOf(message.content) }
+                        val versions = if (combined.isBlank()) oldVersions else oldVersions + combined
+                        val updated = message.copy(
+                            content = if (combined.isBlank()) message.content else combined,
+                            parts = if (combined.isNotBlank() && mergedParts.none { it.kind == MsgPart.KIND_TEXT }) mergedParts + MsgPart.text(combined) else mergedParts,
+                            versions = versions,
+                            versionIndex = versions.lastIndex,
+                            tokensPerSecond = gen.tps
+                        )
+                        if (persistUpdateNow(updated)) upsertUiMessage(sid, updated)
+                        draftStore.clear(sid)
+                        finishLive(run)
+                    } else if (gen.failure != null || gen.text.isBlank()) {
+                        draftStore.clear(sid)
+                        finishLive(run)
+                        if (_ui.value.sessionId == sid) {
+                            _ui.value = _ui.value.copy(errorMessage = gen.failure?.title ?: "续写未产出可见正文，已保留原停止内容")
+                        }
+                    } else {
+                        val cleanNew = gen.parts.filterNot { it.kind == MsgPart.KIND_STOP || it.kind == MsgPart.KIND_ERROR }
+                        val combinedParts = (baseParts + cleanNew).filterNot { it.kind == MsgPart.KIND_STOP }
+                        val combined = combineContinuationText(baseParts, cleanNew)
+                        val oldVersions = message.versions.ifEmpty { listOf(message.content) }
+                        val versions = oldVersions + combined
+                        val updated = message.copy(
+                            content = combined,
+                            parts = combinedParts,
+                            versions = versions,
+                            versionIndex = versions.lastIndex,
+                            tokensPerSecond = gen.tps
+                        )
+                        if (persistUpdateNow(updated)) upsertUiMessage(sid, updated)
+                        draftStore.clear(sid)
+                        finishLive(run)
+                    }
+                }
+            } finally {
+                releaseLiveIfCurrent(run)
+            }
+        }
+    }
+
+    private fun combineContinuationText(baseParts: List<MsgPart>, newParts: List<MsgPart>): String {
+        val oldText = baseParts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
+            .joinToString("\n\n") { it.text.trim() }.trim()
+        val newText = newParts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
+            .joinToString("\n\n") { it.text.trim() }.trim()
+        if (oldText.isEmpty()) return newText
+        if (newText.isEmpty()) return oldText
+        val a = oldText.last()
+        val b = newText.first()
+        val sep = if (a.code < 128 && b.code < 128 && a.isLetterOrDigit() && b.isLetterOrDigit()) " " else ""
+        return oldText + sep + newText
+    }
+
     private fun buildChatMessages(
         msgs: List<ChatMessage>,
         toolPrompt: String = ""
@@ -2104,7 +2337,8 @@ class ChatViewModel : ViewModel() {
                     append("]")
                 }
             }
-            list.add(NativeBridge.ChatMsg(role = m.role, content = content, images = images))
+            val extraNote = if (m.role == "assistant") buildToolAndStopContextNote(m.parts) else ""
+            list.add(NativeBridge.ChatMsg(role = m.role, content = content + extraNote, images = images))
         }
         return list
     }

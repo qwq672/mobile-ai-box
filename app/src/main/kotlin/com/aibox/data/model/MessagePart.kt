@@ -32,15 +32,19 @@ data class MsgPart(
     /** 可选：该段开始的 Unix 毫秒时间戳（0 表示未知，历史消息不补假时间）。 */
     val startedAtMs: Long = 0L,
     /** 可选：该段实际耗时毫秒（0 表示未知）。 */
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    /** 工具或回合是否被用户手动停止（区别于工具自身报错）。 */
+    val stopped: Boolean = false
 ) {
     companion object {
         const val KIND_TEXT = "text"
         const val KIND_THINK = "think"
         const val KIND_TOOL = "tool"
         const val KIND_ERROR = "error"
+        const val KIND_STOP = "stop"
 
         fun error(info: FailureInfo) = MsgPart(KIND_ERROR, failure = info)
+        fun stop(reason: String = "已停止") = MsgPart(KIND_STOP, text = reason)
 
         fun text(value: String) = MsgPart(KIND_TEXT, text = value)
         fun think(value: String) = MsgPart(KIND_THINK, text = value)

@@ -51,7 +51,8 @@ class CloudChatService(
     private val client: OpenAiCompatibleClient,
     private val toolRegistry: ToolRegistry,
     private val toolExecutor: ToolExecutor,
-    private val appContext: Context
+    private val appContext: Context,
+    private val promptBroker: com.aibox.domain.chat.UiPromptBroker? = null
 ) {
     @Volatile
     var enabled: Boolean = false
@@ -144,7 +145,8 @@ class CloudChatService(
         onToken: (String) -> Unit,
         onStop: (String) -> Unit,
         onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { err -> onStop("cloud_error: ${err.headline()}") },
-        onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> }
+        onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> },
+        chatSessionId: Long = 0L
     ) {
         val baseConfig = settings.cloudConfig.first()
         if (!baseConfig.usable) {
@@ -183,18 +185,26 @@ class CloudChatService(
         // 交互式工具（user_choice）与需要确认的高级工具，必须能在前台弹面板。
         // domain 层拿不到 ViewModel，改从 UiInteractionBridge 取 UI 层注册的回调；
         // 未注册（后台执行）时保持默认失败，绝不挂起。
-        val uiChoice = UiInteractionBridge.choiceHandler
-        val uiConfirm = UiInteractionBridge.confirmHandler
-        // 桥里的 confirmHandler 返回 Boolean?，而 ToolContext 要求非空 Boolean；
-        // 用显式类型的单一 lambda 收敛，避免 elvis 把 lambda 推断成普通函数类型。
-        val confirmCb: suspend (String, Map<String, Any>) -> Boolean = { name, args ->
-            uiConfirm?.invoke(name, args) ?: false
+        val broker = promptBroker
+        val confirmCb: suspend (String, Map<String, Any>) -> Boolean = { promptText, args ->
+            if (broker != null) {
+                broker.requestConfirm(chatSessionId, promptText, args)
+            } else {
+                UiInteractionBridge.confirmHandler?.invoke(promptText, args) ?: false
+            }
+        }
+        val choiceCb: (suspend (com.aibox.domain.tool.UserChoiceRequest) -> com.aibox.domain.tool.UserChoiceAnswer?)? = { req ->
+            if (broker != null) {
+                broker.requestChoice(chatSessionId, req)
+            } else {
+                UiInteractionBridge.choiceHandler?.invoke(req)
+            }
         }
         val context = ToolContext(
-            sessionId = "cloud-${System.currentTimeMillis()}",
+            sessionId = if (chatSessionId > 0L) "chat-$chatSessionId" else "cloud-${System.currentTimeMillis()}",
             deviceInfo = deviceInfo(),
             confirmCallback = confirmCb,
-            choiceCallback = uiChoice,
+            choiceCallback = choiceCb,
             fromCloud = true
         )
 

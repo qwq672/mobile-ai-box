@@ -20,6 +20,8 @@ class HistoryViewModel : ViewModel() {
 
     data class UiState(
         val sessions: List<SessionEntity> = emptyList(),
+        val runBadges: Map<Long, String> = emptyMap(),
+        val unreadIds: Set<Long> = emptySet(),
         val searchQuery: String = "",
         val searchMode: Boolean = false,
         val searchResults: List<SearchResult> = emptyList(),
@@ -36,6 +38,16 @@ class HistoryViewModel : ViewModel() {
                 if (!_ui.value.searchMode) {
                     _ui.value = _ui.value.copy(sessions = list)
                 }
+            }
+        }
+        viewModelScope.launch {
+            container.chatRunCoordinator.badges.collectLatest { b ->
+                _ui.value = _ui.value.copy(runBadges = b)
+            }
+        }
+        viewModelScope.launch {
+            container.chatRunCoordinator.unreadIds.collectLatest { u ->
+                _ui.value = _ui.value.copy(unreadIds = u)
             }
         }
         // 监听全局消息搜索
@@ -92,4 +104,8 @@ class HistoryViewModel : ViewModel() {
                 .onFailure { LogSystem.error("aibox.ui.history", "HistoryVM: delete failed", it) }
         }
     }
+    fun stopSession(id: Long) {
+        container.chatRunCoordinator.requestStop(id)
+    }
+
 }

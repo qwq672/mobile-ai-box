@@ -5,6 +5,12 @@ import com.aibox.ui.ds.DsTopBar
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -160,7 +166,10 @@ fun HistoryScreen(
                                     renameTarget = s
                                     renameText = s.title
                                 },
-                                onDelete = { deleteTarget = s }
+                                onDelete = { deleteTarget = s },
+                                activityState = ui.runBadges[s.id],
+                                unread = s.id in ui.unreadIds,
+                                onStop = { vm.stopSession(s.id) }
                             )
                         }
                     }
@@ -248,7 +257,10 @@ private fun SessionCard(
     session: SessionEntity,
     onClick: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    activityState: String?,
+    unread: Boolean,
+    onStop: () -> Unit
 ) {
     val formatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     Card(
@@ -276,6 +288,20 @@ private fun SessionCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (activityState != null) {
+                        Text(
+                            when (activityState) {
+                                "running" -> "生成中"
+                                "queued" -> "排队中"
+                                "confirm" -> "待确认"
+                                else -> ""
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (unread) {
+                        Text("新回复", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
                     Text(
                         "${session.messageCount} 条消息",
                         style = MaterialTheme.typography.labelSmall,
@@ -299,6 +325,46 @@ private fun SessionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+            if (activityState != null || unread) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when (activityState) {
+                            "running" -> CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.4.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            "queued" -> Box(
+                                Modifier
+                                    .size(10.dp)
+                                    .border(1.4.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+                            )
+                            "confirm" -> Box(
+                                Modifier
+                                    .size(8.dp)
+                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                            )
+                            else -> if (unread) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (activityState != null) {
+                    IconButton(onClick = onStop) {
+                        Icon(
+                            Icons.Outlined.Stop,
+                            contentDescription = "停止该会话生成",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             IconButton(onClick = onRename) {

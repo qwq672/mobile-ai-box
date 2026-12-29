@@ -143,11 +143,13 @@ class ToolInvocationViewModel(
         params: Map<String, Any>,
         sessionId: String,
         deviceInfo: DeviceInfo,
-        fromCloud: Boolean = false
+        fromCloud: Boolean = false,
+        confirmOverride: (suspend (String, Map<String, Any>) -> Boolean)? = null,
+        choiceOverride: (suspend (com.aibox.domain.tool.UserChoiceRequest) -> com.aibox.domain.tool.UserChoiceAnswer?)? = null
     ): Outcome<ToolResult> {
         val initial = createInvocation(toolId, params, sessionId, deviceInfo, fromCloud)
         LogSystem.info(TAG, "executeAwait: id=${initial.id} tool=$toolId fromCloud=$fromCloud")
-        return runInvocation(initial)
+        return runInvocation(initial, confirmOverride, choiceOverride)
     }
 
     /** 创建 invocation 并登记执行上下文；不启动执行。 */
@@ -250,7 +252,11 @@ class ToolInvocationViewModel(
     /**
      * 执行一次 invocation：构造 [ToolContext] → 调 [ToolExecutor.executeFunctionCall] → 更新状态。
      */
-    private suspend fun runInvocation(invocation: ToolInvocation): Outcome<ToolResult> {
+    private suspend fun runInvocation(
+        invocation: ToolInvocation,
+        confirmOverride: (suspend (String, Map<String, Any>) -> Boolean)? = null,
+        choiceOverride: (suspend (com.aibox.domain.tool.UserChoiceRequest) -> com.aibox.domain.tool.UserChoiceAnswer?)? = null
+    ): Outcome<ToolResult> {
         val ctx = invocationContexts[invocation.id]
         if (ctx == null) {
             updateInvocation(invocation.id) {
@@ -279,24 +285,32 @@ class ToolInvocationViewModel(
         val context = ToolContext(
             sessionId = ctx.sessionId,
             deviceInfo = ctx.deviceInfo,
-            confirmCallback = { _, params ->
-                awaitUserConfirmation(
-                    invocationId = invocation.id,
-                    toolId = tool.id,
-                    toolDisplayName = tool.displayName,
-                    toolIcon = tool.icon,
-                    params = params
-                )
+            confirmCallback = { promptText, params ->
+                if (confirmOverride != null) {
+                    confirmOverride.invoke(promptText, params)
+                } else {
+                    awaitUserConfirmation(
+                        invocationId = invocation.id,
+                        toolId = tool.id,
+                        toolDisplayName = tool.displayName,
+                        toolIcon = tool.icon,
+                        params = params
+                    )
+                }
             },
             progressCallback = { progress, _ ->
                 updateInvocation(invocation.id) { it.copy(progress = progress) }
             },
             choiceCallback = { request ->
-                awaitUserChoice(
-                    invocationId = invocation.id,
-                    toolDisplayName = tool.displayName,
-                    request = request
-                )
+                if (choiceOverride != null) {
+                    choiceOverride.invoke(request)
+                } else {
+                    awaitUserChoice(
+                        invocationId = invocation.id,
+                        toolDisplayName = tool.displayName,
+                        request = request
+                    )
+                }
             },
             fromCloud = ctx.fromCloud
         )
