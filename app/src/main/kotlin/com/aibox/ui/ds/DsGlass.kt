@@ -36,14 +36,14 @@ fun Modifier.dsProgressiveGlass(
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val blurRadius = when {
-        mode == GLASS_DEEP -> if (isDark) 26.dp else 22.dp
-        isDark -> 20.dp
-        else -> 16.dp
+        mode == GLASS_DEEP -> if (isDark) 38.dp else 32.dp
+        isDark -> 30.dp
+        else -> 25.dp
     }
     val scrimAlpha = when {
-        mode == GLASS_DEEP -> if (isDark) 0.35f else 0.48f
-        isDark -> 0.50f
-        else -> 0.62f
+        mode == GLASS_DEEP -> if (isDark) 0.36f else 0.46f
+        isDark -> 0.52f
+        else -> 0.60f
     }
 
     this
