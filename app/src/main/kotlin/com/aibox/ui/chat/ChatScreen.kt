@@ -214,9 +214,19 @@ fun ChatScreen(
     onOpenWorkspace: () -> Unit = {},
     onOpenTranslate: () -> Unit = {},
     onOpenSkills: () -> Unit = {},
-    onOpenMcp: () -> Unit = {}
+    onOpenMcp: () -> Unit = {},
+    onOpenSessionById: (Long) -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val runBadges by AIBoxApp.instance.container.chatRunCoordinator.badges.collectAsStateWithLifecycle()
+    val promptBroker = AIBoxApp.instance.container.uiPromptBroker
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        promptBroker.setForeground(true, vm.ui.value.sessionId)
+        onDispose { promptBroker.setForeground(false, -1L) }
+    }
+    LaunchedEffect(ui.sessionId) {
+        promptBroker.setForeground(true, ui.sessionId)
+    }
     val enabledTools by vm.enabledToolIds.collectAsStateWithLifecycle()
     val networkMode = com.aibox.domain.tool.NetworkMode.fromEnabled(enabledTools)
     val networkUiInfo by vm.networkUiInfo.collectAsStateWithLifecycle()
@@ -836,7 +846,8 @@ fun ChatScreen(
                                     } else null,
                                     onRetryFailure = { vm.retryFailure(m) },
                                     onOpenCloudModelEdit = onOpenCloudModelEdit,
-                                    ttsReadEnabled = ttsReadEnabled
+                                    ttsReadEnabled = ttsReadEnabled,
+                                    onContinueStopped = if (!ui.streaming && m.role == "assistant" && m.parts.any { it.kind == MsgPart.KIND_STOP }) ({ vm.continueFromStopped(m) }) else null
                                 )
                             }
                             // 工具调用不再单独渲染第二份：时间线里的 MsgPart.tool
@@ -871,6 +882,38 @@ fun ChatScreen(
                             ui.errorMessage?.let { err ->
                                 item(key = "error") {
                                     ErrorBar(text = err, onDismiss = { vm.dismissError() })
+                                }
+                            }
+                            val bgOtherSid = runBadges.keys.firstOrNull {
+                                it != ui.sessionId && (runBadges[it] == "running" || runBadges[it] == "queued")
+                            }
+                            if (bgOtherSid != null) {
+                                item(key = "bg_other_session_banner") {
+                                    val state = runBadges[bgOtherSid]
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = if (state == "queued") "另一会话正在排队等待生成槽位" else "另一会话正在后台生成",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = { onOpenSessionById(bgOtherSid) }) {
+                                                Text("查看", fontSize = 12.sp)
+                                            }
+                                            TextButton(onClick = { vm.stopSession(bgOtherSid) }) {
+                                                Text("停止", fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             item(key = "bottom_spacer") { Spacer(Modifier.height(4.dp)) }
@@ -2325,7 +2368,8 @@ private fun MessageItem(
     onEdit: (() -> Unit)? = null,
     onRetryFailure: (() -> Unit)? = null,
     onOpenCloudModelEdit: (Long) -> Unit = {},
-    ttsReadEnabled: Boolean = true
+    ttsReadEnabled: Boolean = true,
+    onContinueStopped: (() -> Unit)? = null
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
@@ -2501,6 +2545,19 @@ private fun MessageItem(
                         onOpenCloudModelEdit = onOpenCloudModelEdit
                     )
                 }
+            }
+        }
+
+        if (onContinueStopped != null) {
+            Row(
+                modifier = Modifier
+                    .clickable { onContinueStopped.invoke() }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("继续说完", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                Text("从断点接着写，原内容保留在版本里", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -2722,10 +2779,11 @@ private fun AssistantParts(
         val kind = when {
             part.kind == MsgPart.KIND_THINK || part.kind == MsgPart.KIND_TOOL -> 0
             part.kind == MsgPart.KIND_TEXT -> 1
+            part.kind == MsgPart.KIND_STOP -> 3
             else -> 2
         }
         val last = chunks.lastOrNull()
-        if (last == null || last.kind != kind || kind == 2) {
+        if (last == null || last.kind != kind || kind == 2 || kind == 3) {
             chunks.add(Chunk(kind, mutableListOf(index to part)))
         } else {
             last.items.add(index to part)
@@ -2780,6 +2838,26 @@ private fun AssistantParts(
                             onCustomChoice = onCustomChoice,
                             onAskTerm = onAskTerm
                         )
+                    }
+                }
+                3 -> {
+                    chunk.items.forEach { (_, part) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .background(MaterialTheme.colorScheme.outline)
+                            )
+                            Text(
+                                text = part.text.ifBlank { "已停止" },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
                 else -> {

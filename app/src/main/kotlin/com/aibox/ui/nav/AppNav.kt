@@ -441,6 +441,18 @@ private fun MainNav() {
                                 launchSingleTop = true
                                 restoreState = true
                             }
+                        },
+                        onOpenSessionById = { openSid ->
+                            RoleplayLauncher.setPending(0L, 0L)
+                            nav.navigate(Dest.Chat.route) {
+                                popUpTo(Dest.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                            nav.currentBackStackEntry?.savedStateHandle?.apply {
+                                set("sessionId", openSid)
+                                set("sessionTick", System.currentTimeMillis())
+                            }
                         }
                     )
                     // 未来工作：从 HomeScreen 跳转时通过 SavedStateHandle 传 shortcutId，
@@ -695,6 +707,7 @@ private fun MainNav() {
     InAppNoticeHost()
     // 任务条（Popup 悬浮，展示模型加载等任务的进度与取消）
     com.aibox.ui.components.TaskBarHost()
+    com.aibox.ui.chat.UiPromptHost()
 }
 
 /**

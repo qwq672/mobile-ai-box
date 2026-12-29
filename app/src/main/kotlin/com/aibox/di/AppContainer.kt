@@ -285,12 +285,23 @@ class AppContainer(context: Context) {
      * `engine.completionChat` 自动走云端 + tool-calling 循环，
      * ChatViewModel / 会话层无需任何改动。
      */
+    val uiPromptBroker: com.aibox.domain.chat.UiPromptBroker = com.aibox.domain.chat.UiPromptBroker().apply {
+        titleProvider = { id -> runCatching { chatRepository.getSession(id)?.title.orEmpty() }.getOrDefault("") }
+    }
+
+    val chatRunCoordinator: com.aibox.domain.chat.ChatRunCoordinator = com.aibox.domain.chat.ChatRunCoordinator(
+        appContext = appContext,
+        localInterrupt = { inferenceEngine.interrupt() },
+        promptBroker = uiPromptBroker
+    )
+
     val cloudChatService: CloudChatService = CloudChatService(
         settings = settingsRepository,
         client = OpenAiCompatibleClient(),
         toolRegistry = toolRegistry,
         toolExecutor = toolExecutor,
-        appContext = appContext
+        appContext = appContext,
+        promptBroker = uiPromptBroker
     ).also { inferenceEngine.attachCloudService(it) }
 
     /**

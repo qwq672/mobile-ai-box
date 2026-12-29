@@ -105,7 +105,7 @@ internal fun ProcessTimelineBlock(
     val tools = remember(items) { items.filter { it.second.kind == MsgPart.KIND_TOOL } }
     val thinkCount = remember(items) { items.count { it.second.kind == MsgPart.KIND_THINK } }
     val toolCount = tools.size
-    val failCount = tools.count { !it.second.success }
+    val failCount = tools.count { !it.second.success && !it.second.stopped }
 
     val lastTool = tools.lastOrNull()?.second
     val unrecovered = failCount > 0 && isLastActivity && !isLiveTail && lastTool != null && !lastTool.success
@@ -513,7 +513,7 @@ private fun ProcessRailTimeline(
                     val iconRes = processToolIconRes(part.toolId)
                     val summary = summarizeArgs(part.args)
                     val verb = processToolVerb(part.toolId)
-                    val isFailDefaultOpen = unrecovered && !part.success && !nodeExpanded.containsKey(node.key)
+                    val isFailDefaultOpen = unrecovered && !part.success && !part.stopped && !nodeExpanded.containsKey(node.key)
                     val effectiveOpen = if (isFailDefaultOpen) true else nOpen
 
                     Row(
@@ -530,7 +530,7 @@ private fun ProcessRailTimeline(
                                 modifier = Modifier.size(15.dp),
                                 tint = when {
                                     part.running -> MaterialTheme.colorScheme.primary
-                                    !part.success -> Colors.error
+                                    !part.success && !part.stopped -> Colors.error
                                     else -> dim.copy(alpha = 0.8f)
                                 }
                             )
@@ -564,6 +564,7 @@ private fun ProcessRailTimeline(
                                 strokeWidth = 1.2.dp,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                            part.stopped -> Text("已停止", fontSize = 11.5.sp, color = dim, maxLines = 1)
                             !part.success -> Text("失败", fontSize = 11.5.sp, color = Colors.error, maxLines = 1)
                         }
                         Spacer(Modifier.width(6.dp))
