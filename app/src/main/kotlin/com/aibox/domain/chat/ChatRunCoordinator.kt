@@ -142,13 +142,15 @@ class ChatRunCoordinator(
             run.state = "queued"
             refreshBadges()
             while (currentCoroutineContext().isActive && !run.cancelRequested) {
+                var acquired = false
                 synchronized(cloudLock) {
                     if (cloudActive.get() < MAX_CLOUD_PARALLEL) {
                         cloudActive.incrementAndGet()
                         run.holdsCloudSlot = true
-                        break
+                        acquired = true
                     }
                 }
+                if (acquired) break
                 delay(350)
             }
             if (!run.holdsCloudSlot) return false
