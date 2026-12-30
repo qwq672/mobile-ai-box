@@ -303,3 +303,62 @@ private fun toAny(el: JsonElement): Any = when (el) {
         else -> el.content
     }
 }
+
+
+// ---------------- 群聊悄悄沉默工具（不进 ToolRegistry，只在群成员回合临时下发） ----------------
+
+const val GROUP_STAY_SILENT_TOOL: String = "stay_silent"
+
+fun groupSilentToolSchema(): ToolFunctionSchema = ToolFunctionSchema(
+    name = GROUP_STAY_SILENT_TOOL,
+    description = "在群聊中本轮保持沉默、不发言。当你不想接话、插话会打断别人、话题与你无关或想安静围观时调用；调用后本轮立即结束，不会再生成任何发言。被用户明确点名时通常直接回答，不必调用。",
+    parameters = "{\"type\":\"object\",\"properties\":{}}"
+)
+
+fun buildGroupSilentToolPrompt(isCloud: Boolean): String {
+    return if (isCloud) {
+        "【沉默工具】本轮你有工具 stay_silent。想说话就直接在正文里写发言；不想说话、插话不合适或话题与你无关时，直接调用 stay_silent 工具（它会立即结束你的本轮，不会在群里发出任何消息，也不要在正文里解释）。两者只选其一。"
+    } else {
+        "【沉默工具】本轮你有工具 stay_silent（参数为空 {}）。\n" +
+            "- 想说话：直接写你的发言正文，不要调用任何工具，不要输出代码块。\n" +
+            "- 不想说话（不想接话、插话会打断别人、话题与你无关、或想安静围观）：只输出下面这一个工具调用代码块，前后一个字都不要写：\n" +
+            "```aibox:tool\n{\"name\":\"stay_silent\",\"arguments\":{}}\n```\n" +
+            "调用 stay_silent 后你本轮不会在群里发出消息，不要边写正文边调用它。"
+    }
+}
+
+/**
+ * 只根据「明确的工具调用结构」判断角色是否要沉默（围栏块、<tool_call> 或整段 JSON）。
+ * 正文里出现 PASS / 想安静 等字样一律不判沉默；JSON 对单引号、未加引号键、尾逗号做宽容解析。
+ */
+fun detectGroupSilentCall(raw: String): Boolean {
+    if (raw.isBlank()) return false
+    val bodies = mutableListOf<String>()
+    val fenceRe = Regex("```aibox:tool([\\s\\S]*?)(?:```|\$)")
+    fenceRe.findAll(raw).forEach { bodies.add(it.groupValues[1]) }
+    val tagRe = Regex("<tool_call>([\\s\\S]*?)(?:</tool_call>|$)")
+    tagRe.findAll(raw).forEach { bodies.add(it.groupValues[1]) }
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("{")) bodies.add(trimmed)
+    if (bodies.isEmpty()) return false
+
+    val lenient = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        allowTrailingComma = true
+    }
+    val nameRe = Regex("[\"']?(?:name|tool|function)[\"']?\\s*[:：]\\s*[\"']?([A-Za-z_][A-Za-z0-9_-]*)[\"']?")
+    for (b in bodies) {
+        val cleanB = b.trim().removePrefix("json").trim()
+            .replace('＂', '"')
+            .replace(Regex(",\\s*([}\\]])"), "\$1")
+        val parsedName = runCatching {
+            val el = lenient.parseToJsonElement(cleanB) as? JsonObject
+            (el?.get("name") ?: el?.get("tool") ?: el?.get("function"))?.jsonPrimitive?.content
+        }.getOrNull()
+        val candidate = parsedName ?: nameRe.find(cleanB)?.groupValues?.getOrNull(1)
+        val norm = candidate?.trim()?.lowercase()?.replace('-', '_')
+        if (norm == GROUP_STAY_SILENT_TOOL) return true
+    }
+    return false
+}

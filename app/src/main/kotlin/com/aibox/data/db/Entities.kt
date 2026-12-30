@@ -215,10 +215,16 @@ data class RoleplayGroupEntity(
     val name: String,
     @ColumnInfo(defaultValue = "") val scenario: String = "",
     @ColumnInfo(defaultValue = "[]") val memberIdsJson: String = "[]",
-    /** "rotate" = 轮流接话（@ 点名优先）； "round" = 全员接龙。 */
+    /** "auto" = 智能邀请（默认新建群）； "rotate" = 轮流接话（@ 点名优先）； "round" = 全员接龙。 */
     @ColumnInfo(defaultValue = "rotate") val speakMode: String = "rotate",
     val createdAt: Long = System.currentTimeMillis(),
-    val lastUsedAt: Long = 0L
+    val lastUsedAt: Long = 0L,
+    /** 话痨度权重（0.6 安静 / 1.0 适中 / 1.6 热闹），仅 speakMode="auto" 生效。 */
+    @ColumnInfo(defaultValue = "1.0") val talkativeness: Float = 1.0f,
+    /** 单轮群成员最多发言条数上限（防互聊停不下来），仅 speakMode="auto" 生效。 */
+    @ColumnInfo(defaultValue = "4") val maxRepliesPerTurn: Int = 4,
+    /** 自由围观：允许 AI 之间在条数上限内多接几轮，默认关。 */
+    @ColumnInfo(defaultValue = "0") val observeMode: Boolean = false,
 )
 
 fun RoleplayGroupEntity.memberIds(): List<Long> =

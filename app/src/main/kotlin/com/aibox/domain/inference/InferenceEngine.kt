@@ -280,14 +280,30 @@ class InferenceEngine(
         onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { f -> onStop("exception: ${f.providerMessage.ifBlank { f.title }}") },
         onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> },
         chatSessionId: Long = 0L,
-        toolAllowlist: Set<String>? = null
+        toolAllowlist: Set<String>? = null,
+        extraTools: List<com.aibox.domain.tool.ToolFunctionSchema> = emptyList(),
+        terminalToolNames: Set<String> = emptySet(),
+        thinkingLevelOverride: String? = null,
+        disableNativeWeb: Boolean = false,
     ) {
         // 云端模式优先：工具循环在 CloudChatService 内完成，本地后端完全不动
         val cloud = cloudService
         if (cloud != null && cloud.enabled) {
             withInferenceBoost {
                 try {
-                    cloud.chat(messages, onToken, onStop, onFailure, onUsage, chatSessionId, toolAllowlist = toolAllowlist)
+                    cloud.chat(
+                        messages = messages,
+                        onToken = onToken,
+                        onStop = onStop,
+                        onFailure = onFailure,
+                        onUsage = onUsage,
+                        chatSessionId = chatSessionId,
+                        toolAllowlist = toolAllowlist,
+                        extraTools = extraTools,
+                        terminalToolNames = terminalToolNames,
+                        thinkingLevelOverride = thinkingLevelOverride,
+                        disableNativeWeb = disableNativeWeb,
+                    )
                 } catch (t: kotlinx.coroutines.CancellationException) {
                     onStop("user_cancelled")
                 } catch (t: Throwable) {
