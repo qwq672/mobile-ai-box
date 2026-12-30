@@ -388,6 +388,7 @@ class ChatViewModel : ViewModel() {
         val docStyle: Boolean = true,
         /** 过程与工具显示策略："auto" / "expanded" / "minimal"。 */
         val processMode: String = "auto",
+        val processNarrationGroup: Boolean = false,
         /** 待发送附件（图片 / 文件），发送后清空 */
         val pendingAttachments: List<ChatAttachment> = emptyList(),
         /** 思考档位："off" / "low" / "medium" / "high" */
@@ -497,6 +498,11 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch {
             settings.processDisplayMode.collectLatest { mode ->
                 _ui.value = _ui.value.copy(processMode = mode)
+            }
+        }
+        viewModelScope.launch {
+            settings.processNarrationGroup.collectLatest { on ->
+                _ui.value = _ui.value.copy(processNarrationGroup = on)
             }
         }
         viewModelScope.launch {
@@ -2684,6 +2690,11 @@ class ChatViewModel : ViewModel() {
     /** 切换聊天时间线里思考/工具过程的显示策略（持久化到外观设置）。 */
     fun setProcessDisplayMode(mode: String) {
         viewModelScope.launch { settings.setProcessDisplayMode(mode) }
+    }
+
+    /** 切换短碎话是否归入过程导轨（默认关）。 */
+    fun setProcessNarrationGroup(on: Boolean) {
+        viewModelScope.launch { settings.setProcessNarrationGroup(on) }
     }
 
     override fun onCleared() {

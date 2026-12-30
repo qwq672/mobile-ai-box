@@ -843,6 +843,7 @@ fun ChatScreen(
                                     m = m,
                                     docStyle = ui.docStyle,
                                     processMode = ui.processMode,
+                                    processNarrationGroup = ui.processNarrationGroup,
                                     reduceMotion = ui.reduceMotion,
                                     showActions = !ui.streaming && index == lastAssistantIndex,
                                     highlight = findOpen && findQuery.isNotBlank() && index == currentFindIndex,
@@ -890,6 +891,7 @@ fun ChatScreen(
                                         ),
                                         docStyle = ui.docStyle,
                                         processMode = ui.processMode,
+                                    processNarrationGroup = ui.processNarrationGroup,
                                         reduceMotion = ui.reduceMotion,
                                         showActions = false,
                                         animate = true,
@@ -1309,8 +1311,25 @@ fun ChatScreen(
                     onClick = { vm.setProcessDisplayMode(id) }
                 )
             }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("短碎话归入过程导轨", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                    Text("默认关闭。开启后，夹在两个过程之间的短句（80 字内、单行、非标题）收进导轨小横线；最后活动后的正文始终留在正文流。", fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                androidx.compose.material3.Switch(
+                    checked = ui.processNarrationGroup,
+                    onCheckedChange = { vm.setProcessNarrationGroup(it) }
+                )
+            }
             Text(
-                "模型的过渡说明会原样保留在正文里；工具失败没有被后续重试恢复时，过程会自动展开到出错位置。",
+                "默认模型的过渡说明原样保留在正文里；工具失败没有被后续重试恢复时，过程会自动展开到出错位置。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
@@ -2427,6 +2446,7 @@ private fun MessageItem(
     m: ChatMessage,
     docStyle: Boolean,
     processMode: String = "auto",
+    processNarrationGroup: Boolean = false,
     showActions: Boolean,
     animate: Boolean = false,
     reduceMotion: Boolean = false,
@@ -2606,6 +2626,7 @@ private fun MessageItem(
                         choicesEnabled = choicesEnabled,
                         htmlPreview = htmlPreview,
                         processMode = processMode,
+                        processNarrationGroup = processNarrationGroup,
                         onRetryFailure = onRetryFailure,
                         onOpenCloudModelEdit = onOpenCloudModelEdit
                     )
@@ -2635,6 +2656,7 @@ private fun MessageItem(
                         choicesEnabled = choicesEnabled,
                         htmlPreview = htmlPreview,
                         processMode = processMode,
+                        processNarrationGroup = processNarrationGroup,
                         wrapBodyInBubble = true,
                         onRetryFailure = onRetryFailure,
                         onOpenCloudModelEdit = onOpenCloudModelEdit
@@ -2858,6 +2880,7 @@ private fun AssistantParts(
     streaming: Boolean,
     reduceMotion: Boolean = false,
     processMode: String = "auto",
+    processNarrationGroup: Boolean = false,
     wrapBodyInBubble: Boolean = false,
     onChoice: (String) -> Unit,
     onCustomChoice: (() -> Unit)? = null,
@@ -2868,11 +2891,21 @@ private fun AssistantParts(
     onOpenCloudModelEdit: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    class Chunk(val kind: Int, val items: MutableList<Pair<Int, MsgPart>>) // 0=过程, 1=正文, 2=单条错误
+    class Chunk(val kind: Int, val items: MutableList<Pair<Int, MsgPart>>) // 0=过程（含可选 narration 短碎话）, 1=正文, 2=单条错误
+    val activityIndices = if (processNarrationGroup) {
+        parts.indices.filter { parts[it].kind == MsgPart.KIND_THINK || parts[it].kind == MsgPart.KIND_TOOL }
+    } else emptyList()
+    fun isNarrationAt(index: Int, part: MsgPart): Boolean {
+        if (!processNarrationGroup || part.kind != MsgPart.KIND_TEXT) return false
+        val t = part.text.trim()
+        if (t.isEmpty() || t.length > 80 || part.text.contains('\n') || t.startsWith("#")) return false
+        // 只收「夹在两个活动之间」的短碎话；首个活动之前与最后活动之后的正文都留在正文流
+        return activityIndices.any { it < index } && activityIndices.any { it > index }
+    }
     val chunks = mutableListOf<Chunk>()
     parts.forEachIndexed { index, part ->
         val kind = when {
-            part.kind == MsgPart.KIND_THINK || part.kind == MsgPart.KIND_TOOL -> 0
+            part.kind == MsgPart.KIND_THINK || part.kind == MsgPart.KIND_TOOL || isNarrationAt(index, part) -> 0
             part.kind == MsgPart.KIND_TEXT -> 1
             part.kind == MsgPart.KIND_STOP -> 3
             else -> 2
