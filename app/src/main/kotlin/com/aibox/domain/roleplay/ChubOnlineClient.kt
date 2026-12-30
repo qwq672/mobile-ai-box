@@ -124,7 +124,7 @@ class ChubOnlineClient(
             if (raw.startsWith("{")) {
                 val card = ChubCardParser.parseJsonText(raw)
                     ?: throw IllegalStateException("粘贴的 JSON 不是有效的角色卡（缺少 name/description）")
-                return@withContext DownloadedCard(card, null, "粘贴的 JSON 角色卡")
+                return@runCatching DownloadedCard(card, null, "粘贴的 JSON 角色卡")
             }
 
             val chubPage = Regex("""(?:chub\.ai|characterhub\.org)/characters/([^/?#\s]+)/([^/?#\s]+)""", RegexOption.IGNORE_CASE).find(raw)
@@ -136,7 +136,7 @@ class ChubOnlineClient(
             }
 
             if (fullPath != null) {
-                return@withContext importChubFullPath(fullPath, base)
+                return@runCatching importChubFullPath(fullPath, base).getOrThrow()
             }
 
             require(raw.startsWith("http://") || raw.startsWith("https://")) {
@@ -147,11 +147,11 @@ class ChubOnlineClient(
             if (bytes.size >= 8 && bytes[0] == 0x89.toByte()) {
                 val card = ChubCardParser.parseBytes(bytes)
                     ?: throw IllegalStateException("PNG 中未找到内嵌的 chara / ccv3 角色卡数据（纯图片不含卡数据）")
-                return@withContext DownloadedCard(card, bytes, raw)
+                return@runCatching DownloadedCard(card, bytes, raw)
             }
             if (looksHtml(bytes)) throw IllegalStateException("该 URL 返回的是网页而不是角色卡文件，请粘贴卡片文件直链或 Chub 角色页链接")
             val text = String(bytes, Charsets.UTF_8)
-            ChubCardParser.parseJsonText(text)?.let { return@withContext DownloadedCard(it, null, raw) }
+            ChubCardParser.parseJsonText(text)?.let { return@runCatching DownloadedCard(it, null, raw) }
 
             // 若是 Chub API 元数据 JSON 链接，继续抓 max_res_url
             val metaObj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
@@ -161,7 +161,7 @@ class ChubOnlineClient(
                 val (_, pngBytes) = getBytes(maxRes)
                 val card = ChubCardParser.parseBytes(pngBytes)
                     ?: throw IllegalStateException("元数据指向的 PNG 无法解析角色卡")
-                return@withContext DownloadedCard(card, pngBytes, raw)
+                return@runCatching DownloadedCard(card, pngBytes, raw)
             }
             throw IllegalStateException("下载到的内容不是可识别的角色卡格式")
         }

@@ -488,7 +488,7 @@ private fun CharacterEditorPage(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             RoleplayCircleAvatar(avatarPreviewUri, name.ifBlank { "角" }, size = 52.dp)
-                            Column(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = { coverPicker.launch(arrayOf("image/*")) }) { Text("封面立绘", fontSize = 12.sp) }
                                     OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/*")) }) { Text("圆头像", fontSize = 12.sp) }

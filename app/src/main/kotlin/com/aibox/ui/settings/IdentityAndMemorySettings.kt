@@ -129,7 +129,7 @@ fun IdentitySettingsContent() {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     RoleplayCircleAvatar(avatar, name.ifBlank { "我" }, size = 60.dp)
-                    Column(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { picker.launch("image/*") }) { Text("选择头像", fontSize = 12.sp) }
                         if (avatar.isNotBlank()) {
                             TextButton(onClick = { avatar = "" }) { Text("清除头像", fontSize = 12.sp) }

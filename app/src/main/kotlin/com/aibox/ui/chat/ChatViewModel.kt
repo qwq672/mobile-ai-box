@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.aibox.data.db.AppDatabase
+import com.aibox.data.db.effectiveAvatarUri
 
 /**
  * 告诉模型回复会经过 Markdown 扩展渲染。
@@ -676,7 +677,7 @@ class ChatViewModel : ViewModel() {
                 characterGreeting = character?.greeting.orEmpty(),
                 personaName = persona?.name.orEmpty(),
                 personaDescription = persona?.description.orEmpty(),
-                characterAvatarUri = character?.let { com.aibox.data.db.effectiveAvatarUri(it) }.orEmpty(),
+                characterAvatarUri = character?.effectiveAvatarUri().orEmpty(),
                 personaAvatarUri = persona?.avatarImageUri.orEmpty(),
                 roleplayCharacterId = if (mode == MODE_ROLEPLAY) (character?.id ?: cid ?: 0L) else 0L,
                 charReadGlobalMemory = character?.readGlobalMemory ?: true,
@@ -775,7 +776,7 @@ class ChatViewModel : ViewModel() {
                 characterGreeting = c.greeting,
                 personaName = p?.name.orEmpty(),
                 personaDescription = p?.description.orEmpty(),
-                characterAvatarUri = com.aibox.data.db.effectiveAvatarUri(c),
+                characterAvatarUri = c.effectiveAvatarUri(),
                 personaAvatarUri = p?.avatarImageUri.orEmpty(),
                 roleplayCharacterId = c.id,
                 charReadGlobalMemory = c.readGlobalMemory,
@@ -1067,8 +1068,8 @@ class ChatViewModel : ViewModel() {
         val roleplay = sessionMode == MODE_ROLEPLAY
         // 角色绑定模型优先在后台生成前应用（本地/云端皆可）；失败只记日志不打断当前会话。
         runCatching { ensureBoundModelApplied(sid) }
-        if (run.cancelRequested) return Generated("", mutableListOf(), null, 0f, cancelled = true)
             .onFailure { LogSystem.warn("aibox.roleplay", "bound model apply failed: ${it.message}") }
+        if (run.cancelRequested) return Generated("", mutableListOf(), null, 0f, cancelled = true)
         val isCloud = runCatching { engine.isCloudActive() }.getOrDefault(false)
         val allowGlobalWrite = runCatching { settings.allowGlobalMemoryWrite.firstOrNull() ?: true }.getOrDefault(true)
         val allowCharWrite = _ui.value.charWriteGlobalMemory
