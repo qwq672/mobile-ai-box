@@ -1405,7 +1405,7 @@ class ChatViewModel : ViewModel() {
                         "[系统后台回执（非对话者发言，请勿在剧情中回应或提及）：$output]"
                     } else {
                         "[工具 ${call.name} 执行结果]\n$output$imageNote"
-                    }
+                    },
                     sessionId = sid
                 )
                 rounds++
