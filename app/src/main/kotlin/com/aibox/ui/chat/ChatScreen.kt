@@ -907,7 +907,18 @@ fun ChatScreen(
                             }
                             if (ui.streaming && ui.currentStream.isEmpty() && ui.streamParts.isEmpty()) {
                                 item(key = "thinking") {
-                                    ThinkingIndicator(docStyle = ui.docStyle, reduceMotion = ui.reduceMotion)
+                                    if (ui.groupId != 0L && ui.activeSpeakerName.isNotBlank()) {
+                                        Column(modifier = Modifier.padding(start = 14.dp, bottom = 6.dp)) {
+                                            Text(
+                                                "「" + ui.activeSpeakerName + "」正在输入…",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            ThinkingIndicator(docStyle = ui.docStyle, reduceMotion = ui.reduceMotion)
+                                        }
+                                    } else {
+                                        ThinkingIndicator(docStyle = ui.docStyle, reduceMotion = ui.reduceMotion)
+                                    }
                                 }
                             }
                             // 错误红条：推理失败 / 无可见输出时给出可读、可关闭的提示。

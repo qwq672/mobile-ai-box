@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,11 +79,11 @@ fun GroupManagePage(
             title = {
                 Column {
                     Text("AI 群聊 · Groups", fontWeight = FontWeight.SemiBold)
-                    Text("多个角色在同一间房里轮流或接龙发言", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("智能邀请接话、角色自主潜水与有限互聊", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             actions = {
-                TextButton(onClick = { editorTarget = RoleplayGroupEntity(name = "") }) {
+                TextButton(onClick = { editorTarget = RoleplayGroupEntity(name = "", speakMode = "auto") }) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(3.dp))
                     Text("新建", fontSize = 13.sp)
@@ -97,7 +98,7 @@ fun GroupManagePage(
         ) {
             item(key = "group_intro") {
                 Text(
-                    "首版规则：群成员统一用当前对话模型发言（避免本地模型反复加载）；@角色名 可点名让指定成员回话。每位成员的人设、专属记忆和总记忆读取开关照常生效。",
+                    "群成员统一用当前对话模型发言（避免本地模型反复加载）。新建群默认「智能群聊」：按相关度、@点名和话痨度挑候选，角色可通过隐藏工具 stay_silent 选择不发言，AI 之间也能有限接话。每位成员的人设与记忆独立。",
                     fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
@@ -108,7 +109,7 @@ fun GroupManagePage(
                         Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("还没有群聊", fontWeight = FontWeight.SemiBold)
                             Text("新建一个群，勾选至少两位角色并给群起个名字就能开聊。点右上角「新建」开始。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Button(onClick = { editorTarget = RoleplayGroupEntity(name = "") }) { Text("新建第一个群") }
+                            Button(onClick = { editorTarget = RoleplayGroupEntity(name = "", speakMode = "auto") }) { Text("新建第一个群") }
                         }
                     }
                 }
@@ -125,7 +126,7 @@ fun GroupManagePage(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(g.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Text(if (g.speakMode == "round") "全员接龙" else "轮流接话", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            Text(when (g.speakMode) { "round" -> "全员接龙"; "auto" -> "智能群聊"; else -> "轮流接话" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                             IconButton(onClick = { editorTarget = g }) {
                                 Icon(Icons.Outlined.Edit, contentDescription = "编辑群", modifier = Modifier.size(18.dp))
                             }
@@ -183,6 +184,9 @@ private fun GroupEditSheet(
     var name by remember(initial.id) { mutableStateOf(initial.name) }
     var scenario by remember(initial.id) { mutableStateOf(initial.scenario) }
     var speakMode by remember(initial.id) { mutableStateOf(initial.speakMode) }
+    var talkativeness by remember(initial.id) { mutableStateOf(initial.talkativeness) }
+    var maxReplies by remember(initial.id) { mutableStateOf(initial.maxRepliesPerTurn) }
+    var observeMode by remember(initial.id) { mutableStateOf(initial.observeMode) }
     var memberIds by remember(initial.id) { mutableStateOf(initial.memberIds()) }
 
     AIBoxSheet(onDismiss = onDismiss, title = if (initial.id == 0L) "新建 AI 群聊" else "编辑 AI 群聊") {
@@ -194,11 +198,18 @@ private fun GroupEditSheet(
             OutlinedTextField(value = scenario, onValueChange = { scenario = it }, label = { Text("群背景 / 当前场景（可选）") }, minLines = 2, modifier = Modifier.fillMaxWidth())
 
             Text("发言调度方式", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(modifier = Modifier.fillMaxWidth().clickable { speakMode = "auto" }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = speakMode == "auto", onClick = { speakMode = "auto" })
+                Column(modifier = Modifier.padding(start = 6.dp)) {
+                    Text("智能群聊（新建群默认）", fontSize = 14.sp)
+                    Text("挑 2~3 位候选角色被邀请接话；角色可用隐藏工具 stay_silent 保持沉默，AI 之间也能互相接梗，@点名优先", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth().clickable { speakMode = "rotate" }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = speakMode == "rotate", onClick = { speakMode = "rotate" })
                 Column(modifier = Modifier.padding(start = 6.dp)) {
-                    Text("轮流接话（默认）", fontSize = 14.sp)
-                    Text("每次用户发言后由下一位成员接一句；@某人则只让被点名的人回", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("轮流接话", fontSize = 14.sp)
+                    Text("每次用户发言后由下一位成员接一句（仍可自主沉默）；@某人则优先让被点名的人回", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Row(modifier = Modifier.fillMaxWidth().clickable { speakMode = "round" }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -209,8 +220,46 @@ private fun GroupEditSheet(
                 }
             }
 
+            if (speakMode == "auto") {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("话痨度（影响候选打分，角色仍可沉默）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(Triple("安静", 0.6f, "安静"), Triple("适中", 1.0f, "适中"), Triple("热闹", 1.6f, "热闹")).forEach { item ->
+                                val selected = kotlin.math.abs(talkativeness - item.second) < 0.05f
+                                if (selected) {
+                                    Button(onClick = { talkativeness = item.second }) { Text(item.first, fontSize = 12.sp) }
+                                } else {
+                                    OutlinedButton(onClick = { talkativeness = item.second }) { Text(item.first, fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("单轮最多发言人数：$maxReplies", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                Text("达到上限或一轮候选全部沉默时，本轮立即停止", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            OutlinedButton(onClick = { maxReplies = (maxReplies - 1).coerceIn(1, 12) }) { Text("-") }
+                            Spacer(Modifier.width(6.dp))
+                            OutlinedButton(onClick = { maxReplies = (maxReplies + 1).coerceIn(1, 12) }) { Text("+") }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("自由围观模式（默认关）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                Text("关闭时最多 2 波候选邀请（含一轮 AI 互接）；开启后允许多波互聊，直到全员沉默或达到人数上限", fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = observeMode, onCheckedChange = { observeMode = it })
+                        }
+                    }
+                }
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("群成员（已选 ${memberIds.size} 位，序号即发言顺序）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("群成员（已选 ${memberIds.size} 位，序号即候选顺序）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (memberIds.isNotEmpty()) TextButton(onClick = { memberIds = emptyList() }) { Text("清空", fontSize = 12.sp) }
             }
             if (allCharacters.isEmpty()) {
@@ -254,7 +303,10 @@ private fun GroupEditSheet(
                                 name = name.trim(),
                                 scenario = scenario.trim(),
                                 speakMode = speakMode,
-                                memberIdsJson = buildGroupMemberIdsJson(memberIds)
+                                talkativeness = talkativeness,
+                                maxRepliesPerTurn = maxReplies,
+                                observeMode = observeMode,
+                                memberIdsJson = buildGroupMemberIdsJson(memberIds),
                             )
                         )
                     },

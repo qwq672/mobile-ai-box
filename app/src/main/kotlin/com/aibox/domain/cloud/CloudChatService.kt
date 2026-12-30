@@ -147,7 +147,11 @@ class CloudChatService(
         onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { err -> onStop("cloud_error: ${err.headline()}") },
         onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> },
         chatSessionId: Long = 0L,
-        toolAllowlist: Set<String>? = null
+        toolAllowlist: Set<String>? = null,
+        extraTools: List<com.aibox.domain.tool.ToolFunctionSchema> = emptyList(),
+        terminalToolNames: Set<String> = emptySet(),
+        thinkingLevelOverride: String? = null,
+        disableNativeWeb: Boolean = false,
     ) {
         val baseConfig = settings.cloudConfig.first()
         if (!baseConfig.usable) {
@@ -162,7 +166,7 @@ class CloudChatService(
             )
             return
         }
-        val thinkingLevel = runCatching { settings.thinkingLevel.first() }.getOrDefault("medium")
+        val thinkingLevel = thinkingLevelOverride ?: runCatching { settings.thinkingLevel.first() }.getOrDefault("medium")
         // 用户在设置里指定的输出上限（max_tokens）覆盖配置默认值；0=自动，由客户端按思考档位兜底。
         // 注意：客户端内部仍会按思考档位抬高到官方下限（思考 64K / max 档 128K），此处只负责传入用户值。
         val customMaxTokens = runCatching { settings.cloudMaxTokens.first() }.getOrDefault(0)
@@ -170,7 +174,7 @@ class CloudChatService(
 
         // 原生联网（官方 API）按 NativeWebSearch.activeKind 判定（含 DeepSeek 仅阅读链接模式）。
         // Kimi/DashScope/Zhipu 剔除本地同名 web_search 防冲突；DeepSeek 官方原生工具禁止与自定义 function 工具混用，整批本地工具不随请求下发。
-        val nativeKind: NativeWebKind? = NativeWebSearch.activeKind(config).also { k ->
+        val nativeKind: NativeWebKind? = (if (disableNativeWeb) null else NativeWebSearch.activeKind(config)).also { k ->
             if (k != null) LogSystem.info(TAG, "native web search active: ${k.name} model=${config.model}")
             else if (config.builtinWebSearch) LogSystem.info(TAG, "builtinWebSearch=true but model=${config.model} not native-capable; fallback to App web_search")
         }
@@ -179,10 +183,11 @@ class CloudChatService(
             .onFailure { LogSystem.warn(TAG, "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
         val rawTools = if (toolAllowlist != null) rawToolsAll.filter { it.name in toolAllowlist } else rawToolsAll
+        val mergedTools = (rawTools + extraTools).distinctBy { it.name }
         val tools = when (nativeKind) {
             NativeWebKind.DEEPSEEK -> emptyList()
-            null -> rawTools
-            else -> rawTools.filterNot { it.name == "web_search" }
+            null -> mergedTools
+            else -> mergedTools.filterNot { it.name == "web_search" }
         }
         // 交互式工具（user_choice）与需要确认的高级工具，必须能在前台弹面板。
         // domain 层拿不到 ViewModel，改从 UiInteractionBridge 取 UI 层注册的回调；
@@ -218,8 +223,8 @@ class CloudChatService(
         applyThinkingHint(history, thinkingLevel, richAnswer)
         // 看图引导独立于"直观表达 Beta"：默认开启，让模型知道需要真实配图时能主动搜图。
         // 之前挂在 richAnswer 下（默认关），等于功能写了但模型不知道能用。
-        if (IMAGE_AWARE_ENABLED) appendSystemHint(history, IMAGE_AWARE_HINT_CLOUD)
-        if (tools.isNotEmpty()) appendSystemHint(history, TOOL_CAPABILITY_HINT_CLOUD)
+        if (IMAGE_AWARE_ENABLED && rawTools.isNotEmpty()) appendSystemHint(history, IMAGE_AWARE_HINT_CLOUD)
+        if (rawTools.isNotEmpty()) appendSystemHint(history, TOOL_CAPABILITY_HINT_CLOUD)
         if (nativeKind == NativeWebKind.DEEPSEEK) appendSystemHint(history, DS_NATIVE_ONLY_HINT_CLOUD)
         // 中途看图的会话级去重：同一张图（按本地路径）只注入一次，避免多轮累积污染上下文。
         val injectedImages = mutableSetOf<String>()
@@ -289,6 +294,15 @@ class CloudChatService(
                     onStop("eos")
                 }
                 return
+            }
+
+            if (terminalToolNames.isNotEmpty()) {
+                val hitTerminal = turn.toolCalls.firstOrNull { it.name in terminalToolNames }
+                if (hitTerminal != null) {
+                    LogSystem.info(TAG, "terminal tool " + hitTerminal.name + " called; end turn without next generation")
+                    onStop("terminal_tool:" + hitTerminal.name)
+                    return
+                }
             }
 
             // 把 assistant 的 tool_calls 原样回填，否则下一轮 provider 会拒绝
