@@ -159,7 +159,9 @@ fun SettingsScreen(
     // P4-B：全局搜索入口（复用 SearchScreen，含设置项别名命中）
     onOpenSearch: () -> Unit = {},
     // 推理框架与按需运行库（.so 下载与安装）独立管理页
-    onOpenFrameworks: () -> Unit = {}
+    onOpenFrameworks: () -> Unit = {},
+    initialSubPage: Int = 0,
+    onExitSubPage: (() -> Unit)? = null
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val cfg = ui.config
@@ -171,9 +173,11 @@ fun SettingsScreen(
     // 方向 A：主页是纯入口目录（所有组统一 SectionHeader + Card + QuickEntryRow）；
     // 外观 / 对话 / 开发者选项的详细控件全部收进各自二级页，不再在主页内联展开十几张卡。
     // 0=主页 1=外观 2=对话 3=开发者选项。TopAppBar 与系统返回键随之回到主页。
-    var subPage by remember { mutableStateOf(0) }
+    var subPage by remember { mutableStateOf(initialSubPage) }
     val listState = rememberLazyListState()
-    BackHandler(enabled = subPage != 0) { subPage = 0 }
+    BackHandler(enabled = subPage != 0) {
+        if (subPage == initialSubPage && initialSubPage != 0 && onExitSubPage != null) onExitSubPage() else subPage = 0
+    }
 
     val hazeState = rememberAIBoxHazeState()
     val glassMode = LocalGlassMode.current
@@ -189,7 +193,9 @@ fun SettingsScreen(
                             Icon(Icons.Outlined.Menu, contentDescription = "菜单")
                         }
                     } else {
-                        IconButton(onClick = { subPage = 0 }) {
+                        IconButton(onClick = {
+                            if (subPage == initialSubPage && initialSubPage != 0 && onExitSubPage != null) onExitSubPage() else subPage = 0
+                        }) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = "返回设置"
@@ -203,6 +209,8 @@ fun SettingsScreen(
                             1 -> "外观"
                             2 -> "对话"
                             3 -> "开发者选项"
+                            4 -> "我的身份"
+                            5 -> "总记忆"
                             else -> "设置"
                         },
                         style = MaterialTheme.typography.titleLarge,
@@ -287,6 +295,20 @@ fun SettingsScreen(
                             value = thinkLabel,
                             icon = Icons.Outlined.ChatBubbleOutline,
                             onClick = { subPage = 2 }
+                        )
+                        CardDivider(startIndent = 48.dp)
+                        QuickEntryRow(
+                            title = "我的身份",
+                            value = "角色扮演用户形象",
+                            icon = Icons.Outlined.Psychology,
+                            onClick = { subPage = 4 }
+                        )
+                        CardDivider(startIndent = 48.dp)
+                        QuickEntryRow(
+                            title = "总记忆",
+                            value = "通用长期记忆",
+                            icon = Icons.Outlined.Memory,
+                            onClick = { subPage = 5 }
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
@@ -621,6 +643,13 @@ fun SettingsScreen(
                 }
                 }
             } // end if (subPage == 2) 对话二级页
+
+            if (subPage == 4) {
+                item(key = "identity_settings") { IdentitySettingsContent() }
+            }
+            if (subPage == 5) {
+                item(key = "global_memory_settings") { GlobalMemorySettingsContent() }
+            }
 
             // ===== 以下均只在主页显示 =====
             if (subPage == 0) {

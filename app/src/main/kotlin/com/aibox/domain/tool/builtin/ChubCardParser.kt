@@ -6,22 +6,25 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.zip.Inflater
 
 /**
- * Chub / TavernAI 角色卡解析器（最小可用版）。
+ * Chub / TavernAI / SillyTavern 角色卡解析器（支持 V1 / V2 / V3 PNG tEXt、ccv3、zTXt 与纯 JSON）。
  *
- * 支持两种来源：
- * - 纯 JSON 文件：V2 卡 `{"spec":"chara_card_v2","data":{...}}` 或 V1 卡平铺字段。
- * - PNG 卡片：tEXt chunk 里 key=`chara` 的 base64 JSON（SillyTavern / Chub 通用格式）。
- *
- * 只解析字段、不写库、不碰头像文件；调用方把结果填进角色编辑表单，
- * 用户确认后再保存。字段缺失时留空，绝不编造。
+ * PNG 同时含 V2 `chara` 与 V3 `ccv3` 时优先采用 `ccv3`（与 SillyTavern 行为一致）。
  */
 object ChubCardParser {
+
+    data class ParsedLore(
+        val title: String = "",
+        val keys: List<String> = emptyList(),
+        val content: String = ""
+    )
 
     data class ParsedCard(
         val name: String = "",
@@ -29,9 +32,13 @@ object ChubCardParser {
         val personality: String = "",
         val scenario: String = "",
         val firstMes: String = "",
-        val exampleDialogue: String = ""
+        val exampleDialogue: String = "",
+        val systemPrompt: String = "",
+        val postHistoryInstructions: String = "",
+        val alternateGreetings: List<String> = emptyList(),
+        val tags: List<String> = emptyList(),
+        val loreEntries: List<ParsedLore> = emptyList()
     ) {
-        /** 映射到角色设定主体：世界观(scenario) + 性格 + 描述，按序拼接。 */
         fun toSystemPrompt(): String = listOf(
             scenario.takeIf { it.isNotBlank() }?.let { "世界观：$it" },
             personality.takeIf { it.isNotBlank() }?.let { "性格：$it" },
@@ -41,70 +48,125 @@ object ChubCardParser {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    /** 从 SAF URI 读取并解析；UTF-8 文本或 PNG 均可。失败返回 null，由调用方提示用户。 */
     suspend fun parse(context: Context, uri: Uri): ParsedCard? = withContext(Dispatchers.IO) {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: return@withContext null
-        // PNG 先查 tEXt chunk；否则当纯文本 JSON。
-        val jsonText = if (bytes.size > 8 &&
-            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
-        ) {
-            extractCharaJsonFromPng(bytes)
-        } else {
-            String(bytes, StandardCharsets.UTF_8)
-        } ?: return@withContext null
-        parseJson(jsonText)
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+        parseBytes(bytes)
     }
 
-    private fun parseJson(text: String): ParsedCard? {
+    fun parseBytes(bytes: ByteArray): ParsedCard? {
+        if (bytes.size < 8) return null
+        val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte()
+        val jsonText = if (isPng) extractCardJsonFromPng(bytes) else String(bytes, StandardCharsets.UTF_8)
+        return jsonText?.let { parseJsonText(it) }
+    }
+
+    fun parseJsonText(text: String): ParsedCard? {
         val trimmed = text.trim().trim('\uFEFF')
-        val root = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() ?: return null
-        val obj = root as? JsonObject ?: return null
-        // V2: {"data":{...}}；V1: 平铺
-        val data = (obj["data"] as? JsonObject) ?: obj
-        fun s(key: String) = data[key]?.jsonPrimitive?.content?.trim().orEmpty()
+        val root = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() as? JsonObject ?: return null
+        val data = (root["data"] as? JsonObject) ?: root
+        fun s(key: String) = runCatching { (data[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim() }.getOrNull().orEmpty()
+        fun strList(key: String): List<String> {
+            val arr = data[key] as? JsonArray ?: return emptyList()
+            return arr.mapNotNull { el -> runCatching { el.jsonPrimitive.content.trim() }.getOrNull() }.filter { it.isNotBlank() }
+        }
         val name = s("name")
         val description = s("description")
         if (name.isBlank() && description.isBlank()) return null
-        // 数组字段（alternate_greetings 等）暂不处理，保留主字段即可。
+
+        val lore = mutableListOf<ParsedLore>()
+        runCatching {
+            val book = data["character_book"] as? JsonObject
+            val entries = book?.get("entries") as? JsonArray
+            entries?.forEach { el ->
+                val eo = el as? JsonObject ?: return@forEach
+                val keysArr = eo["keys"] as? JsonArray
+                val keys = keysArr?.mapNotNull { it.runCatching { jsonPrimitive.content.trim() }.getOrNull() }?.filter { it.isNotEmpty() }
+                    ?: listOfNotNull(eo["key"]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }).filter { it.isNotBlank() }
+                val content = runCatching { eo["content"]?.jsonPrimitive?.content.orEmpty() }.getOrDefault("").trim()
+                if (content.isNotBlank() && keys.isNotEmpty()) {
+                    val namePart = runCatching { eo["name"]?.jsonPrimitive?.content.orEmpty() }.getOrDefault("")
+                    val commentPart = runCatching { eo["comment"]?.jsonPrimitive?.content.orEmpty() }.getOrDefault("")
+                    val title = (namePart.ifBlank { commentPart }.ifBlank { keys.take(2).joinToString(" / ") }).trim()
+                    lore += ParsedLore(title = title.take(80), keys = keys.take(8), content = content.take(4000))
+                }
+            }
+        }
+
         return ParsedCard(
             name = name,
             description = description,
             personality = s("personality"),
             scenario = s("scenario"),
             firstMes = s("first_mes"),
-            exampleDialogue = s("mes_example")
+            exampleDialogue = s("mes_example"),
+            systemPrompt = s("system_prompt"),
+            postHistoryInstructions = s("post_history_instructions"),
+            alternateGreetings = strList("alternate_greetings"),
+            tags = strList("tags"),
+            loreEntries = lore.take(80)
         )
     }
 
-    /**
-     * 扫描 PNG 的 tEXt/zTXt chunk，找 keyword=`chara`，取其后 base64 解码成 JSON。
-     * PNG chunk 结构：4 字节长度 + 4 字节类型 + 数据 + 4 字节 CRC。
-     */
-    private fun extractCharaJsonFromPng(bytes: ByteArray): String? {
-        var pos = 8 // 跳过 PNG 签名
-        while (pos + 8 <= bytes.size) {
+    private fun extractCardJsonFromPng(bytes: ByteArray): String? {
+        var pos = 8
+        var v2Text: String? = null
+        var v3Text: String? = null
+        while (pos + 12 <= bytes.size) {
             val len = readInt(bytes, pos)
             if (len < 0 || pos + 12 + len > bytes.size) break
-            val type = String(bytes, pos + 4, 4, StandardCharsets.US_ASCII)
+            val type = String(bytes, pos + 4, 4, StandardCharsets.ISO_8859_1)
             val dataStart = pos + 8
-            if (type == "tEXt") {
+            if (type == "tEXt" || type == "zTXt") {
                 val chunk = bytes.copyOfRange(dataStart, dataStart + len)
                 val nul = chunk.indexOf(0)
                 if (nul > 0) {
                     val keyword = String(chunk, 0, nul, StandardCharsets.ISO_8859_1)
-                    if (keyword.equals("chara", ignoreCase = true)) {
-                        val value = String(chunk, nul + 1, chunk.size - nul - 1, StandardCharsets.ISO_8859_1)
-                        return runCatching {
-                            String(Base64.decode(value.trim(), Base64.DEFAULT), StandardCharsets.UTF_8)
-                        }.getOrNull()
+                    if (keyword == "chara" || keyword == "ccv3") {
+                        val textContent = if (type == "tEXt") {
+                            String(chunk, nul + 1, chunk.size - nul - 1, StandardCharsets.ISO_8859_1)
+                        } else {
+                            if (nul + 2 > chunk.size) "" else inflateBytes(chunk, nul + 2)
+                        }
+                        if (textContent.isNotBlank()) {
+                            val trimmed = textContent.trim()
+                            if (trimmed.startsWith("{")) {
+                                if (keyword == "ccv3") v3Text = trimmed else v2Text = trimmed
+                            } else {
+                                val decoded = runCatching {
+                                    String(Base64.decode(trimmed, Base64.DEFAULT), StandardCharsets.UTF_8)
+                                }.getOrNull()
+                                if (decoded != null && decoded.trim().startsWith("{")) {
+                                    if (keyword == "ccv3") v3Text = decoded.trim() else v2Text = decoded.trim()
+                                }
+                            }
+                        }
                     }
                 }
             }
-            pos += 12 + len // 长度(4) + 类型(4) + 数据(len) + CRC(4)
+            pos += 12 + len
             if (type == "IEND") break
         }
-        return null
+        return v3Text ?: v2Text
+    }
+
+    private fun inflateBytes(chunk: ByteArray, offset: Int): String {
+        val out = ByteArrayOutputStream()
+        val inflater = Inflater()
+        return try {
+            inflater.setInput(chunk, offset, chunk.size - offset)
+            val buf = ByteArray(4096)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                if (out.size() > 16 * 1024 * 1024) break
+            }
+            out.toString(StandardCharsets.UTF_8.name())
+        } catch (_: Throwable) {
+            ""
+        } finally {
+            runCatching { inflater.end() }
+        }
     }
 
     private fun readInt(b: ByteArray, offset: Int): Int =

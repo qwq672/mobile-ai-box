@@ -10,9 +10,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         ModelEntity::class, SessionEntity::class, MessageEntity::class, BenchmarkResultEntity::class,
-        CharacterEntity::class, PersonaEntity::class
+        CharacterEntity::class, PersonaEntity::class, MemoryEntryEntity::class, LoreEntryEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +22,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun benchmarkResultDao(): BenchmarkResultDao
     abstract fun characterDao(): CharacterDao
     abstract fun personaDao(): PersonaDao
+    abstract fun memoryEntryDao(): MemoryEntryDao
+    abstract fun loreEntryDao(): LoreEntryDao
 
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
@@ -150,6 +152,45 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // v8 → v9：角色绑定模型/总记忆读写开关/卡片高级字段、身份头像、总记忆表、世界书表
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE personas ADD COLUMN avatarImageUri TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE characters ADD COLUMN boundModelType TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE characters ADD COLUMN boundModelRef TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE characters ADD COLUMN readGlobalMemory INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE characters ADD COLUMN writeGlobalMemory INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE characters ADD COLUMN systemPromptOverride TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE characters ADD COLUMN postHistoryInstructions TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE characters ADD COLUMN alternateGreetingsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS memory_entries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        scope TEXT NOT NULL DEFAULT 'GLOBAL',
+                        characterId INTEGER,
+                        category TEXT NOT NULL DEFAULT '',
+                        content TEXT NOT NULL,
+                        pinned INTEGER NOT NULL DEFAULT 1,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        sourceLabel TEXT NOT NULL DEFAULT '',
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )"""
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS lore_entries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        characterId INTEGER,
+                        title TEXT NOT NULL DEFAULT '',
+                        keysJson TEXT NOT NULL DEFAULT '[]',
+                        content TEXT NOT NULL,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        createdAt INTEGER NOT NULL
+                    )"""
+                )
+            }
+        }
+
         fun get(ctx: Context): AppDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 ctx.applicationContext,
@@ -158,7 +199,7 @@ abstract class AppDatabase : RoomDatabase() {
             )
             .addMigrations(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
             )
             // 绝不销毁数据：移除 fallbackToDestructiveMigration()。
             // - 升级：显式迁移链 1→8 完整，正常升级全部走迁移，保留全部对话与工具历史。

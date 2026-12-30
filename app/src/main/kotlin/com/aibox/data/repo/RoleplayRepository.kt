@@ -5,6 +5,7 @@ import com.aibox.data.db.AppDatabase
 import com.aibox.data.db.CharacterEntity
 import com.aibox.data.db.PersonaEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.encodeToString
 
 /**
  * 角色扮演仓库：AI 角色 + 用户身份。
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
  * 一条默认身份 + 三个示例角色，让功能开箱可用。
  */
 class RoleplayRepository(context: Context) {
+    private val appContext = context.applicationContext
 
     private val db = AppDatabase.get(context)
     private val characterDao = db.characterDao()
@@ -48,6 +50,55 @@ class RoleplayRepository(context: Context) {
     suspend fun touchPersona(id: Long) {
         val p = personaDao.getById(id) ?: return
         personaDao.upsert(p.copy(lastUsedAt = System.currentTimeMillis()))
+    }
+
+    val memoryDao get() = db.memoryEntryDao()
+    val loreDao get() = db.loreEntryDao()
+
+    /** 把 SAF/图片 URI 复制进 App 私有目录（避免原图删除导致裂图），返回 file:// URI。 */
+    suspend fun copyImageToLocal(uri: android.net.Uri, dirName: String = "avatars"): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val dir = java.io.File(appContext.filesDir, dirName).apply { mkdirs() }
+            val ext = when (appContext.contentResolver.getType(uri)) {
+                "image/jpeg" -> "jpg"
+                "image/webp" -> "webp"
+                else -> "png"
+            }
+            val out = java.io.File(dir, "${dirName}_${System.currentTimeMillis()}_${(100..999).random()}.$ext")
+            appContext.contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { output -> input.copyTo(output) } }
+                ?: return@runCatching null
+            android.net.Uri.fromFile(out).toString()
+        }.getOrNull()
+    }
+
+    /** 把下载的角色卡 PNG 字节落盘到私有目录，返回 file:// URI。 */
+    suspend fun saveCardImageBytes(bytes: ByteArray): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val dir = java.io.File(appContext.filesDir, "cards").apply { mkdirs() }
+            val out = java.io.File(dir, "card_${System.currentTimeMillis()}_${(100..999).random()}.png")
+            out.writeBytes(bytes)
+            android.net.Uri.fromFile(out).toString()
+        }.getOrNull()
+    }
+
+    suspend fun upsertCharacterWithLore(c: CharacterEntity, lore: List<com.aibox.domain.tool.builtin.ChubCardParser.ParsedLore>): Long {
+        val newId = upsertCharacter(c)
+        if (lore.isNotEmpty()) {
+            loreDao.deleteForCharacter(newId)
+            val json = kotlinx.serialization.json.Json
+            for (l in lore) {
+                if (l.keys.isEmpty() || l.content.isBlank()) continue
+                loreDao.upsert(
+                    com.aibox.data.db.LoreEntryEntity(
+                        characterId = newId,
+                        title = l.title.ifBlank { l.keys.take(2).joinToString("/") },
+                        keysJson = json.encodeToString(l.keys),
+                        content = l.content
+                    )
+                )
+            }
+        }
+        return newId
     }
 
     // ---- 初始化 ----

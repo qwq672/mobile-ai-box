@@ -648,18 +648,31 @@ private fun MainNav() {
                     ImageGenScreen(onBack = { nav.popBackStack() })
                 }
                 composable("roleplay_identity") {
-                    RoleplayScreen(
-                        onBack = { nav.popBackStack() },
-                        onStartChat = { characterId, personaId ->
-                            RoleplayLauncher.setPending(characterId, personaId)
-                            nav.navigate(Dest.Chat.route)
+                    SettingsScreen(
+                        onOpenThermal = { nav.navigate(Dest.Thermal.route) },
+                        onOpenToolSettings = { nav.navigate(Dest.ToolSettings.route) },
+                        onOpenOptimization = { nav.navigate(Dest.Optimization.route) },
+                        onOpenDebugChat = { nav.navigate(Dest.DebugChat.route) },
+                        onOpenLogs = { nav.navigate(Dest.Logs.route) },
+                        onOpenModels = {
+                            nav.navigate(Dest.Models.route) {
+                                popUpTo(Dest.Home.route) { saveState = true }
+                                launchSingleTop = true
+                            }
                         },
-                        initialFocusPersona = true
+                        onOpenInferenceParams = { nav.navigate(Dest.InferenceParams.route) },
+                        onOpenReset = { nav.navigate(Dest.ResetSettings.route) },
+                        onOpenDataManagement = { nav.navigate(Dest.DataManagement.route) },
+                        onOpenSearch = { nav.navigate(Dest.Search.route) },
+                        onOpenFrameworks = { nav.navigate(Dest.Frameworks.route) },
+                        initialSubPage = 4,
+                        onExitSubPage = { nav.popBackStack() }
                     )
                 }
                 composable(Dest.Roleplay.route) {
                     RoleplayScreen(
                         onBack = { nav.popBackStack() },
+                        onOpenIdentity = { nav.navigate("roleplay_identity") },
                         onStartChat = { characterId, personaId ->
                             RoleplayLauncher.setPending(characterId, personaId)
                             nav.navigate(Dest.Chat.route) {

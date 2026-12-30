@@ -167,3 +167,42 @@ interface BenchmarkResultDao {
     @Query("DELETE FROM benchmark_results")
     suspend fun deleteAll()
 }
+
+@Dao
+interface MemoryEntryDao {
+    @Query("SELECT * FROM memory_entries WHERE scope = 'GLOBAL' ORDER BY pinned DESC, updatedAt DESC")
+    fun observeGlobal(): Flow<List<MemoryEntryEntity>>
+
+    @Query("SELECT * FROM memory_entries WHERE scope = 'GLOBAL' AND enabled = 1 ORDER BY pinned DESC, updatedAt DESC")
+    suspend fun getEnabledGlobal(): List<MemoryEntryEntity>
+
+    @Query("SELECT * FROM memory_entries WHERE scope = 'CHARACTER' AND characterId = :characterId ORDER BY pinned DESC, updatedAt DESC")
+    fun observeForCharacter(characterId: Long): Flow<List<MemoryEntryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(e: MemoryEntryEntity): Long
+
+    @Delete
+    suspend fun delete(e: MemoryEntryEntity)
+}
+
+@Dao
+interface LoreEntryDao {
+    @Query("SELECT * FROM lore_entries ORDER BY id DESC")
+    fun observeAll(): Flow<List<LoreEntryEntity>>
+
+    @Query("SELECT * FROM lore_entries WHERE characterId = :characterId ORDER BY id DESC")
+    fun observeForCharacter(characterId: Long): Flow<List<LoreEntryEntity>>
+
+    @Query("SELECT * FROM lore_entries WHERE enabled = 1 AND (characterId = :characterId OR characterId IS NULL) ORDER BY id ASC")
+    suspend fun getEnabledForCharacter(characterId: Long): List<LoreEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(e: LoreEntryEntity): Long
+
+    @Delete
+    suspend fun delete(e: LoreEntryEntity)
+
+    @Query("DELETE FROM lore_entries WHERE characterId = :characterId")
+    suspend fun deleteForCharacter(characterId: Long)
+}

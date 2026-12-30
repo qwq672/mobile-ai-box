@@ -64,6 +64,20 @@ data class CharacterEntity(
     val personality: String = "",
     /** 角色所属世界观（独立字段，注入 system prompt）。 */
     val worldview: String = "",
+    /** 角色绑定模型类型：""=跟随当前，"local"=本地模型，"cloud"=云端配置。 */
+    @ColumnInfo(defaultValue = "") val boundModelType: String = "",
+    /** local 存 ModelEntity.filePath；cloud 存 CloudModelProfile.id 字符串。 */
+    @ColumnInfo(defaultValue = "") val boundModelRef: String = "",
+    /** 该角色能否读取总记忆（设置中的全局通用记忆）。 */
+    @ColumnInfo(defaultValue = "1") val readGlobalMemory: Boolean = true,
+    /** 该角色能否调用 memory_write 工具写入总记忆。 */
+    @ColumnInfo(defaultValue = "0") val writeGlobalMemory: Boolean = false,
+    /** Chub V2 system_prompt 覆盖指令（可选注入）。 */
+    @ColumnInfo(defaultValue = "") val systemPromptOverride: String = "",
+    /** Chub V2 post_history_instructions（尾插指令）。 */
+    @ColumnInfo(defaultValue = "") val postHistoryInstructions: String = "",
+    /** 多开场白 JSON 字符串数组（alternate_greetings）。 */
+    @ColumnInfo(defaultValue = "") val alternateGreetingsJson: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val lastUsedAt: Long = 0
 )
@@ -84,6 +98,8 @@ data class PersonaEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val description: String = "",
+    /** 用户身份头像本地 file:// URI（仅 UI 展示，不喂给模型）。 */
+    @ColumnInfo(defaultValue = "") val avatarImageUri: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val lastUsedAt: Long = 0
 )
@@ -154,3 +170,35 @@ data class BenchmarkResultEntity(
     val errorMessage: String?,
     val timestamp: Long
 )
+
+/** 角色有效头像 URI：优先独立头像或复用卡片图（与 UI 圆头像一致）。 */
+fun CharacterEntity.effectiveAvatarUri(): String =
+    if (avatarUseCard) cardImageUri.ifBlank { avatarImageUri } else avatarImageUri.ifBlank { cardImageUri }
+
+/** 通用记忆条目：scope = GLOBAL（总记忆，设置中管理）或 CHARACTER（角色记忆，按 characterId 归属）。 */
+@Entity(tableName = "memory_entries")
+data class MemoryEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "GLOBAL") val scope: String = "GLOBAL",
+    val characterId: Long? = null,
+    @ColumnInfo(defaultValue = "") val category: String = "",
+    val content: String = "",
+    @ColumnInfo(defaultValue = "1") val pinned: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
+    @ColumnInfo(defaultValue = "") val sourceLabel: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 世界书 / Lorebook 条目：关键词命中才注入。characterId 为 null 表示全局世界书。 */
+@Entity(tableName = "lore_entries")
+data class LoreEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val characterId: Long? = null,
+    @ColumnInfo(defaultValue = "") val title: String = "",
+    @ColumnInfo(defaultValue = "[]") val keysJson: String = "[]",
+    val content: String = "",
+    @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+

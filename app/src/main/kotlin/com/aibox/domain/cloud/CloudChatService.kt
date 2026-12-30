@@ -146,7 +146,8 @@ class CloudChatService(
         onStop: (String) -> Unit,
         onFailure: (com.aibox.data.model.FailureInfo) -> Unit = { err -> onStop("cloud_error: ${err.headline()}") },
         onUsage: (promptTokens: Int, sentChars: Int) -> Unit = { _, _ -> },
-        chatSessionId: Long = 0L
+        chatSessionId: Long = 0L,
+        toolAllowlist: Set<String>? = null
     ) {
         val baseConfig = settings.cloudConfig.first()
         if (!baseConfig.usable) {
@@ -174,9 +175,10 @@ class CloudChatService(
             else if (config.builtinWebSearch) LogSystem.info(TAG, "builtinWebSearch=true but model=${config.model} not native-capable; fallback to App web_search")
         }
 
-        val rawTools = runCatching { toolRegistry.getActiveToolsForLLM(forCloud = true) }
+        val rawToolsAll = runCatching { toolRegistry.getActiveToolsForLLM(forCloud = true) }
             .onFailure { LogSystem.warn(TAG, "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
+        val rawTools = if (toolAllowlist != null) rawToolsAll.filter { it.name in toolAllowlist } else rawToolsAll
         val tools = when (nativeKind) {
             NativeWebKind.DEEPSEEK -> emptyList()
             null -> rawTools
