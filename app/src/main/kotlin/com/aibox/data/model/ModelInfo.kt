@@ -62,7 +62,9 @@ data class ChatMessage(
      * 用户重发（编辑）后，旧回复与旧用户版本绑定，新回复绑定新版本；
      * 切换用户消息版本时只显示对应分支的助手回复。
      */
-    val parentUserVersion: Int = -1
+    val parentUserVersion: Int = -1,
+    /** 群聊消息的发言角色 id（仅 AI 群聊的 assistant 消息有值；普通消息为 null）。 */
+    val speakerCharacterId: Long? = null
 )
 
 /** 一次会话 */

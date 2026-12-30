@@ -33,7 +33,9 @@ data class SessionEntity(
     /** 角色扮演绑定的 AI 角色 id；null = 非角色扮演。 */
     val characterId: Long? = null,
     /** 角色扮演绑定的用户身份 id；null = 未选身份。 */
-    val personaId: Long? = null
+    val personaId: Long? = null,
+    /** AI 群聊归属群 id（roleplay_groups.id）；null = 普通角色会话。 */
+    val groupId: Long? = null
 )
 
 /**
@@ -126,7 +128,9 @@ data class MessageEntity(
     val versionIndex: Int = 0,
     /** 助手回复所属的用户消息版本（-1 = 不区分）。 */
     @ColumnInfo(defaultValue = "-1")
-    val parentUserVersion: Int = -1
+    val parentUserVersion: Int = -1,
+    /** AI 群聊里这条 assistant 发言的角色 id；普通会话为 null。 */
+    val speakerCharacterId: Long? = null
 )
 
 /**
@@ -202,3 +206,25 @@ data class LoreEntryEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+
+
+/** AI 群聊（AI Groups）定义：一群角色 + 群设定 + 发言模式。 */
+@Entity(tableName = "roleplay_groups")
+data class RoleplayGroupEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    @ColumnInfo(defaultValue = "") val scenario: String = "",
+    @ColumnInfo(defaultValue = "[]") val memberIdsJson: String = "[]",
+    /** "rotate" = 轮流接话（@ 点名优先）； "round" = 全员接龙。 */
+    @ColumnInfo(defaultValue = "rotate") val speakMode: String = "rotate",
+    val createdAt: Long = System.currentTimeMillis(),
+    val lastUsedAt: Long = 0L
+)
+
+fun RoleplayGroupEntity.memberIds(): List<Long> =
+    runCatching {
+        val arr = org.json.JSONArray(memberIdsJson)
+        (0 until arr.length()).map { arr.optLong(it, -1L) }.filter { it > 0L }.distinct()
+    }.getOrDefault(emptyList())
+
+fun buildGroupMemberIdsJson(ids: List<Long>): String = org.json.JSONArray(ids.distinct()).toString()

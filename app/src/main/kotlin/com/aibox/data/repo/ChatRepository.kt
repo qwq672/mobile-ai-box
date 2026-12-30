@@ -32,7 +32,8 @@ class ChatRepository(context: Context) {
         modelPath: String?,
         mode: String = "CHAT",
         characterId: Long? = null,
-        personaId: Long? = null
+        personaId: Long? = null,
+        groupId: Long? = null
     ): Long {
         val now = System.currentTimeMillis()
         val s = SessionEntity(
@@ -44,7 +45,8 @@ class ChatRepository(context: Context) {
             modelPath = modelPath,
             mode = mode,
             characterId = characterId,
-            personaId = personaId
+            personaId = personaId,
+            groupId = groupId
         )
         return sessionDao.insert(s)
     }
@@ -103,6 +105,8 @@ class ChatRepository(context: Context) {
     }
 
     suspend fun getSession(id: Long): SessionEntity? = sessionDao.getById(id)
+
+    suspend fun getLatestSessionForGroup(groupId: Long): SessionEntity? = sessionDao.getLatestForGroup(groupId)
 
     // ---- Messages ----
 
@@ -240,7 +244,8 @@ private fun MessageEntity.toChatMessage(): ChatMessage {
         parts = parts,
         versions = versions,
         versionIndex = safeVersionIndex,
-        parentUserVersion = parentUserVersion
+        parentUserVersion = parentUserVersion,
+        speakerCharacterId = speakerCharacterId
     )
 }
 
@@ -258,5 +263,6 @@ private fun ChatMessage.toEntity(sid: Long) = MessageEntity(
     partsJson = if (parts.isEmpty()) "" else attachmentJson.encodeToString(parts),
     versionsJson = if (versions.isEmpty()) "" else attachmentJson.encodeToString(versions),
     versionIndex = versionIndex,
-    parentUserVersion = parentUserVersion
+    parentUserVersion = parentUserVersion,
+    speakerCharacterId = speakerCharacterId
 )

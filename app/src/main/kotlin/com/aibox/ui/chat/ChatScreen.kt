@@ -239,8 +239,10 @@ fun ChatScreen(
     // 当 sessionId 或导航 tick 变化时切换会话（支持抽屉内直接切到另一条历史会话或新对话）
     LaunchedEffect(sessionId, sessionTick) {
         pendingJumpToBottom = true
+        val reqGroup = com.aibox.ui.roleplay.RoleplayLauncher.consumeGroup()
         val req = com.aibox.ui.roleplay.RoleplayLauncher.consume()
         when {
+            reqGroup != null && reqGroup > 0L -> vm.startGroupChat(reqGroup)
             req == null -> when {
                 sessionId != 0L -> if (vm.ui.value.sessionId != sessionId) vm.loadSession(sessionId)
                 // 仅当当前确实还停在某个会话/有消息时才 reset；
@@ -638,7 +640,7 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                if (isRoleplay) "角色扮演 · $modelSub" else modelSub,
+                                if (ui.groupId != 0L) "群聊 · ${ui.groupMembersInfo.size} 人 · $modelSub" else if (isRoleplay) "角色扮演 · $modelSub" else modelSub,
                                 fontFamily = FontFamily.SansSerif,
                                 fontSize = 11.sp,
                                 lineHeight = 14.sp,
@@ -856,25 +858,25 @@ fun ChatScreen(
                                         cm.setPrimaryClip(android.content.ClipData.newPlainText("AIBox", m.content))
                                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                                     },
-                                    onRegenerate = if (m.role == "assistant") {
+                                    onRegenerate = if (ui.groupId == 0L && m.role == "assistant") {
                                         { vm.regenerate() }
                                     } else null,
-                                    onRegenerateAt = if (m.role == "assistant") {
+                                    onRegenerateAt = if (ui.groupId == 0L && m.role == "assistant") {
                                         { vm.regenerateAt(m) }
                                     } else null,
                                     onDelete = { vm.deleteMessage(m) },
                                     onChoice = { vm.send(it) },
                                     onSwitchVersion = { vm.switchVersion(m, it) },
-                                    onEdit = if (m.role == "user") {
+                                    onEdit = if (m.role == "user" && ui.groupId == 0L) {
                                         { editTarget = m; editText = m.content }
                                     } else null,
                                     onRetryFailure = { vm.retryFailure(m) },
                                     onOpenCloudModelEdit = onOpenCloudModelEdit,
                                     ttsReadEnabled = ttsReadEnabled,
-                                    onContinueStopped = if (!ui.streaming && m.role == "assistant" && m.parts.any { it.kind == MsgPart.KIND_STOP }) ({ vm.continueFromStopped(m) }) else null,
+                                    onContinueStopped = if (ui.groupId == 0L && !ui.streaming && m.role == "assistant" && m.parts.any { it.kind == MsgPart.KIND_STOP }) ({ vm.continueFromStopped(m) }) else null,
                                     roleplayMode = ui.mode == "ROLEPLAY",
-                                    avatarUri = if (m.role == "user") ui.personaAvatarUri else ui.characterAvatarUri,
-                                    avatarName = if (m.role == "user") ui.personaName else ui.characterName
+                                    avatarUri = if (m.role == "user") ui.personaAvatarUri else if (ui.groupId != 0L) (m.speakerCharacterId?.let { ui.groupMembersInfo[it]?.avatarUri } ?: "") else ui.characterAvatarUri,
+                                    avatarName = if (m.role == "user") ui.personaName else if (ui.groupId != 0L) (m.speakerCharacterId?.let { ui.groupMembersInfo[it]?.name } ?: "群成员") else ui.characterName
                                 )
                             }
                             // 工具调用不再单独渲染第二份：时间线里的 MsgPart.tool
@@ -898,8 +900,8 @@ fun ChatScreen(
                                         choicesEnabled = ui.choicesBeta,
                                         onChoice = { vm.send(it) },
                                         roleplayMode = ui.mode == "ROLEPLAY",
-                                        avatarUri = ui.characterAvatarUri,
-                                        avatarName = ui.characterName
+                                        avatarUri = if (ui.groupId != 0L) ui.activeSpeakerAvatar else ui.characterAvatarUri,
+                                        avatarName = if (ui.groupId != 0L) ui.activeSpeakerName.ifBlank { "群成员" } else ui.characterName
                                     )
                                 }
                             }

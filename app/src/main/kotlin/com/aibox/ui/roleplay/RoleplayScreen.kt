@@ -97,7 +97,8 @@ fun RoleplayScreen(
     onBack: () -> Unit,
     onStartChat: (characterId: Long, personaId: Long) -> Unit,
     @Suppress("UNUSED_PARAMETER") initialFocusPersona: Boolean = false,
-    onOpenIdentity: () -> Unit = {}
+    onOpenIdentity: () -> Unit = {},
+    onStartGroupChat: (groupId: Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -116,6 +117,7 @@ fun RoleplayScreen(
     var detailTarget by remember { mutableStateOf<CharacterEntity?>(null) }
     var importOpen by remember { mutableStateOf(false) }
     var loreOpen by remember { mutableStateOf(false) }
+    var groupOpen by remember { mutableStateOf(false) }
     var loreFocusCharId by remember { mutableStateOf<Long?>(null) }
     var query by remember { mutableStateOf("") }
 
@@ -133,6 +135,16 @@ fun RoleplayScreen(
 
     if (importOpen) {
         CardImportPage(onBack = { importOpen = false })
+        return
+    }
+    if (groupOpen) {
+        GroupManagePage(
+            onBack = { groupOpen = false },
+            onStartGroupChat = { gid ->
+                groupOpen = false
+                onStartGroupChat(gid)
+            }
+        )
         return
     }
     if (loreOpen) {
@@ -206,6 +218,7 @@ fun RoleplayScreen(
                 }
             },
             actions = {
+                TextButton(onClick = { groupOpen = true }) { Text("群聊", fontSize = 13.sp) }
                 TextButton(onClick = { loreFocusCharId = null; loreOpen = true }) { Text("世界书", fontSize = 13.sp) }
             }
         )

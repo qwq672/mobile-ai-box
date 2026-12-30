@@ -50,6 +50,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.aibox.data.db.AppDatabase
 import com.aibox.data.db.effectiveAvatarUri
+import com.aibox.data.db.CharacterEntity
+import com.aibox.data.db.PersonaEntity
+import com.aibox.data.db.RoleplayGroupEntity
+import com.aibox.data.db.memberIds
 
 /**
  * 告诉模型回复会经过 Markdown 扩展渲染。
@@ -358,6 +362,8 @@ class ChatViewModel : ViewModel() {
         return out
     }
 
+    data class GroupSpeakerUi(val name: String, val avatarUri: String)
+
     data class UiState(
         val messages: List<ChatMessage> = emptyList(),
         val streaming: Boolean = false,
@@ -405,6 +411,12 @@ class ChatViewModel : ViewModel() {
         // ---- 角色扮演 ----
         /** 会话模式："CHAT" / "AGENT" / "ROLEPLAY" */
         val mode: String = "CHAT",
+        /** AI 群聊：session 关联的群 id（>0 表示群聊会话）与群展示信息。 */
+        val groupId: Long = 0L,
+        val groupName: String = "",
+        val groupMembersInfo: Map<Long, GroupSpeakerUi> = emptyMap(),
+        val activeSpeakerName: String = "",
+        val activeSpeakerAvatar: String = "",
         val characterName: String = "",
         val characterEmoji: String = "",
         /** 角色设定（注入 system prompt 的主体）。 */
@@ -672,7 +684,11 @@ class ChatViewModel : ViewModel() {
             val mode = session?.mode ?: "CHAT"
             val cid = session?.characterId
             val pid = session?.personaId
-            val character = if (mode == MODE_ROLEPLAY && cid != null) {
+            val sessionGroupId = session?.groupId ?: 0L
+            val group = if (sessionGroupId > 0L) container.roleplayRepository.getGroup(sessionGroupId) else null
+            val groupMemberChars = group?.let { loadGroupMembers(it) }.orEmpty()
+            val groupBadges = groupMemberChars.associate { it.id to GroupSpeakerUi(it.name, it.effectiveAvatarUri()) }
+            val character = if (mode == MODE_ROLEPLAY && sessionGroupId == 0L && cid != null) {
                 container.roleplayRepository.getCharacter(cid)
             } else null
             val defaultPid = runCatching { settings.defaultPersonaId.firstOrNull() ?: 0L }.getOrDefault(0L)
@@ -692,7 +708,12 @@ class ChatViewModel : ViewModel() {
                 sessionTitle = session?.title ?: "",
                 messages = msgs,
                 mode = mode,
-                characterName = character?.name.orEmpty(),
+                groupId = if (group != null) sessionGroupId else 0L,
+                groupName = group?.name.orEmpty(),
+                groupMembersInfo = groupBadges,
+                activeSpeakerName = "",
+                activeSpeakerAvatar = "",
+                characterName = if (group != null) group.name else character?.name.orEmpty(),
                 characterEmoji = character?.emoji.orEmpty(),
                 characterSetting = character?.effectiveSystemPrompt().orEmpty(),
                 characterGreeting = character?.greeting.orEmpty(),
@@ -700,7 +721,7 @@ class ChatViewModel : ViewModel() {
                 greetingIndex = 0,
                 personaName = persona?.name.orEmpty(),
                 personaDescription = persona?.description.orEmpty(),
-                characterAvatarUri = character?.effectiveAvatarUri().orEmpty(),
+                characterAvatarUri = if (group != null) "" else character?.effectiveAvatarUri().orEmpty(),
                 personaAvatarUri = persona?.avatarImageUri.orEmpty(),
                 roleplayCharacterId = if (mode == MODE_ROLEPLAY) (character?.id ?: cid ?: 0L) else 0L,
                 charReadGlobalMemory = character?.readGlobalMemory ?: true,
@@ -796,6 +817,82 @@ class ChatViewModel : ViewModel() {
         }
     }
 
+    private suspend fun loadGroupMembers(group: RoleplayGroupEntity): List<CharacterEntity> {
+        val db = AppDatabase.get(AIBoxApp.instance)
+        return group.memberIds().mapNotNull { id -> db.characterDao().getById(id) }.distinctBy { it.id }
+    }
+
+    /** 进入（或新建并进入）一个群聊会话：沿用群最近一条会话，否则创建新的 mode=ROLEPLAY + groupId 会话。 */
+    fun startGroupChat(groupId: Long) {
+        sessionEpoch++
+        loadSeq++
+        toolInvocationViewModel.clearHistory()
+        viewModelScope.launch {
+            runCatching {
+                val repo = container.roleplayRepository
+                val group = repo.getGroup(groupId)
+                if (group == null) {
+                    _ui.value = _ui.value.copy(errorMessage = "群聊不存在，可能已被删除")
+                    return@launch
+                }
+                val existing = chatRepo.getLatestSessionForGroup(group.id)
+                if (existing != null) {
+                    loadSession(existing.id)
+                    return@launch
+                }
+                val defaultPid = runCatching { settings.defaultPersonaId.firstOrNull() ?: 0L }.getOrDefault(0L)
+                val p = if (defaultPid > 0L) repo.getPersona(defaultPid) else null
+                val sid = chatRepo.createSession(
+                    title = group.name,
+                    modelPath = engine.state.value.modelPath,
+                    mode = MODE_ROLEPLAY,
+                    characterId = null,
+                    personaId = p?.id,
+                    groupId = group.id,
+                )
+                repo.upsertGroup(group.copy(lastUsedAt = System.currentTimeMillis()))
+                val memberChars = loadGroupMembers(group)
+                val badges = memberChars.associate { it.id to GroupSpeakerUi(it.name, it.effectiveAvatarUri()) }
+                _ui.value = _ui.value.copy(
+                    sessionId = sid,
+                    sessionTitle = group.name,
+                    messages = emptyList(),
+                    streaming = false,
+                    currentStream = "",
+                    streamParts = emptyList(),
+                    errorMessage = null,
+                    mode = MODE_ROLEPLAY,
+                    groupId = group.id,
+                    groupName = group.name,
+                    groupMembersInfo = badges,
+                    activeSpeakerName = "",
+                    activeSpeakerAvatar = "",
+                    characterName = group.name,
+                    characterEmoji = "",
+                    characterSetting = "",
+                    characterGreeting = group.scenario,
+                    characterAvatarUri = "",
+                    characterGreetingAlternatives = emptyList(),
+                    greetingIndex = 0,
+                    personaName = p?.name.orEmpty(),
+                    personaDescription = p?.description.orEmpty(),
+                    personaAvatarUri = p?.avatarImageUri.orEmpty(),
+                    roleplayCharacterId = 0L,
+                    charReadGlobalMemory = true,
+                    charWriteGlobalMemory = false,
+                    charPostHistoryInstructions = "",
+                    charSystemPromptOverride = "",
+                    boundModelType = "",
+                    boundModelRef = "",
+                )
+                LogSystem.info("aibox.roleplay", "startGroupChat gid=$groupId sid=$sid members=${memberChars.size}")
+            }.onFailure {
+                LogSystem.error("aibox.roleplay", "startGroupChat failed", it)
+                _ui.value = _ui.value.copy(errorMessage = "进入群聊失败：${it.message}")
+            }
+        }
+    }
+
     fun startRoleplay(characterId: Long, personaId: Long) {
         sessionEpoch++
         loadSeq++
@@ -840,6 +937,9 @@ class ChatViewModel : ViewModel() {
                 streamParts = emptyList(),
                 errorMessage = null,
                 mode = MODE_ROLEPLAY,
+                groupId = 0L,
+                groupName = "",
+                groupMembersInfo = emptyMap(),
                 characterName = c.name,
                 characterEmoji = c.emoji,
                 characterSetting = c.effectiveSystemPrompt(),
@@ -884,6 +984,11 @@ class ChatViewModel : ViewModel() {
             characterEmoji = "",
             characterSetting = "",
             characterGreeting = "",
+            groupId = 0L,
+            groupName = "",
+            groupMembersInfo = emptyMap(),
+            activeSpeakerName = "",
+            activeSpeakerAvatar = "",
             personaName = "",
             personaDescription = "",
             characterAvatarUri = "",
@@ -931,6 +1036,11 @@ class ChatViewModel : ViewModel() {
                 characterEmoji = "",
                 characterSetting = "",
                 characterGreeting = "",
+                groupId = 0L,
+                groupName = "",
+                groupMembersInfo = emptyMap(),
+                activeSpeakerName = "",
+                activeSpeakerAvatar = "",
                 personaName = "",
                 personaDescription = "",
                 characterAvatarUri = "",
@@ -952,6 +1062,10 @@ class ChatViewModel : ViewModel() {
     fun send(text: String) {
         val curSid = _ui.value.sessionId
         val active = coordinator.get(curSid)
+        if (active != null && _ui.value.groupId > 0L && !active.cancelRequested) {
+            _ui.value = _ui.value.copy(errorMessage = "群聊成员正在依次发言，请等本轮说完（或点右上角/发送区停止）后再发下一句")
+            return
+        }
         if (active != null && active.cancelRequested) {
             // 上一轮正在停止的收尾窗口里不允许插话：此时回合已取消，插话永远不会被消费
             _ui.value = _ui.value.copy(errorMessage = "正在停止上一轮回复，请稍候再发送")
@@ -1052,6 +1166,11 @@ class ChatViewModel : ViewModel() {
     }
 
     private fun continueSend(text: String, sid: Long, attachments: List<ChatAttachment> = emptyList()) {
+        val gid = _ui.value.groupId
+        if (gid > 0L) {
+            continueGroupSend(text, sid, attachments, gid)
+            return
+        }
         val msg = ChatMessage(role = "user", content = text, sessionId = sid, attachments = attachments)
         _ui.value = _ui.value.copy(
             messages = _ui.value.messages + msg,
@@ -1116,6 +1235,298 @@ class ChatViewModel : ViewModel() {
             } finally {
                 // 协程被直接取消（stop / 异常）时兜底清理活动回合，避免界面永久卡在"生成中"
                 releaseLiveIfCurrent(run)
+            }
+        }
+    }
+
+    /** 解析本轮要发言的角色顺序：@点名优先（被点名者依次回）；否则按发言模式轮流或全员。 */
+    private fun pickGroupSpeakers(
+        group: RoleplayGroupEntity,
+        members: List<CharacterEntity>,
+        userText: String,
+        lastSpeakerId: Long?
+    ): List<CharacterEntity> {
+        if (members.isEmpty()) return emptyList()
+        val mentioned = members.mapNotNull { c ->
+            val idx = userText.indexOf("@" + c.name, ignoreCase = true)
+            if (idx >= 0) Pair(idx, c) else null
+        }.sortedBy { it.first }.map { it.second }
+        if (mentioned.isNotEmpty()) return mentioned.distinctBy { it.id }
+        if (group.speakMode == "round") return members
+        val lastIdx = members.indexOfFirst { it.id == lastSpeakerId }
+        val next = if (lastIdx < 0) members.first() else members[(lastIdx + 1) % members.size]
+        return listOf(next)
+    }
+
+    /** 清理群成员输出：去 think 与意外工具块、去自名前缀、遇到下一个角色或用户发言即截断。 */
+    private fun cleanGroupSpeakerOutput(raw: String, selfName: String, otherNames: List<String>): String {
+        var t = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+        t = t.replace(Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE), "")
+        t = t.replace(Regex("```aibox:tool[\\s\\S]*?(```|\$)"), "").trim()
+        val selfRe = Regex("^\\s*「?" + Regex.escape(selfName.trim()) + "」?\\s*[：:]\\s*")
+        if (selfName.isNotBlank()) t = selfRe.replaceFirst(t, "")
+        t = t.trim()
+        var cutIdx = -1
+        otherNames.distinct().forEach { name ->
+            val n = name.trim()
+            if (n.isBlank()) return@forEach
+            val pats = listOf(
+                Regex("\\n\\s*\\[?" + Regex.escape(n) + "\\]?\\s*[：:]"),
+                Regex("\\n\\s*\\[" + Regex.escape(n) + "\\]"),
+            )
+            pats.forEach { p ->
+                val m = p.find(t)
+                if (m != null && (cutIdx < 0 || m.range.first < cutIdx)) cutIdx = m.range.first
+            }
+        }
+        if (cutIdx >= 0) t = t.substring(0, cutIdx)
+        return t.trim()
+    }
+
+    private suspend fun buildGroupSpeakerMessages(
+        group: RoleplayGroupEntity,
+        speaker: CharacterEntity,
+        members: List<CharacterEntity>,
+        persona: PersonaEntity?,
+        history: List<ChatMessage>
+    ): List<NativeBridge.ChatMsg> {
+        val userName = persona?.name?.ifBlank { "用户" } ?: "用户"
+        val userDesc = persona?.description.orEmpty()
+        val sys = StringBuilder()
+        sys.append("你正在一个多角色群聊「").append(group.name).append("」里发言，你是群里的成员「").append(speaker.name).append("」，不是通用助手。")
+        if (group.scenario.isNotBlank()) {
+            sys.append("\n\n【群聊场景】\n").append(applyRoleplayMacros(group.scenario.trim(), speaker.name, userName))
+        }
+        val charSetting = speaker.effectiveSystemPrompt()
+        if (charSetting.isNotBlank()) {
+            sys.append("\n\n【你的角色设定】\n").append(applyRoleplayMacros(charSetting, speaker.name, userName))
+        }
+        val others = members.filter { it.id != speaker.id }
+        if (others.isNotEmpty()) {
+            sys.append("\n\n【同群其他成员（都是独立的其他人，不是你）】\n")
+            others.forEach { o ->
+                sys.append("- ").append(o.name)
+                val brief = o.personality.ifBlank { o.description }.replace('\n', ' ').take(50)
+                if (brief.isNotBlank()) sys.append("：").append(brief)
+                sys.append('\n')
+            }
+        }
+        sys.append("\n【对话者（用户）】名字：").append(userName)
+        if (userDesc.isNotBlank()) sys.append("\n人设与背景：").append(applyRoleplayMacros(userDesc, speaker.name, userName))
+        val db = AppDatabase.get(AIBoxApp.instance)
+        if (speaker.readGlobalMemory) {
+            val gMem = runCatching { db.memoryEntryDao().getEnabledGlobal() }.getOrDefault(emptyList())
+            if (gMem.isNotEmpty()) {
+                sys.append("\n\n【你早已了解的关于").append(userName).append("的长期记忆】\n")
+                gMem.take(20).forEach { sys.append("- ").append(it.content.replace('\n', ' ').take(200)).append('\n') }
+            }
+        }
+        val cMem = runCatching { db.memoryEntryDao().getEnabledCharacterMemories(speaker.id) }.getOrDefault(emptyList())
+        if (cMem.isNotEmpty()) {
+            sys.append("\n\n【你与大家的往事（你的专属记忆）】\n")
+            cMem.take(20).forEach { sys.append("- ").append(it.content.replace('\n', ' ').take(200)).append('\n') }
+        }
+        val lore = runCatching { db.loreEntryDao().getEnabledForCharacter(speaker.id) }.getOrDefault(emptyList())
+        if (lore.isNotEmpty()) {
+            val recentTxt = history.takeLast(5).joinToString("\n") { it.content }.lowercase()
+            val hit = lore.filter { e ->
+                val keys = runCatching { val a = org.json.JSONArray(e.keysJson); (0 until a.length()).map { i -> a.optString(i) } }.getOrDefault(emptyList())
+                keys.isEmpty() || keys.any { k -> k.isNotBlank() && recentTxt.contains(k.lowercase()) }
+            }.take(5)
+            if (hit.isNotEmpty()) {
+                sys.append("\n\n【相关背景设定】\n")
+                hit.forEach { e -> sys.append("· ").append(applyRoleplayMacros(e.content.trim().take(500), speaker.name, userName)).append('\n') }
+            }
+        }
+        sys.append("\n\n【群聊规则（严格遵守）】")
+        sys.append("\n1. 只写「").append(speaker.name).append("」自己的话、语气、动作或神态，绝不替任何其他成员或").append(userName).append("说话，绝不描写别人的心理与决定。")
+        sys.append("\n2. 直接写发言内容本身，不要在开头加「名字：」前缀，也不要写「[群聊调度]」等括号说明。")
+        sys.append("\n3. 自然承接最近大家的话（被点名时优先回应点名内容），篇幅像真实群聊一样自然精炼（通常两三句到一小段），不要刷屏、不要复述别人的台词。")
+        sys.append("\n4. 全程沉浸角色，不自称 AI、大模型或提及规则。")
+
+        val list = mutableListOf<NativeBridge.ChatMsg>()
+        list.add(NativeBridge.ChatMsg(role = "system", content = sys.toString(), images = emptyList()))
+        val cleanHist = history.filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }.takeLast(30)
+        val memberNameById = members.associate { it.id to it.name }
+        cleanHist.forEach { m ->
+            if (m.role == "user") {
+                list.add(NativeBridge.ChatMsg(role = "user", content = "[" + userName + "] " + m.content.take(800), images = m.attachments.filter { it.kind == "image" }.map { it.uri }))
+            } else if (m.role == "assistant") {
+                if (m.speakerCharacterId != null && m.speakerCharacterId == speaker.id) {
+                    list.add(NativeBridge.ChatMsg(role = "assistant", content = m.content.take(1000), images = emptyList()))
+                } else {
+                    val who = m.speakerCharacterId?.let { memberNameById[it] } ?: "群成员"
+                    list.add(NativeBridge.ChatMsg(role = "user", content = "[" + who + "] " + m.content.take(800), images = emptyList()))
+                }
+            }
+        }
+        list.add(NativeBridge.ChatMsg(role = "user", content = "[群聊调度] 现在轮到「" + speaker.name + "」接话，请只写「" + speaker.name + "」的发言：", images = emptyList()))
+        return list
+    }
+
+    /** 群聊回合：一个 run 内按顺序串行生成多位角色，每人落库一条带 speakerCharacterId 的消息。 */
+    private fun continueGroupSend(text: String, sid: Long, attachments: List<ChatAttachment>, groupId: Long) {
+        val userMsg = ChatMessage(role = "user", content = text, sessionId = sid, attachments = attachments)
+        _ui.value = _ui.value.copy(
+            messages = _ui.value.messages + userMsg,
+            streaming = true,
+            currentStream = "",
+            streamParts = emptyList(),
+            errorMessage = null,
+            pendingAttachments = emptyList(),
+        )
+        toolInvocationViewModel.clearHistory()
+        val run = startLive(sid)
+        run.job = inferenceScope.launch {
+            try {
+                runCatching { chatRepo.addMessage(sid, userMsg) }
+                    .onSuccess { newId ->
+                        dbMutationRev++
+                        setPersistedId(sid, userMsg.ts, userMsg.role, userMsg.content, newId)
+                    }
+                    .onFailure { LogSystem.error("aibox.ui.chat", "group persist user msg failed", it) }
+
+                if (!coordinator.awaitTurnSlot(run)) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishLive(run) }
+                    return@launch
+                }
+
+                val repo = container.roleplayRepository
+                val group = repo.getGroup(groupId)
+                if (group == null) {
+                    if (_ui.value.sessionId == sid) _ui.value = _ui.value.copy(errorMessage = "该群聊已被删除，无法继续发言", streaming = false)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishLive(run) }
+                    return@launch
+                }
+                val memberChars = loadGroupMembers(group)
+                if (memberChars.size < 2) {
+                    if (_ui.value.sessionId == sid) _ui.value = _ui.value.copy(errorMessage = "群内在场角色不足 2 位，请在群设置里重新选择成员", streaming = false)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishLive(run) }
+                    return@launch
+                }
+                val sess = chatRepo.getSession(sid)
+                val persona = sess?.personaId?.let { repo.getPersona(it) }
+                val allMsgs = chatRepo.getMessages(sid)
+                val userIdx = allMsgs.indexOfLast { it.role == "user" && it.ts == userMsg.ts }
+                val priorMsgs = if (userIdx >= 0) allMsgs.subList(0, userIdx) else allMsgs
+                val lastSpeakerId = priorMsgs.lastOrNull { it.role == "assistant" }?.speakerCharacterId
+                val speakers = pickGroupSpeakers(group, memberChars, text, lastSpeakerId)
+                var historySoFar = allMsgs.toMutableList()
+                var emptyStreak = 0
+
+                for (sp in speakers) {
+                    if (run.cancelRequested) break
+                    runCatching { container.optimizationManager.recordActivity() }
+                    val avatar = sp.effectiveAvatarUri()
+                    if (_ui.value.sessionId == sid) {
+                        _ui.value = _ui.value.copy(
+                            streaming = true,
+                            currentStream = "",
+                            streamParts = emptyList(),
+                            activeSpeakerName = sp.name,
+                            activeSpeakerAvatar = avatar,
+                        )
+                    }
+                    publishStream(run, "", emptyList())
+
+                    val promptMsgs = runCatching {
+                        buildGroupSpeakerMessages(group, sp, memberChars, persona, historySoFar)
+                    }.onFailure {
+                        LogSystem.error("aibox.roleplay", "buildGroupSpeakerMessages failed", it)
+                    }.getOrNull()
+                    if (promptMsgs == null) break
+                    val turn = StringBuilder()
+                    val forbidden = memberChars.filter { it.id != sp.id }.map { it.name } + listOf(persona?.name.orEmpty(), "用户")
+                    var firstTokMs = 0L
+                    var tokCount = 0
+                    var lastEmit = 0L
+                    val stopReason = java.util.concurrent.atomic.AtomicReference("")
+                    val failureMsg = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+                    engine.completionChat(
+                        messages = promptMsgs,
+                        thinkingMode = false,
+                        onToken = { tok ->
+                            if (!run.cancelRequested) {
+                                if (firstTokMs == 0L) firstTokMs = System.currentTimeMillis()
+                                tokCount++
+                                val snap = synchronized(turn) { turn.append(tok).toString() }
+                                val clean = cleanGroupSpeakerOutput(snap, sp.name, forbidden)
+                                val nowMs = android.os.SystemClock.elapsedRealtime()
+                                if (nowMs - lastEmit >= 45L || tok.any { it == '\n' || it == '。' || it == ':' }) {
+                                    lastEmit = nowMs
+                                    publishStream(run, clean, listOf(MsgPart.text(clean)))
+                                }
+                            }
+                        },
+                        onStop = { r -> stopReason.set(r) },
+                        onFailure = { f -> failureMsg.set(f.providerMessage.ifBlank { f.title }) },
+                        chatSessionId = sid,
+                        toolAllowlist = emptySet(),
+                    )
+                    runCatching { container.optimizationManager.recordActivity() }
+
+                    val rawText = synchronized(turn) { turn.toString() }
+                    val clean = cleanGroupSpeakerOutput(rawText, sp.name, forbidden)
+                    val tps = if (firstTokMs > 0L) {
+                        (tokCount * 1000f / (System.currentTimeMillis() - firstTokMs).coerceAtLeast(50L)).coerceAtLeast(0f)
+                    } else 0f
+
+                    if (run.cancelRequested) {
+                        if (clean.isNotBlank()) {
+                            val parts = parseTimeline(clean) + MsgPart.stop("已停止")
+                            val partial = ChatMessage(role = "assistant", content = clean, sessionId = sid, speakerCharacterId = sp.id, tokensPerSecond = tps, parts = parts, versions = listOf(clean), versionIndex = 0)
+                            val newId = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { persistAssistant(sid, partial, "group partial") }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { upsertUiMessage(sid, partial.copy(id = newId ?: partial.id)) }
+                        }
+                        break
+                    }
+
+                    val err = failureMsg.get()
+                    if (err != null && clean.isBlank()) {
+                        if (_ui.value.sessionId == sid) _ui.value = _ui.value.copy(errorMessage = "「${sp.name}」生成失败：$err")
+                        break
+                    }
+
+                    if (clean.isNotBlank()) {
+                        emptyStreak = 0
+                        val parts = parseTimeline(clean).ifEmpty { listOf(MsgPart.text(clean)) }
+                        val assistant = ChatMessage(
+                            role = "assistant",
+                            content = clean,
+                            sessionId = sid,
+                            speakerCharacterId = sp.id,
+                            tokensPerSecond = tps,
+                            parts = parts,
+                            versions = listOf(clean),
+                            versionIndex = 0,
+                        )
+                        val newId = persistAssistant(sid, assistant, "group speaker msg")
+                        val persisted = assistant.copy(id = newId ?: assistant.id)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            upsertUiMessage(sid, persisted)
+                            if (_ui.value.sessionId == sid) {
+                                _ui.value = _ui.value.copy(streaming = true, currentStream = "", streamParts = emptyList())
+                            }
+                        }
+                        historySoFar.add(persisted)
+                    } else {
+                        emptyStreak++
+                        LogSystem.warn("aibox.roleplay", "group speaker ${sp.name} produced empty output, stopReason=${stopReason.get()}")
+                        if (emptyStreak >= 2) break
+                    }
+                    kotlinx.coroutines.yield()
+                }
+
+                if (_ui.value.sessionId == sid) {
+                    _ui.value = _ui.value.copy(activeSpeakerName = "", activeSpeakerAvatar = "")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { finishLive(run) }
+            } finally {
+                releaseLiveIfCurrent(run)
+                if (_ui.value.sessionId == sid) {
+                    _ui.value = _ui.value.copy(activeSpeakerName = "", activeSpeakerAvatar = "")
+                }
             }
         }
     }

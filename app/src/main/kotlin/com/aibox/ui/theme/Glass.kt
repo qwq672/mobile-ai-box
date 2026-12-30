@@ -55,7 +55,9 @@ fun Modifier.glassSource(state: HazeState, enabled: Boolean): Modifier =
     if (enabled) this.aiboxBackdropSource(state) else this
 
 /**
- * 悬浮层玻璃：模糊 + 主题自适应半透明底色 + squircle + hairline 亮边 + 顶部微高光。
+ * 悬浮层玻璃：模糊 + 主题自适应半透明底色 + squircle + 单层 1dp hairline 渐变亮边。
+ * （B2-4 去重：原实现同时叠 .border(hairlineBrush) 与 .edgeHighlight 两条 1dp 轮廓描边，
+ *   同一 top edge 上两层亮色叠加容易显粗；现收敛为单层 1dp 渐变 hairline 描边。）
  *
  * 浅色主题的特殊性：深底玻璃靠亮色光晕成立，而浅底玻璃下压的是深色文字——
  * 若 alpha 只有 0.68~0.76，黑字穿透后与顶栏标题叠读。因此浅色把底色 alpha 提到 0.88/0.80，
@@ -73,7 +75,6 @@ fun Modifier.glassSurface(
         this
             .background(fallbackColor, shape)
             .border(1.dp, hairlineBrush(), shape)
-            .edgeHighlight(shape, alpha = 0.08f)
     } else {
         val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
         val blurRadius: Dp
@@ -95,6 +96,5 @@ fun Modifier.glassSurface(
                 blurRadiusDp = blurRadius
             )
             .border(1.dp, hairlineBrush(), shape)
-            .edgeHighlight(shape, alpha = 0.09f)
     }
 }

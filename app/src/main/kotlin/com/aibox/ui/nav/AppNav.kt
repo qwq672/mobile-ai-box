@@ -681,6 +681,15 @@ private fun MainNav() {
                                 restoreState = true
                             }
                             nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", 0L); it.set("sessionTick", System.currentTimeMillis()) }
+                        },
+                        onStartGroupChat = { groupId ->
+                            RoleplayLauncher.setPendingGroup(groupId)
+                            nav.navigate(Dest.Chat.route) {
+                                popUpTo(Dest.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                            nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", 0L); it.set("sessionTick", System.currentTimeMillis()) }
                         }
                     )
                 }
