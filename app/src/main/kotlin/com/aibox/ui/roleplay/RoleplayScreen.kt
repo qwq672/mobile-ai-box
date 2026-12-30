@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aibox.AIBoxApp
 import com.aibox.data.db.AppDatabase
 import com.aibox.data.db.CharacterEntity
+import com.aibox.data.db.MemoryEntryEntity
 import com.aibox.data.db.effectiveAvatarUri
 import com.aibox.data.repo.CloudModelProfile
 import com.aibox.ui.components.unified.AIBoxSheet
@@ -114,6 +115,8 @@ fun RoleplayScreen(
     var editorTarget by remember { mutableStateOf<CharacterEntity?>(null) }
     var detailTarget by remember { mutableStateOf<CharacterEntity?>(null) }
     var importOpen by remember { mutableStateOf(false) }
+    var loreOpen by remember { mutableStateOf(false) }
+    var loreFocusCharId by remember { mutableStateOf<Long?>(null) }
     var query by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
@@ -130,6 +133,14 @@ fun RoleplayScreen(
 
     if (importOpen) {
         CardImportPage(onBack = { importOpen = false })
+        return
+    }
+    if (loreOpen) {
+        LorebookManagerPage(
+            characters = characters,
+            initialCharacterId = loreFocusCharId,
+            onBack = { loreOpen = false }
+        )
         return
     }
     editorTarget?.let { target ->
@@ -159,6 +170,11 @@ fun RoleplayScreen(
             loreCount = allLore.count { it.characterId == c.id },
             cloudProfiles = cloudProfiles,
             onDismiss = { detailTarget = null },
+            onOpenLore = { cid ->
+                detailTarget = null
+                loreFocusCharId = cid
+                loreOpen = true
+            },
             onStartChat = {
                 detailTarget = null
                 onStartChat(c.id, effectivePersonaId)
@@ -188,6 +204,9 @@ fun RoleplayScreen(
                     Text("角色扮演", fontWeight = FontWeight.SemiBold)
                     Text("${characters.size} 位角色 · 立绘与设定各自独立", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            },
+            actions = {
+                TextButton(onClick = { loreFocusCharId = null; loreOpen = true }) { Text("世界书", fontSize = 13.sp) }
             }
         )
 
@@ -341,9 +360,19 @@ private fun CharacterPreviewSheet(
     loreCount: Int,
     cloudProfiles: List<CloudModelProfile>,
     onDismiss: () -> Unit,
+    onOpenLore: (Long) -> Unit,
     onStartChat: () -> Unit,
     onEdit: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val memDao = remember { AppDatabase.get(context).memoryEntryDao() }
+    val memFlow = remember(character.id) { memDao.observeForCharacter(character.id) }
+    val memItems by memFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var newMemText by remember(character.id) { mutableStateOf("") }
+    var editingMemId by remember(character.id) { mutableStateOf<Long?>(null) }
+    var editingMemText by remember(character.id) { mutableStateOf("") }
+
     AIBoxSheet(onDismiss = onDismiss, title = character.name) {
         Column(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
@@ -370,6 +399,90 @@ private fun CharacterPreviewSheet(
                 Text("世界观", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(character.worldview, fontSize = 12.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+
+            OutlinedButton(onClick = { onOpenLore(character.id) }, modifier = Modifier.fillMaxWidth()) {
+                Text("管理世界书（专属 $loreCount 条 / 全局也可共享）", fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text("角色专属记忆（L2 · 只注入这个角色，与总记忆互不污染）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (memItems.isEmpty()) {
+                Text("还没有专属记忆。可以在这里手动记录你们之间发生过的事。", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            memItems.forEach { m ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (editingMemId == m.id) {
+                            OutlinedTextField(
+                                value = editingMemText,
+                                onValueChange = { editingMemText = it },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    scope.launch { memDao.upsert(m.copy(content = editingMemText.trim(), updatedAt = System.currentTimeMillis())) }
+                                    editingMemId = null
+                                }) { Text("保存修改", fontSize = 12.sp) }
+                                TextButton(onClick = { editingMemId = null }) { Text("取消", fontSize = 12.sp) }
+                            }
+                        } else {
+                            Text(
+                                m.content,
+                                fontSize = 12.5.sp, lineHeight = 18.sp,
+                                color = if (m.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable { editingMemId = m.id; editingMemText = m.content }
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(m.category.ifBlank { "记忆" } + if (m.pinned) " · 置顶" else "", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { scope.launch { memDao.upsert(m.copy(pinned = !m.pinned, updatedAt = System.currentTimeMillis())) } }) {
+                                Text(if (m.pinned) "取消置顶" else "置顶", fontSize = 11.sp)
+                            }
+                            Switch(checked = m.enabled, onCheckedChange = { v -> scope.launch { memDao.upsert(m.copy(enabled = v, updatedAt = System.currentTimeMillis())) } })
+                            IconButton(onClick = { scope.launch { memDao.delete(m) } }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "删除专属记忆", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = newMemText,
+                onValueChange = { newMemText = it },
+                placeholder = { Text("添加一条角色专属记忆…", fontSize = 12.sp) },
+                minLines = 1, maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        if (newMemText.isBlank()) return@OutlinedButton
+                        val txt = newMemText.trim()
+                        scope.launch {
+                            memDao.upsert(
+                                MemoryEntryEntity(
+                                    scope = "CHARACTER",
+                                    characterId = character.id,
+                                    category = "专属记忆",
+                                    content = txt,
+                                    pinned = true,
+                                    enabled = true,
+                                    sourceLabel = "角色记忆页手动添加"
+                                )
+                            )
+                            newMemText = ""
+                        }
+                    },
+                    enabled = newMemText.isNotBlank()
+                ) { Text("添加专属记忆", fontSize = 12.sp) }
+            }
+
             Spacer(Modifier.height(4.dp))
         }
         Row(modifier = Modifier.fillMaxWidth().navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

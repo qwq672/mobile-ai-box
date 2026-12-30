@@ -29,6 +29,9 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aibox.AIBoxApp
 import com.aibox.data.db.CharacterEntity
 import com.aibox.domain.roleplay.ChubOnlineClient
@@ -121,7 +125,11 @@ fun CardImportPage(
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<ChubOnlineClient.OnlineCardSummary>>(emptyList()) }
-    var importedPaths by remember { mutableStateOf(setOf<String>()) }
+    val importPrefs = remember { context.getSharedPreferences("rp_chub_imports", android.content.Context.MODE_PRIVATE) }
+    var importedPaths by remember { mutableStateOf(importPrefs.getStringSet("fullPaths", emptySet()).orEmpty().toSet()) }
+    var page by remember { mutableStateOf(1) }
+    var hasMore by remember { mutableStateOf(false) }
+    var selectedTag by remember { mutableStateOf<String?>(null) }
     var importingKey by remember { mutableStateOf<String?>(null) }
     var linkInput by remember { mutableStateOf("") }
     var parsingLink by remember { mutableStateOf(false) }
@@ -134,14 +142,18 @@ fun CardImportPage(
         apiBase = runCatching { settings.chubApiBase.first() }.getOrDefault("https://api.chub.ai")
     }
 
-    fun doSearch() {
+    fun doSearch(reset: Boolean = true) {
         if (query.isBlank() || searching) return
+        val targetPage = if (reset) 1 else page + 1
         searching = true
         statusMsg = null
+        if (reset) selectedTag = null
         scope.launch {
-            client.search(query, apiBase = apiBase).onSuccess {
-                results = it
-                if (it.isEmpty()) {
+            client.search(query, page = targetPage, first = 20, apiBase = apiBase).onSuccess { list ->
+                page = targetPage
+                hasMore = list.size >= 20
+                results = if (reset) list else (results + list).distinctBy { it.fullPath }
+                if (results.isEmpty()) {
                     statusIsError = false
                     statusMsg = "没有找到匹配的角色卡，换个关键词试试（默认仅搜索 SFW 公开卡）。"
                 }
@@ -151,6 +163,13 @@ fun CardImportPage(
             }
             searching = false
         }
+    }
+
+    fun markImportedPath(fullPath: String) {
+        val next = HashSet(importPrefs.getStringSet("fullPaths", emptySet()).orEmpty())
+        next.add(fullPath)
+        importPrefs.edit().putStringSet("fullPaths", next).apply()
+        importedPaths = next.toSet()
     }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -250,7 +269,22 @@ fun CardImportPage(
             if (searching) {
                 item(key = "search_loading") { LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) }
             }
-            items(results, key = { it.fullPath }) { item ->
+            val tagOptions = results.flatMap { it.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(12).map { it.key }
+            if (tagOptions.isNotEmpty()) {
+                item(key = "tag_filter_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(selected = selectedTag == null, onClick = { selectedTag = null }, label = { Text("全部标签", fontSize = 11.sp) })
+                        tagOptions.forEach { tg ->
+                            FilterChip(selected = selectedTag == tg, onClick = { selectedTag = if (selectedTag == tg) null else tg }, label = { Text(tg, fontSize = 11.sp) })
+                        }
+                    }
+                }
+            }
+            val visibleResults = results.filter { selectedTag == null || selectedTag in it.tags }
+            items(visibleResults, key = { it.fullPath }) { item ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(12.dp))
@@ -270,16 +304,16 @@ fun CardImportPage(
                     }
                     val already = item.fullPath in importedPaths
                     OutlinedButton(
-                        enabled = !already && importingKey == null,
+                        enabled = importingKey == null,
                         onClick = {
                             importingKey = item.fullPath
                             statusMsg = null
                             scope.launch {
                                 client.importOnlineSummary(item, apiBase).onSuccess { dl ->
                                     runCatching { persistDownloaded(dl, item.tagline) }
-                                    importedPaths = importedPaths + item.fullPath
+                                    markImportedPath(item.fullPath)
                                     statusIsError = false
-                                    statusMsg = "已导入「${dl.card.name}」：立绘已自动设为封面与头像" + (if (dl.card.loreEntries.isNotEmpty()) "，并导入 ${dl.card.loreEntries.size} 条世界书" else "")
+                                    statusMsg = (if (already) "已再次导入一份「${dl.card.name}」" else "已导入「${dl.card.name}」：立绘已自动设为封面与头像") + (if (dl.card.loreEntries.isNotEmpty()) "，并导入 ${dl.card.loreEntries.size} 条世界书" else "")
                                 }.onFailure {
                                     statusIsError = true
                                     statusMsg = it.message ?: "导入失败"
@@ -287,7 +321,16 @@ fun CardImportPage(
                                 importingKey = null
                             }
                         }
-                    ) { Text(if (already) "已导入" else "导入") }
+                    ) { Text(if (already) "已导入·再导" else "导入", fontSize = 11.sp) }
+                }
+            }
+            if (hasMore) {
+                item(key = "load_more_row") {
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.Center) {
+                        OutlinedButton(onClick = { doSearch(reset = false) }, enabled = !searching) {
+                            Text(if (searching) "加载中…" else "加载更多（第 ${page + 1} 页）", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
