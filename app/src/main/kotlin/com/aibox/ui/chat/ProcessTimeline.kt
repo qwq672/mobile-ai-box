@@ -62,6 +62,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -302,7 +304,7 @@ private fun ProcessSummaryRow(
     ) {
         Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
             if (running) {
-                WarmPulseDots(reduceMotion = reduceMotion, color = MaterialTheme.colorScheme.primary)
+                WarmPulseDots(reduceMotion = reduceMotion, color = processWarmAccent())
             } else {
                 Icon(
                     painter = painterResource(id = if (title.startsWith("已思考")) R.drawable.ic_proc_clock else R.drawable.ic_proc_spark),
@@ -406,6 +408,13 @@ private fun ImageToolGallery(part: MsgPart, onOpenParams: () -> Unit) {
  * 每行外层 Column 用 drawBehind 按自身真实高度画分段竖线：图标处断开、展开正文左侧连续延伸。
  */
 @Composable
+private fun processWarmAccent(): Color {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val warm = if (isDark) Color(0xFFDC8D72) else Color(0xFFB4593F)
+    return lerp(MaterialTheme.colorScheme.primary, warm, 0.55f)
+}
+
+@Composable
 private fun ProcessRailTimeline(
     nodes: List<TimelineNode>,
     nodeExpanded: MutableMap<String, Boolean>,
@@ -417,7 +426,9 @@ private fun ProcessRailTimeline(
     onOpenSheet: (Int?) -> Unit
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    val railColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val railColor = (if (isDarkSurface) Color(0xFFDABCAE) else Color(0xFF694A3E)).copy(alpha = if (isDarkSurface) 0.25f else 0.26f)
+    val accent = processWarmAccent()
     val animMs = if (reduceMotion) 0 else 160
 
     Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
@@ -431,7 +442,7 @@ private fun ProcessRailTimeline(
                     .drawBehind {
                         val x = 11.dp.toPx()
                         val sw = 1.dp.toPx()
-                        val cy = 21.dp.toPx()
+                        val cy = 20.dp.toPx()
                         val half = (if (node.isThink) 4.dp else 8.dp).toPx()
                         if (!isFirst) {
                             drawLine(railColor, Offset(x, 0f), Offset(x, (cy - half).coerceAtLeast(0f)), sw)
@@ -451,7 +462,7 @@ private fun ProcessRailTimeline(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
+                            .heightIn(min = 40.dp)
                             .clickable { nodeExpanded[node.key] = !nOpen },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -460,14 +471,14 @@ private fun ProcessRailTimeline(
                                 Modifier
                                     .size(if (nodeStreaming) 5.dp else 4.dp)
                                     .clip(CircleShape)
-                                    .background(if (nodeStreaming) MaterialTheme.colorScheme.primary else dim.copy(alpha = 0.5f))
+                                    .background(if (nodeStreaming) accent else dim.copy(alpha = 0.5f))
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             if (nodeStreaming) "正在思考…" else "思考过程",
                             fontSize = 12.8.sp,
-                            color = if (nodeStreaming) MaterialTheme.colorScheme.primary else dim.copy(alpha = 0.95f),
+                            color = if (nodeStreaming) accent else dim.copy(alpha = 0.95f),
                             maxLines = 1
                         )
                         if (node.entries.size > 1) {
@@ -487,7 +498,7 @@ private fun ProcessRailTimeline(
                         enter = expandVertically(animationSpec = tween(animMs)) + fadeIn(animationSpec = tween(animMs)),
                         exit = shrinkVertically(animationSpec = tween(animMs)) + fadeOut(animationSpec = tween(animMs))
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(start = 30.dp, end = 4.dp, bottom = 10.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 4.dp, bottom = 10.dp)) {
                             val openAll = fullThinkOpen[node.key] == true
                             val tooLong = text.length > 320
                             val clamped = tooLong && !openAll
@@ -527,7 +538,7 @@ private fun ProcessRailTimeline(
                                     Text(
                                         if (openAll) "收起思考正文" else "展开这段思考全文",
                                         fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = accent,
                                         modifier = Modifier.clickable { fullThinkOpen[node.key] = !openAll }.padding(vertical = 6.dp)
                                     )
                                     Text(
@@ -551,7 +562,7 @@ private fun ProcessRailTimeline(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
+                            .heightIn(min = 40.dp)
                             .clickable { nodeExpanded[node.key] = !effectiveOpen },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -561,13 +572,13 @@ private fun ProcessRailTimeline(
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
                                 tint = when {
-                                    part.running -> MaterialTheme.colorScheme.primary
+                                    part.running -> accent
                                     !part.success && !part.stopped -> Colors.error
                                     else -> dim.copy(alpha = 0.8f)
                                 }
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             if (part.running) "正在$verb" else verb,
                             fontSize = 12.8.sp,
@@ -594,7 +605,7 @@ private fun ProcessRailTimeline(
                             part.running -> CircularProgressIndicator(
                                 modifier = Modifier.size(12.dp),
                                 strokeWidth = 1.2.dp,
-                                color = MaterialTheme.colorScheme.primary
+                                color = accent
                             )
                             part.stopped -> Text("已停止", fontSize = 11.5.sp, color = dim, maxLines = 1)
                             !part.success -> Text("失败", fontSize = 11.5.sp, color = Colors.error, maxLines = 1)
@@ -615,7 +626,7 @@ private fun ProcessRailTimeline(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(start = 30.dp, end = 4.dp, bottom = 10.dp),
+                                .padding(start = 28.dp, end = 4.dp, bottom = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (part.hits.isNotEmpty() && !part.running) {
@@ -638,7 +649,7 @@ private fun ProcessRailTimeline(
                 .clickable { onOpenSheet(null) },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Spacer(Modifier.width(30.dp))
+            Spacer(Modifier.width(28.dp))
             Text("完整过程详情", fontSize = 11.8.sp, color = dim.copy(alpha = 0.78f))
             Spacer(Modifier.width(3.dp))
             Icon(
