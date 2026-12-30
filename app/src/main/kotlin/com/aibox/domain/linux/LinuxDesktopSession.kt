@@ -99,12 +99,22 @@ class LinuxDesktopSession(
             )
 
             val script = buildDesktopScript(webPort, vncPort, password)
-            val scriptFile = File(runtime.rootfsDir(targetDistro), "tmp/aibox-desktop.sh")
+            val tmpDir = File(runtime.rootfsDir(targetDistro), "tmp")
+            val scriptFile = File(tmpDir, "aibox-desktop.sh")
             try {
-                scriptFile.parentFile?.mkdirs()
+                tmpDir.mkdirs()
+                // 确保 tmp 目录可写（历史版本可能被改成异常权限）
+                runCatching { android.system.Os.chmod(tmpDir.absolutePath, 0x3ff) } // 0777
+                // 历史 bug：曾把十六进制 0x755 当八进制 0755 传给 chmod，实际模式是 03525（属主无写权限），
+                // 第二次启动 writeText 就会 EACCES。这里先恢复写权限并清掉旧文件再重写。
+                if (scriptFile.exists()) {
+                    runCatching { android.system.Os.chmod(scriptFile.absolutePath, 0x1a4) } // 0644
+                    runCatching { scriptFile.setWritable(true) }
+                    runCatching { scriptFile.delete() }
+                }
                 scriptFile.writeText(script)
                 scriptFile.setExecutable(true, false)
-                runCatching { android.system.Os.chmod(scriptFile.absolutePath, 0x755) }
+                runCatching { android.system.Os.chmod(scriptFile.absolutePath, 0x1ed) } // 0755
 
                 val proc = runtime.startBackgroundProcess(targetDistro, "sh /tmp/aibox-desktop.sh")
                 process = proc

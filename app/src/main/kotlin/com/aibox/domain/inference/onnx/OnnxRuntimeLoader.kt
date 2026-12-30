@@ -15,9 +15,14 @@ import java.nio.LongBuffer
  *
  * 不依赖编译期 onnxruntime AAR 或 sherpa AAR：
  * - 运行库目录来自 [com.aibox.domain.inference.runtime.RuntimePackageManager] 安装的 onnx 包
- *   （内含官方 AAR 解出的 arm64 libonnxruntime.so、libonnxruntime4j_jni.so 与 onnxruntime-classes.jar）。
- * - 通过 DexClassLoader（librarySearchPath 指向该私有目录）加载官方 Java 类，
- *   使 System.loadLibrary("onnxruntime4j_jni") 在同一类加载器命名空间内解析依赖，且 JNI_OnLoad 的 FindClass 类加载器正确。
+ *   （内含官方 AAR 解出的 arm64 libonnxruntime.so 与 libonnxruntime4j_jni.so）。
+ * - Java 类用随 APK 内置的预编译 DEX 容器（官方 classes.jar 经 d8 转成 classes.dex 再打包），
+ *   释放到私有目录并设为只读后交给 DexClassLoader：
+ *   1) 官方 AAR 的 classes.jar 是 JVM .class 字节码，不是 DEX，DexClassLoader 无法直接加载；
+ *   2) Android 14+（targetSdk 34）禁止 DexClassLoader 加载可写 dex 文件，
+ *      否则直接抛 "Writable dex file ... is not allowed"。
+ * - librarySearchPath 指向运行库私有目录，使 System.loadLibrary("onnxruntime4j_jni")
+ *   在同一类加载器命名空间内解析依赖，且 JNI_OnLoad 的 FindClass 类加载器正确。
  * - 全程反射调用，签名已对照官方 onnxruntime-android 1.32.0 字节码核对。
  */
 class OnnxRuntimeLoader private constructor(
@@ -57,8 +62,9 @@ class OnnxRuntimeLoader private constructor(
     }
 
     private inner class LoaderRefs {
+        val dexJar: File = materializeReadOnlyDexJar()
         val loader: DexClassLoader = DexClassLoader(
-            File(runtimeDir, JAR_NAME).absolutePath,
+            dexJar.absolutePath,
             File(appContext.codeCacheDir, "onnx_oat").apply { mkdirs() }.absolutePath,
             runtimeDir.absolutePath,
             appContext.classLoader
@@ -82,12 +88,36 @@ class OnnxRuntimeLoader private constructor(
     private val refs: LoaderRefs by lazy { LoaderRefs() }
 
     val isReady: Boolean
-        get() = File(runtimeDir, JAR_NAME).isFile && File(runtimeDir, MAIN_SO).isFile
+        get() = File(runtimeDir, MAIN_SO).isFile && File(runtimeDir, JNI_SO).isFile
+
+    /** 把内置 DEX 容器释放到运行库私有目录并强制只读（Android 14+ 的硬性要求）。 */
+    private fun materializeReadOnlyDexJar(): File {
+        val bytes = appContext.assets.open(CLASSES_ASSET).use { it.readBytes() }
+        val dest = File(runtimeDir, DEX_JAR_NAME)
+        val needWrite = !dest.isFile || dest.length() != bytes.size.toLong() || dest.canWrite()
+        if (needWrite) {
+            // 只读文件不能直接覆盖写：先删掉再重新落盘（目录可写时允许删除只读文件）
+            if (dest.exists() && !dest.delete()) {
+                throw IllegalStateException("无法更新 ONNX 类容器（删除旧文件失败）：${dest.absolutePath}")
+            }
+            dest.outputStream().use { it.write(bytes) }
+        }
+        // 无论新旧都确保只读：Android 14+ DexClassLoader 遇到可写 dex 会抛 SecurityException
+        runCatching { android.system.Os.chmod(dest.absolutePath, 0x124) } // 0444
+            .onFailure { dest.setReadOnly() }
+        if (dest.canWrite()) {
+            // 某些异常文件系统 chmod 不生效，明确报错而不是让 DexClassLoader 抛晦涩异常
+            throw IllegalStateException("无法把 ONNX DEX 容器设为只读：${dest.absolutePath}")
+        }
+        return dest
+    }
 
     fun runtimeInfo(): String {
         ensureReady()
+        // 先取 refs：类加载失败必须直接暴露，不能塞进 runCatching 被伪装成"(版本未知)"
+        val r = refs
         val version = runCatching {
-            refs.envObj.javaClass.getMethod("getVersion").invoke(refs.envObj) as? String
+            r.envObj.javaClass.getMethod("getVersion").invoke(r.envObj) as? String
         }.getOrNull().orEmpty()
         return "ONNX Runtime ${version.ifBlank { "(版本未知)" }} · 动态加载自 ${runtimeDir.name}"
     }
@@ -228,7 +258,7 @@ class OnnxRuntimeLoader private constructor(
     private fun ensureReady() {
         if (!isReady) {
             throw IllegalStateException(
-                "ONNX Runtime 未完整安装：需要 $JAR_NAME 与 $MAIN_SO（请先在「推理框架与运行库」下载官方 AAR 并安装）"
+                "ONNX Runtime 未完整安装：需要 $MAIN_SO 与 $JNI_SO（请先在「推理框架与运行库」下载官方 AAR 并安装）"
             )
         }
     }
@@ -248,7 +278,10 @@ class OnnxRuntimeLoader private constructor(
     }
 
     companion object {
-        const val JAR_NAME = "onnxruntime-classes.jar"
+        /** 随 APK 内置的预编译 DEX 容器（官方 classes.jar 经 d8 转换：classes.dex 打包成 jar）。 */
+        const val CLASSES_ASSET = "onnx/onnxruntime-classes.dex.jar"
+        /** 释放到运行库目录后的文件名（只读）。 */
+        const val DEX_JAR_NAME = "onnxruntime-classes.dex.jar"
         const val MAIN_SO = "libonnxruntime.so"
         const val JNI_SO = "libonnxruntime4j_jni.so"
 
@@ -258,14 +291,14 @@ class OnnxRuntimeLoader private constructor(
         fun installedRuntimeDir(context: Context): File? {
             val d = com.aibox.domain.inference.runtime.RuntimePackageManager(context.applicationContext)
                 .installedDir("onnx") ?: return null
-            return if (File(d, JAR_NAME).isFile) d else null
+            return if (File(d, MAIN_SO).isFile) d else null
         }
 
         @Throws(IllegalStateException::class)
         fun get(context: Context): OnnxRuntimeLoader {
             val dir = installedRuntimeDir(context)
-                ?: throw IllegalStateException("尚未安装带 Java 类的 ONNX Runtime AAR（请在「推理框架与运行库」页下载官方 ONNX Runtime AAR）")
-            val key = dir.absolutePath + ":" + File(dir, JAR_NAME).lastModified()
+                ?: throw IllegalStateException("尚未安装 ONNX Runtime 运行库（请在「推理框架与运行库」页下载官方 ONNX Runtime AAR）")
+            val key = dir.absolutePath + ":" + File(dir, "manifest.json").lastModified()
             return synchronized(cacheLock) {
                 cache[key]?.let { return it }
                 val loader = OnnxRuntimeLoader(context.applicationContext, dir)

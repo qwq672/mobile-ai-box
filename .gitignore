@@ -99,5 +99,8 @@ skills/
 # Built-in proot shared library assets (loaded from filesDir for LD_LIBRARY_PATH; proot executables live in jniLibs)
 !app/src/main/assets/linux/libandroid-shmem.so
 
+# 内置 ONNX Runtime Java 类的预编译 DEX 容器（官方 AAR classes.jar 经 d8 转换，~66KB）
+!app/src/main/assets/onnx/onnxruntime-classes.dex.jar
+
 # proot build scratch
 tools/proot/.work/

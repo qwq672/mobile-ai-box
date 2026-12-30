@@ -60,7 +60,7 @@ import kotlinx.coroutines.withContext
  * ONNX 语音实验室（ASR / TTS / VAD 按需运行库的地基验证页）。
  *
  * 已落地能力：
- * - 按需安装的 libonnxruntime.so + onnxruntime-classes.jar 动态类加载与真实会话创建；
+ * - 按需安装的 libonnxruntime.so + 内置预编译 DEX 类容器动态类加载与真实会话创建；
  * - 任意 .onnx 文件 / 整个模型文件夹导入与真实输入输出签名读取；
  * - 内置 Silero VAD 麦克风端到端推理测试（同时作为后续本地 ASR 与「电话」语音通道的前端）。
  */
@@ -95,10 +95,12 @@ fun OnnxLabScreen(onBack: () -> Unit, onOpenFrameworks: () -> Unit) {
             runCatching { store.ensureBuiltinSilero() }
             models = store.listModels()
             val info = pkgMgr.installedInfo("onnx")
-            val jarOk = info != null && java.io.File(info.dir, OnnxRuntimeLoader.JAR_NAME).isFile
+            val soOk = info != null &&
+                java.io.File(info.dir, OnnxRuntimeLoader.MAIN_SO).isFile &&
+                java.io.File(info.dir, OnnxRuntimeLoader.JNI_SO).isFile
             ortStatus = when {
                 info == null -> "未安装按需 ONNX Runtime 运行库（请在下方前往下载官方 AAR）"
-                !jarOk -> "已安装目录缺少 onnxruntime-classes.jar（请改用官方 AAR 包安装）"
+                !soOk -> "已安装目录缺少 libonnxruntime.so / libonnxruntime4j_jni.so（请重新下载或改用官方 AAR 包安装）"
                 else -> "运行库已安装：${info.versionLabel} · ${info.files.size} 个 .so · ${info.totalBytes / (1024 * 1024)} MB"
             }
         }

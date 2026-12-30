@@ -205,10 +205,9 @@ class RuntimePackageManager(private val context: Context) {
                                     dst.setReadable(true, false)
                                     extracted.add(dst)
                                 }
-                            } else if (frameworkId == "onnx" && name == "classes.jar") {
-                                val jarOut = File(staging, "onnxruntime-classes.jar")
-                                zf.getInputStream(e).use { inp -> jarOut.outputStream().use { out -> inp.copyTo(out, 65536) } }
                             }
+                            // 官方 AAR 的 classes.jar 是 JVM .class 字节码，DexClassLoader 无法直接加载；
+                            // Java 类改由 APK 内置预编译 DEX（OnnxRuntimeLoader.CLASSES_ASSET）提供，这里不再抽取。
                         }
                     }
                     if (extracted.isEmpty()) {
@@ -218,7 +217,7 @@ class RuntimePackageManager(private val context: Context) {
                 else -> throw IOException("文件既不是 ELF .so，也不是 zip/aar 压缩包")
             }
 
-            val totalBytes = extracted.sumOf { it.length() } + File(staging, "onnxruntime-classes.jar").let { if (it.exists()) it.length() else 0L }
+            val totalBytes = extracted.sumOf { it.length() }
             val mainSo = extracted.firstOrNull { it.name == "libonnxruntime.so" } ?: extracted.first()
             val mainSha = sha256OfFile(mainSo)
             val now = System.currentTimeMillis()
