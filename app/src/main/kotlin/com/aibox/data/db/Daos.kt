@@ -41,6 +41,9 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE id = :id")
     suspend fun getById(id: Long): SessionEntity?
 
+    @Query("SELECT * FROM sessions WHERE groupId = :groupId ORDER BY lastUsedAt DESC LIMIT 1")
+    suspend fun getLatestForGroup(groupId: Long): SessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(s: SessionEntity): Long
 
@@ -208,4 +211,20 @@ interface LoreEntryDao {
 
     @Query("DELETE FROM lore_entries WHERE characterId = :characterId")
     suspend fun deleteForCharacter(characterId: Long)
+}
+
+
+@Dao
+interface RoleplayGroupDao {
+    @Query("SELECT * FROM roleplay_groups ORDER BY lastUsedAt DESC, createdAt DESC")
+    fun observeAll(): Flow<List<RoleplayGroupEntity>>
+
+    @Query("SELECT * FROM roleplay_groups WHERE id = :id")
+    suspend fun getById(id: Long): RoleplayGroupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(g: RoleplayGroupEntity): Long
+
+    @Delete
+    suspend fun delete(g: RoleplayGroupEntity)
 }

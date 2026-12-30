@@ -13,8 +13,23 @@ object RoleplayLauncher {
     private var pending: Pair<Long, Long>? = null
 
     /** characterId = 0 表示“明确要一个普通对话”（用于从主页/抽屉进入聊天时复位）。 */
+    @Volatile
+    private var pendingGroup: Long? = null
+
     fun setPending(characterId: Long, personaId: Long) {
+        pendingGroup = null
         pending = characterId to personaId
+    }
+
+    fun setPendingGroup(groupId: Long) {
+        pending = null
+        pendingGroup = groupId
+    }
+
+    fun consumeGroup(): Long? {
+        val g = pendingGroup
+        pendingGroup = null
+        return g
     }
 
     /** 取走并清空待启动请求；null 表示没有显式请求。 */

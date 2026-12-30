@@ -101,6 +101,12 @@ class RoleplayRepository(context: Context) {
         return newId
     }
 
+    // ---- Groups（AI 群聊） ----
+    fun observeGroups(): Flow<List<com.aibox.data.db.RoleplayGroupEntity>> = db.roleplayGroupDao().observeAll()
+    suspend fun getGroup(id: Long): com.aibox.data.db.RoleplayGroupEntity? = db.roleplayGroupDao().getById(id)
+    suspend fun upsertGroup(g: com.aibox.data.db.RoleplayGroupEntity): Long = db.roleplayGroupDao().upsert(g)
+    suspend fun deleteGroup(g: com.aibox.data.db.RoleplayGroupEntity) = db.roleplayGroupDao().delete(g)
+
     // ---- 初始化 ----
 
     /**
