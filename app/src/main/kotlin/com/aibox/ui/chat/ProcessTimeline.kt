@@ -89,7 +89,8 @@ import kotlinx.coroutines.delay
 private data class TimelineNode(
     val key: String,
     val isThink: Boolean,
-    val entries: List<Pair<Int, MsgPart>>
+    val entries: List<Pair<Int, MsgPart>>,
+    val isNarration: Boolean = false
 )
 
 private fun cleanThinkText(raw: String): String =
@@ -183,6 +184,8 @@ internal fun ProcessTimelineBlock(
                 }
             } else if (p.kind == MsgPart.KIND_TOOL) {
                 out.add(TimelineNode("tool_$idx", false, listOf(entry)))
+            } else if (p.kind == MsgPart.KIND_TEXT) {
+                out.add(TimelineNode("narr_$idx", false, listOf(entry), isNarration = true))
             }
         }
         out
@@ -443,7 +446,7 @@ private fun ProcessRailTimeline(
                         val x = 11.dp.toPx()
                         val sw = 1.dp.toPx()
                         val cy = 20.dp.toPx()
-                        val half = (if (node.isThink) 4.dp else 8.dp).toPx()
+                        val half = (if (node.isNarration) 5.dp else if (node.isThink) 4.dp else 8.dp).toPx()
                         if (!isFirst) {
                             drawLine(railColor, Offset(x, 0f), Offset(x, (cy - half).coerceAtLeast(0f)), sw)
                         }
@@ -452,7 +455,36 @@ private fun ProcessRailTimeline(
                         }
                     }
             ) {
-                if (node.isThink) {
+                if (node.isNarration) {
+                    val part = node.entries.first().second
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .size(width = 6.dp, height = 1.5.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(dim.copy(alpha = 0.75f))
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.weight(1f)) {
+                            MarkdownText(
+                                text = part.text,
+                                color = dim,
+                                baseFontSize = 12,
+                                lineHeight = 18,
+                                choicesEnabled = false,
+                                showCaret = false
+                            )
+                        }
+                    }
+                } else if (node.isThink) {
                     val firstPart = node.entries.first().second
                     val lastEntry = node.entries.last()
                     val text = remember(node.entries) {

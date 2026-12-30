@@ -84,6 +84,7 @@ class SettingsRepository(private val context: Context) {
         // 聊天消息呈现：true = 文档流（助手无气泡），false = 双方气泡
         val CHAT_DOC_STYLE  = booleanPreferencesKey("chat_doc_style")
         val PROCESS_DISPLAY_MODE = stringPreferencesKey("process_display_mode")
+        val PROCESS_NARRATION_GROUP = booleanPreferencesKey("process_narration_group")
         // 输入框回车行为：true = 回车发送，false = 回车换行（默认）
         val ENTER_TO_SEND   = booleanPreferencesKey("enter_to_send")
         // 云端模型（OpenAI 兼容协议）
@@ -177,6 +178,9 @@ class SettingsRepository(private val context: Context) {
     /** 思考与工具过程显示策略："auto"（完成后收起）/ "expanded"（保持展开）/ "minimal"（仅显示结果）。 */
     val processDisplayMode: Flow<String> = context.dataStore.data.map {
         (it[Keys.PROCESS_DISPLAY_MODE] ?: "auto").let { m -> if (m in setOf("auto", "expanded", "minimal")) m else "auto" } }
+
+    /** 短碎话归入过程导轨（singleBlock narration）：默认关，保持过渡碎话留在正文流。 */
+    val processNarrationGroup: Flow<Boolean> = context.dataStore.data.map { it[Keys.PROCESS_NARRATION_GROUP] ?: false }
 
 
     /** 输入框回车行为：true = 回车发送，false = 回车换行（默认，发送走按钮）。 */
@@ -401,6 +405,9 @@ class SettingsRepository(private val context: Context) {
     suspend fun setProcessDisplayMode(mode: String) =
         context.dataStore.edit { it[Keys.PROCESS_DISPLAY_MODE] = if (mode in setOf("auto", "expanded", "minimal")) mode else "auto" }
 
+    suspend fun setProcessNarrationGroup(on: Boolean) =
+        context.dataStore.edit { it[Keys.PROCESS_NARRATION_GROUP] = on }
+
     suspend fun setEnterToSend(on: Boolean) =
         context.dataStore.edit { it[Keys.ENTER_TO_SEND] = on }
 
@@ -558,7 +565,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun resetAppearance() = context.dataStore.edit { p ->
         listOf(
             Keys.DYNAMIC_COLOR, Keys.DARK_THEME, Keys.NEUTRAL_THEME, Keys.ACCENT_COLOR,
-            Keys.CORNER_SCALE, Keys.CHAT_DOC_STYLE, Keys.PROCESS_DISPLAY_MODE, Keys.COLOR_MODE, Keys.FONT_STYLE
+            Keys.CORNER_SCALE, Keys.CHAT_DOC_STYLE, Keys.PROCESS_DISPLAY_MODE, Keys.PROCESS_NARRATION_GROUP, Keys.COLOR_MODE, Keys.FONT_STYLE
         ).forEach { p.remove(it) }
         LogSystem.info("aibox.settings", "resetAppearance done")
     }
