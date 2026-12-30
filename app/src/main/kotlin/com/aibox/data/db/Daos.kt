@@ -179,6 +179,9 @@ interface MemoryEntryDao {
     @Query("SELECT * FROM memory_entries WHERE scope = 'CHARACTER' AND characterId = :characterId ORDER BY pinned DESC, updatedAt DESC")
     fun observeForCharacter(characterId: Long): Flow<List<MemoryEntryEntity>>
 
+    @Query("SELECT * FROM memory_entries WHERE scope = 'CHARACTER' AND characterId = :characterId AND enabled = 1 ORDER BY pinned DESC, updatedAt DESC")
+    suspend fun getEnabledCharacterMemories(characterId: Long): List<MemoryEntryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(e: MemoryEntryEntity): Long
 

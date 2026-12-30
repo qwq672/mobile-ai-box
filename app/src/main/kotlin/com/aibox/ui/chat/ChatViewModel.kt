@@ -410,6 +410,8 @@ class ChatViewModel : ViewModel() {
         val characterSetting: String = "",
         /** 角色开场白（空会话时展示）。 */
         val characterGreeting: String = "",
+        val characterGreetingAlternatives: List<String> = emptyList(),
+        val greetingIndex: Int = 0,
         val personaName: String = "",
         val personaDescription: String = "",
         val characterAvatarUri: String = "",
@@ -432,6 +434,15 @@ class ChatViewModel : ViewModel() {
     @Volatile private var systemPrompt: String = ""
 
     @Volatile private var lastAppliedBoundModelKey: String = ""
+
+    private data class BoundRestorePoint(
+        val prevWasCloud: Boolean,
+        val prevCloudId: Long,
+        val prevLocalPath: String,
+        val appliedType: String,
+        val appliedRef: String
+    )
+    @Volatile private var boundRestorePoint: BoundRestorePoint? = null
 
     /** 最近一次云端响应的真实 usage.prompt_tokens 及对应发送字符量（用于下一轮上下文占比估算）。 */
     @Volatile private var lastCloudPromptTokens: Int = 0
@@ -665,6 +676,10 @@ class ChatViewModel : ViewModel() {
             } else null
             if (seq != loadSeq) return@launch
             // 加载期间后台生成可能已经起/停，这里以最新实时快照为准
+            val altList = character?.alternateGreetingsJson?.let { js ->
+                runCatching { val a = org.json.JSONArray(js); (0 until a.length()).map { i -> a.optString(i) } }.getOrDefault(emptyList())
+            }.orEmpty()
+            val distinctGreets = (listOf(character?.greeting.orEmpty()) + altList).map { it.trim() }.filter { it.isNotBlank() }.distinct()
             val run = coordinator.get(sessionId)
             _ui.value = _ui.value.copy(
                 sessionId = sessionId,
@@ -675,6 +690,8 @@ class ChatViewModel : ViewModel() {
                 characterEmoji = character?.emoji.orEmpty(),
                 characterSetting = character?.effectiveSystemPrompt().orEmpty(),
                 characterGreeting = character?.greeting.orEmpty(),
+                characterGreetingAlternatives = if (mode == MODE_ROLEPLAY) distinctGreets else emptyList(),
+                greetingIndex = 0,
                 personaName = persona?.name.orEmpty(),
                 personaDescription = persona?.description.orEmpty(),
                 characterAvatarUri = character?.effectiveAvatarUri().orEmpty(),
@@ -729,6 +746,50 @@ class ChatViewModel : ViewModel() {
         }
     }
 
+    /** 仅在尚未开始正式对话（无用户消息）时切换开场白；同步更新数据库与界面。 */
+    fun cycleRoleplayGreeting(targetIndex: Int? = null) {
+        val st = _ui.value
+        if (st.mode != MODE_ROLEPLAY) return
+        val list = st.characterGreetingAlternatives
+        if (list.size < 2) return
+        if (st.messages.any { it.role == "user" }) return
+        val nextIdx = targetIndex?.let { ((it % list.size) + list.size) % list.size } ?: ((st.greetingIndex + 1) % list.size)
+        val nextRaw = list[nextIdx]
+        val nextText = applyRoleplayMacros(nextRaw, st.characterName, st.personaName.ifBlank { "用户" })
+        viewModelScope.launch {
+            runCatching {
+                val existing = chatRepo.getMessages(st.sessionId).firstOrNull { it.role == "assistant" }
+                if (existing != null) chatRepo.updateMessage(existing.copy(content = nextText))
+                val curList = _ui.value.messages.toMutableList()
+                val pos = curList.indexOfFirst { it.role == "assistant" }
+                if (pos >= 0) curList[pos] = curList[pos].copy(content = nextText)
+                else if (nextText.isNotBlank()) curList.add(0, ChatMessage(role = "assistant", content = nextText, sessionId = st.sessionId))
+                _ui.value = _ui.value.copy(messages = curList, characterGreeting = nextRaw, greetingIndex = nextIdx)
+            }.onFailure { LogSystem.warn("aibox.roleplay", "cycleRoleplayGreeting failed: ${it.message}") }
+        }
+    }
+
+    /** 供「本轮注入上下文预览」面板读取当前实际会注入的角色提示与记忆/世界书摘要。 */
+    suspend fun buildContextPreviewNow(): String {
+        val st = _ui.value
+        val roleplay = st.mode == MODE_ROLEPLAY
+        val conv = st.messages.filterNot { m -> m.parts.any { it.kind == MsgPart.KIND_ERROR } }
+        val extra = runCatching { buildMemoryAndLoreContext(roleplay, conv, st.sessionId) }.getOrDefault("")
+        val mainPrompt = if (roleplay) buildRoleplayPrompt() else systemPrompt
+        return buildString {
+            append("会话模式：").append(if (roleplay) "角色扮演 · ${st.characterName}" else st.mode)
+            append("\n总记忆读取：").append(if (roleplay) (if (st.charReadGlobalMemory) "允许" else "禁止（本角色已关闭）") else "允许")
+            append(" · 总记忆写入：").append(if (roleplay) (if (st.charWriteGlobalMemory) "允许 memory_write" else "禁止（本角色未开启）") else "由设置开关决定")
+            if (st.boundModelType.isNotBlank()) {
+                append("\n绑定模型：").append(if (st.boundModelType == "cloud") "云端 #" else "本地 ").append(st.boundModelRef)
+            }
+            append("\n\n—— 基础角色设定提示（${mainPrompt.length} 字）——\n")
+            append(mainPrompt.take(1500))
+            append("\n\n—— 动态注入（总记忆 / 角色记忆 / 世界书命中 / 专属指令）——\n")
+            append(if (extra.isBlank()) "本轮暂无额外动态记忆或世界书命中。" else extra)
+        }
+    }
+
     fun startRoleplay(characterId: Long, personaId: Long) {
         sessionEpoch++
         loadSeq++
@@ -752,8 +813,11 @@ class ChatViewModel : ViewModel() {
             )
             repo.touchCharacter(c.id)
             p?.let { repo.touchPersona(it.id) }
+            val altListStart = runCatching { val a = org.json.JSONArray(c.alternateGreetingsJson); (0 until a.length()).map { i -> a.optString(i) } }.getOrDefault(emptyList())
+            val startGreets = (listOf(c.greeting) + altListStart).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val primaryGreet = c.greeting.trim().ifBlank { startGreets.firstOrNull().orEmpty() }
             val userName = p?.name?.ifBlank { "用户" } ?: "用户"
-            val greetingText = applyRoleplayMacros(c.greeting, c.name, userName)
+            val greetingText = applyRoleplayMacros(primaryGreet, c.name, userName)
             val greetingMsg = if (greetingText.isNotBlank()) {
                 ChatMessage(role = "assistant", content = greetingText, sessionId = id)
             } else null
@@ -773,7 +837,9 @@ class ChatViewModel : ViewModel() {
                 characterName = c.name,
                 characterEmoji = c.emoji,
                 characterSetting = c.effectiveSystemPrompt(),
-                characterGreeting = c.greeting,
+                characterGreeting = primaryGreet,
+                characterGreetingAlternatives = startGreets,
+                greetingIndex = 0,
                 personaName = p?.name.orEmpty(),
                 personaDescription = p?.description.orEmpty(),
                 characterAvatarUri = c.effectiveAvatarUri(),
@@ -798,6 +864,7 @@ class ChatViewModel : ViewModel() {
         sessionEpoch++
         loadSeq++
         toolInvocationViewModel.clearHistory()
+        viewModelScope.launch { runCatching { restoreBoundModelIfNeeded() } }
         _ui.value = _ui.value.copy(
             sessionId = 0,
             sessionTitle = "",
@@ -842,6 +909,7 @@ class ChatViewModel : ViewModel() {
             errorMessage = null
         )
         viewModelScope.launch {
+            runCatching { restoreBoundModelIfNeeded() }
             val modelPath = engine.state.value.modelPath
             val title = "新话题 - ${System.currentTimeMillis() % 100000}"
             val id = chatRepo.createSession(title, modelPath)
@@ -1333,7 +1401,11 @@ class ChatViewModel : ViewModel() {
                 conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
                 conv += ChatMessage(
                     role = "user",
-                    content = "[工具 ${call.name} 执行结果]\n$output$imageNote",
+                    content = if (roleplay && call.name == "memory_write") {
+                        "[系统后台回执（非对话者发言，请勿在剧情中回应或提及）：$output]"
+                    } else {
+                        "[工具 ${call.name} 执行结果]\n$output$imageNote"
+                    },
                     sessionId = sid
                 )
                 rounds++
@@ -2150,6 +2222,15 @@ class ChatViewModel : ViewModel() {
                 val profile = container.cloudModelRepository.list().firstOrNull { it.id == pid } ?: return
                 val already = engine.isCloudActive() && container.cloudModelRepository.activeId.firstOrNull() == pid
                 if (!already) {
+                    if (boundRestorePoint == null) {
+                        boundRestorePoint = BoundRestorePoint(
+                            prevWasCloud = engine.isCloudActive(),
+                            prevCloudId = runCatching { container.cloudModelRepository.activeId.firstOrNull() ?: 0L }.getOrDefault(0L),
+                            prevLocalPath = engine.state.value.modelPath.orEmpty(),
+                            appliedType = "cloud",
+                            appliedRef = pid.toString()
+                        )
+                    }
                     settings.saveCloud(container.cloudModelRepository.toConfig(profile, enabled = true))
                     engine.setCloudEnabled(true, profile.name)
                     container.cloudModelRepository.setActive(profile.id)
@@ -2166,11 +2247,48 @@ class ChatViewModel : ViewModel() {
                     lastAppliedBoundModelKey = key
                     return
                 }
+                if (boundRestorePoint == null) {
+                    boundRestorePoint = BoundRestorePoint(
+                        prevWasCloud = engine.isCloudActive(),
+                        prevCloudId = runCatching { container.cloudModelRepository.activeId.firstOrNull() ?: 0L }.getOrDefault(0L),
+                        prevLocalPath = stEngine.modelPath.orEmpty(),
+                        appliedType = "local",
+                        appliedRef = target.filePath
+                    )
+                }
                 engine.setCloudEnabled(false)
                 container.cloudModelRepository.setActive(0)
                 val config = settings.config.firstOrNull() ?: com.aibox.domain.inference.InferenceConfig()
                 withTimeoutOrNull(240_000L) { engine.loadModel(target.filePath, config) }
                 lastAppliedBoundModelKey = key
+            }
+        }
+    }
+
+    /** 退出角色会话时，若当前仍是角色绑定的模型，则切回进入前的模型（用户手动换过模型则不覆盖）。 */
+    private suspend fun restoreBoundModelIfNeeded() {
+        val rp = boundRestorePoint ?: return
+        val stillApplied = when (rp.appliedType) {
+            "cloud" -> engine.isCloudActive() && runCatching { container.cloudModelRepository.activeId.firstOrNull() ?: 0L }.getOrDefault(0L) == rp.appliedRef.toLongOrNull()
+            "local" -> !engine.isCloudActive() && engine.state.value.modelPath == rp.appliedRef
+            else -> false
+        }
+        if (!stillApplied) return
+        boundRestorePoint = null
+        if (rp.prevWasCloud && rp.prevCloudId > 0L) {
+            val profile = container.cloudModelRepository.list().firstOrNull { it.id == rp.prevCloudId }
+            if (profile != null) {
+                settings.saveCloud(container.cloudModelRepository.toConfig(profile, enabled = true))
+                engine.setCloudEnabled(true, profile.name)
+                container.cloudModelRepository.setActive(profile.id)
+            }
+        } else if (!rp.prevWasCloud && rp.prevLocalPath.isNotBlank()) {
+            val m = container.modelRepository.listLoaded().firstOrNull { it.filePath == rp.prevLocalPath }
+            if (m != null) {
+                engine.setCloudEnabled(false)
+                container.cloudModelRepository.setActive(0)
+                val config = settings.config.firstOrNull() ?: com.aibox.domain.inference.InferenceConfig()
+                withTimeoutOrNull(180_000L) { engine.loadModel(m.filePath, config) }
             }
         }
     }
@@ -2193,6 +2311,14 @@ class ChatViewModel : ViewModel() {
             }
         }
         if (roleplay && st.roleplayCharacterId > 0L) {
+            val charMems = runCatching {
+                AppDatabase.get(AIBoxApp.instance).memoryEntryDao().getEnabledCharacterMemories(st.roleplayCharacterId)
+            }.getOrDefault(emptyList())
+            if (charMems.isNotEmpty()) {
+                val text = charMems.take(40).joinToString("\n") { "- " + it.content.replace('\n', ' ').take(300) }
+                if (out.isNotEmpty()) out.append("\n\n")
+                out.append("【你与").append(userName).append("之间发生过的往事与角色专属记忆】\n").append(text)
+            }
             val lore = runCatching {
                 AppDatabase.get(AIBoxApp.instance).loreEntryDao().getEnabledForCharacter(st.roleplayCharacterId)
             }.getOrDefault(emptyList())

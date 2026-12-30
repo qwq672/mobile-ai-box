@@ -359,6 +359,7 @@ fun ChatScreen(
     var processDialog by remember { mutableStateOf(false) }
     var networkDialog by remember { mutableStateOf(false) }
     var roleplaySheetOpen by remember { mutableStateOf(false) }
+    var contextPreviewOpen by remember { mutableStateOf(false) }
     var skillSheetOpen by remember { mutableStateOf(false) }
     // 用户消息编辑：编辑前的内容会作为历史版本保留
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -700,6 +701,28 @@ fun ChatScreen(
                                 }
                             )
                             if (ui.mode == "ROLEPLAY") {
+                                DropdownMenuItem(
+                                    text = { Text("注入上下文预览") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        contextPreviewOpen = true
+                                    }
+                                )
+                                if (ui.characterGreetingAlternatives.size > 1 && ui.messages.none { it.role == "user" }) {
+                                    DropdownMenuItem(
+                                        text = { Text("换一条开场白（共 ${ui.characterGreetingAlternatives.size} 条）") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            vm.cycleRoleplayGreeting()
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("退出角色扮演") },
                                     leadingIcon = {
@@ -1353,6 +1376,23 @@ fun ChatScreen(
                     onOpenRoleplay()
                 }
             )
+            if (ui.characterGreetingAlternatives.size > 1) {
+                SheetActionRow(
+                    icon = Icons.Outlined.Edit,
+                    title = "换一条开场白",
+                    subtitle = if (ui.messages.any { it.role == "user" }) "已开始正式对话，为保证剧情连贯不再替换开场白" else "当前第 ${ui.greetingIndex + 1} / ${ui.characterGreetingAlternatives.size} 条，点击切换下一条",
+                    onClick = { vm.cycleRoleplayGreeting() }
+                )
+            }
+            SheetActionRow(
+                icon = Icons.Outlined.Info,
+                title = "本轮注入上下文预览",
+                subtitle = "查看本轮实际注入的角色设定、总记忆、角色记忆与世界书命中",
+                onClick = {
+                    roleplaySheetOpen = false
+                    contextPreviewOpen = true
+                }
+            )
             SheetActionRow(
                 icon = Icons.Outlined.Close,
                 title = "退出角色扮演",
@@ -1363,6 +1403,35 @@ fun ChatScreen(
                 }
             )
             Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (contextPreviewOpen) {
+        val context = LocalContext.current
+        var previewText by remember { mutableStateOf("正在读取本轮注入上下文…") }
+        androidx.compose.runtime.LaunchedEffect(contextPreviewOpen) {
+            previewText = vm.buildContextPreviewNow()
+        }
+        AIBoxSheet(onDismiss = { contextPreviewOpen = false }, title = "本轮注入上下文预览") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.OutlinedButton(onClick = {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("AIBox Context Preview", previewText))
+                        Toast.makeText(context, "已复制注入预览", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制全文", fontSize = 12.sp) }
+                    TextButton(onClick = { contextPreviewOpen = false }) { Text("关闭") }
+                }
+                Text(previewText, fontSize = 12.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
 
