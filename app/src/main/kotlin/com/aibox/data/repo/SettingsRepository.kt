@@ -48,6 +48,9 @@ class SettingsRepository(private val context: Context) {
         // "模型预加载" 开关归 OptimizationSettings.preloadModel 统一管理
         // 详见 docs/ARCHITECTURE.md §配置分层
         val SYSTEM_PROMPT   = stringPreferencesKey("system_prompt")
+        val DEFAULT_PERSONA_ID = longPreferencesKey("default_persona_id")
+        val ALLOW_GLOBAL_MEM_WRITE = booleanPreferencesKey("allow_global_memory_write")
+        val CHUB_API_BASE = stringPreferencesKey("chub_api_base")
         val DOWNLOAD_SOURCE = stringPreferencesKey("dl_source")
         // HF-Mirror.com 下载失败时回退到 hf-mirror.net
         val HF_MIRROR_FALLBACK = booleanPreferencesKey("hf_mirror_fallback")
@@ -184,6 +187,24 @@ class SettingsRepository(private val context: Context) {
 
     /** 云端模型首次建会话时自动生成标题。默认开启；失败降级，不覆盖用户已命名标题。 */
     val aiAutoTitle: Flow<Boolean> = context.dataStore.data.map { it[Keys.AI_AUTO_TITLE] ?: true }
+
+    /** 角色扮演默认「我的身份」id（0 = 未指定，取第一个身份）。 */
+    val defaultPersonaId: Flow<Long> = context.dataStore.data.map { it[Keys.DEFAULT_PERSONA_ID] ?: 0L }
+    suspend fun setDefaultPersonaId(id: Long) {
+        context.dataStore.edit { it[Keys.DEFAULT_PERSONA_ID] = id }
+    }
+
+    /** 普通助手 / Agent 是否允许自动写入总记忆（角色还需满足角色自身 writeGlobalMemory 开关）。 */
+    val allowGlobalMemoryWrite: Flow<Boolean> = context.dataStore.data.map { it[Keys.ALLOW_GLOBAL_MEM_WRITE] ?: true }
+    suspend fun setAllowGlobalMemoryWrite(on: Boolean) {
+        context.dataStore.edit { it[Keys.ALLOW_GLOBAL_MEM_WRITE] = on }
+    }
+
+    /** Chub API 基础地址（默认官方，允许用户自定义反代/镜像前缀）。 */
+    val chubApiBase: Flow<String> = context.dataStore.data.map { it[Keys.CHUB_API_BASE] ?: "https://api.chub.ai" }
+    suspend fun setChubApiBase(url: String) {
+        context.dataStore.edit { it[Keys.CHUB_API_BASE] = url.trim().trimEnd('/').ifBlank { "https://api.chub.ai" } }
+    }
 
     /** Material You 取色 */
     val dynamicColor: Flow<Boolean> = context.dataStore.data.map { it[Keys.DYNAMIC_COLOR] ?: true }

@@ -124,6 +124,7 @@ class ToolBootstrap(
         }
         // Agent 交互：让用户选择 / 补充回答
         okCount += safeRegister("UserChoiceTool") { registry.register(UserChoiceTool()) }
+        okCount += safeRegister("MemoryWriteTool") { registry.register(com.aibox.domain.tool.builtin.MemoryWriteTool()) }
         // 定位（高级工具，单次定位）
         okCount += safeRegister("GpsLocationTool") {
             registry.register(GpsLocationTool(appContext, toolSettingsRepository))

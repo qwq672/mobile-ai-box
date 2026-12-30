@@ -69,6 +69,7 @@ class ToolSettingsRepository(private val context: Context) {
 
     private val enabledToolsKey = stringSetPreferencesKey("enabled_tool_ids")
     private val migratedV25ToolsKey = booleanPreferencesKey("tool_defaults_migrated_v25")
+    private val migratedMemoryToolKey = booleanPreferencesKey("tool_defaults_migrated_memory_v1")
     private val autoConfirmToolsKey = stringSetPreferencesKey("autoconfirm_tool_ids")
     // 显式 active 布尔位区分「未覆写（跟随共用）」与「覆写为空集合（一个工具都不启用）」
     private val cloudOverrideActiveKey = booleanPreferencesKey("cloud_tool_ids_override_active")
@@ -137,6 +138,25 @@ class ToolSettingsRepository(private val context: Context) {
             prefs[migratedV25ToolsKey] = true
         }
         LogSystem.info(TAG, "v25 tool defaults migration applied (9 new tools merged)")
+    }
+
+    /** 一次性迁移：把 memory_write 并入默认启用集（含独立覆写集），调用方再用角色/助手开关控制可见性。 */
+    suspend fun migrateMemoryToolDefault() {
+        context.toolSettingsDataStore.edit { prefs ->
+            if (prefs[migratedMemoryToolKey] == true) return@edit
+            val newIds = setOf("memory_write")
+            prefs[enabledToolsKey] = (prefs[enabledToolsKey] ?: defaultEnabledTools()) + newIds
+            if (prefs[cloudOverrideActiveKey] == true) {
+                val sharedNow = prefs[enabledToolsKey] ?: defaultEnabledTools()
+                prefs[cloudOverrideKey] = (prefs[cloudOverrideKey] ?: sharedNow) + newIds
+            }
+            if (prefs[localOverrideActiveKey] == true) {
+                val sharedNow = prefs[enabledToolsKey] ?: defaultEnabledTools()
+                prefs[localOverrideKey] = (prefs[localOverrideKey] ?: sharedNow) + newIds
+            }
+            prefs[migratedMemoryToolKey] = true
+        }
+        LogSystem.info(TAG, "memory_write tool default migration applied")
     }
 
     /** 设置工具启用 / 禁用。 */
@@ -336,7 +356,8 @@ class ToolSettingsRepository(private val context: Context) {
         "device_info_basic",
         "linux_exec",
         "workspace_list",
-        "skill_load"
+        "skill_load",
+        "memory_write"
     ) + NEW_V24_TOOLS
 
     companion object {

@@ -847,7 +847,10 @@ fun ChatScreen(
                                     onRetryFailure = { vm.retryFailure(m) },
                                     onOpenCloudModelEdit = onOpenCloudModelEdit,
                                     ttsReadEnabled = ttsReadEnabled,
-                                    onContinueStopped = if (!ui.streaming && m.role == "assistant" && m.parts.any { it.kind == MsgPart.KIND_STOP }) ({ vm.continueFromStopped(m) }) else null
+                                    onContinueStopped = if (!ui.streaming && m.role == "assistant" && m.parts.any { it.kind == MsgPart.KIND_STOP }) ({ vm.continueFromStopped(m) }) else null,
+                                    roleplayMode = ui.mode == "ROLEPLAY",
+                                    avatarUri = if (m.role == "user") ui.personaAvatarUri else ui.characterAvatarUri,
+                                    avatarName = if (m.role == "user") ui.personaName else ui.characterName
                                 )
                             }
                             // 工具调用不再单独渲染第二份：时间线里的 MsgPart.tool
@@ -868,7 +871,10 @@ fun ChatScreen(
                                         showActions = false,
                                         animate = true,
                                         choicesEnabled = ui.choicesBeta,
-                                        onChoice = { vm.send(it) }
+                                        onChoice = { vm.send(it) },
+                                        roleplayMode = ui.mode == "ROLEPLAY",
+                                        avatarUri = ui.characterAvatarUri,
+                                        avatarName = ui.characterName
                                     )
                                 }
                             }
@@ -2369,7 +2375,10 @@ private fun MessageItem(
     onRetryFailure: (() -> Unit)? = null,
     onOpenCloudModelEdit: (Long) -> Unit = {},
     ttsReadEnabled: Boolean = true,
-    onContinueStopped: (() -> Unit)? = null
+    onContinueStopped: (() -> Unit)? = null,
+    roleplayMode: Boolean = false,
+    avatarUri: String = "",
+    avatarName: String = ""
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
@@ -2471,7 +2480,8 @@ private fun MessageItem(
             isUser -> {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.Top
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -2497,6 +2507,10 @@ private fun MessageItem(
                             }
                         }
                     }
+                    if (roleplayMode) {
+                        androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
+                        com.aibox.ui.roleplay.RoleplayCircleAvatar(avatarUri, avatarName.ifBlank { "我" }, size = 32.dp)
+                    }
                 }
             }
 
@@ -2507,6 +2521,12 @@ private fun MessageItem(
                         .fillMaxWidth()
                         .then(longPress)
                 ) {
+                    if (roleplayMode) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+                            com.aibox.ui.roleplay.RoleplayCircleAvatar(avatarUri, avatarName, size = 28.dp)
+                            Text(avatarName, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     AssistantParts(
                         parts = parts,
                         streaming = animate,
@@ -2530,6 +2550,12 @@ private fun MessageItem(
                         .fillMaxWidth()
                         .then(longPress)
                 ) {
+                    if (roleplayMode) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+                            com.aibox.ui.roleplay.RoleplayCircleAvatar(avatarUri, avatarName, size = 28.dp)
+                            Text(avatarName, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     AssistantParts(
                         parts = parts,
                         streaming = animate,

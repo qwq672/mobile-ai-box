@@ -2,6 +2,8 @@ package com.aibox.ui.chat
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,6 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,7 +58,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -230,8 +239,8 @@ internal fun ProcessTimelineBlock(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(if (reduceMotion) 0 else 170)),
-            exit = shrinkVertically(animationSpec = tween(if (reduceMotion) 0 else 150))
+            enter = expandVertically(animationSpec = tween(if (reduceMotion) 0 else 170)) + fadeIn(animationSpec = tween(if (reduceMotion) 0 else 150)),
+            exit = shrinkVertically(animationSpec = tween(if (reduceMotion) 0 else 150)) + fadeOut(animationSpec = tween(if (reduceMotion) 0 else 120))
         ) {
             ProcessRailTimeline(
                 nodes = nodes,
@@ -423,7 +432,7 @@ private fun ProcessRailTimeline(
                         val x = 11.dp.toPx()
                         val sw = 1.dp.toPx()
                         val cy = 21.dp.toPx()
-                        val half = 8.dp.toPx()
+                        val half = (if (node.isThink) 4.dp else 8.dp).toPx()
                         if (!isFirst) {
                             drawLine(railColor, Offset(x, 0f), Offset(x, (cy - half).coerceAtLeast(0f)), sw)
                         }
@@ -475,21 +484,44 @@ private fun ProcessRailTimeline(
                     }
                     AnimatedVisibility(
                         visible = nOpen,
-                        enter = expandVertically(animationSpec = tween(animMs)),
-                        exit = shrinkVertically(animationSpec = tween(animMs))
+                        enter = expandVertically(animationSpec = tween(animMs)) + fadeIn(animationSpec = tween(animMs)),
+                        exit = shrinkVertically(animationSpec = tween(animMs)) + fadeOut(animationSpec = tween(animMs))
                     ) {
                         Column(Modifier.fillMaxWidth().padding(start = 30.dp, end = 4.dp, bottom = 10.dp)) {
                             val openAll = fullThinkOpen[node.key] == true
-                            val tooLong = text.length > 1600
-                            val shown = if (tooLong && !openAll) text.take(1600).trimEnd() + "…" else text
-                            MarkdownText(
-                                text = shown.ifBlank { firstPart.text },
-                                color = dim,
-                                baseFontSize = 13,
-                                lineHeight = 20,
-                                choicesEnabled = false,
-                                showCaret = false
-                            )
+                            val tooLong = text.length > 320
+                            val clamped = tooLong && !openAll
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (clamped) Modifier.height(216.dp).clipToBounds() else Modifier)
+                            ) {
+                                Column(
+                                    modifier = if (clamped) Modifier.fillMaxWidth().verticalScroll(rememberScrollState()) else Modifier
+                                ) {
+                                    MarkdownText(
+                                        text = text.ifBlank { firstPart.text },
+                                        color = dim,
+                                        baseFontSize = 13,
+                                        lineHeight = 20,
+                                        choicesEnabled = false,
+                                        showCaret = false
+                                    )
+                                }
+                                if (clamped) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(36.dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(Color.Transparent, MaterialTheme.colorScheme.surface)
+                                                )
+                                            )
+                                    )
+                                }
+                            }
                             if (tooLong) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     Text(
@@ -567,14 +599,18 @@ private fun ProcessRailTimeline(
                             part.stopped -> Text("已停止", fontSize = 11.5.sp, color = dim, maxLines = 1)
                             !part.success -> Text("失败", fontSize = 11.5.sp, color = Colors.error, maxLines = 1)
                         }
+                        if (!effectiveOpen && part.hits.isNotEmpty()) {
+                            OverlappingSiteBadges(part.hits)
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Spacer(Modifier.width(6.dp))
                         ChevronSmall(effectiveOpen, animMs, dim)
                     }
 
                     AnimatedVisibility(
                         visible = effectiveOpen,
-                        enter = expandVertically(animationSpec = tween(animMs)),
-                        exit = shrinkVertically(animationSpec = tween(animMs))
+                        enter = expandVertically(animationSpec = tween(animMs)) + fadeIn(animationSpec = tween(animMs)),
+                        exit = shrinkVertically(animationSpec = tween(animMs)) + fadeOut(animationSpec = tween(animMs))
                     ) {
                         Column(
                             Modifier
@@ -630,6 +666,34 @@ private fun ChevronSmall(open: Boolean, animMs: Int, dim: androidx.compose.ui.gr
     )
 }
 
+@Composable
+private fun OverlappingSiteBadges(hits: List<com.aibox.data.model.ToolHit>) {
+    val domains = hits.map { domainOf(it.url) }.distinct().take(3)
+    if (domains.isEmpty()) return
+    val totalWidth = 15 + 11 * (domains.size - 1)
+    Box(Modifier.width(totalWidth.dp)) {
+        domains.forEachIndexed { idx, dom ->
+            Box(
+                Modifier
+                    .offset(x = (idx * 11).dp)
+                    .zIndex((domains.size - idx).toFloat())
+                    .size(15.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    dom.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 private fun domainOf(url: String): String {
     return runCatching {
         android.net.Uri.parse(url).host?.removePrefix("www.") ?: url
@@ -643,28 +707,6 @@ private fun CompactSearchInline(part: MsgPart, onOpenAll: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     val hits = part.hits
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                val distinctDomains = hits.map { domainOf(it.url) }.distinct().take(4)
-                distinctDomains.forEach { dom ->
-                    Box(
-                        Modifier
-                            .size(17.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            dom.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = dim
-                        )
-                    }
-                }
-            }
-            Text("搜索到 ${hits.size} 个网页", fontSize = 12.sp, color = dim)
-        }
         hits.take(5).forEach { h ->
             Row(
                 Modifier

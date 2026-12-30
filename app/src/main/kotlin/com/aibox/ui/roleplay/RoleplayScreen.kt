@@ -1,55 +1,55 @@
 package com.aibox.ui.roleplay
 
-import com.aibox.ui.ds.DsTopBar
-
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.aibox.ui.theme.squircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,893 +57,557 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aibox.AIBoxApp
+import com.aibox.data.db.AppDatabase
 import com.aibox.data.db.CharacterEntity
-import com.aibox.data.db.PersonaEntity
-import com.aibox.ui.components.unified.UnifiedCard
-import com.aibox.ui.components.unified.UnifiedCardTone
-import com.aibox.ui.theme.Colors
-import com.aibox.ui.theme.DesignTokens
-import com.aibox.ui.theme.Type
+import com.aibox.data.db.effectiveAvatarUri
+import com.aibox.data.repo.CloudModelProfile
+import com.aibox.ui.components.unified.AIBoxSheet
+import com.aibox.ui.ds.DsTopBar
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
 
-/**
- * 角色扮演页。
- *
- * 两段内容：
- * 1. 我的身份（[PersonaEntity]）：选择 / 新建 / 编辑“我是谁”；
- * 2. 角色（[CharacterEntity]）：**两列 2:3 竖卡片**浏览，进入独立“添加 / 编辑角色页”创建，
- *    点卡片开始聊天。
- *
- * 角色和身份互相独立：换角色不影响身份，同一条会话同时记住两者。
- * 数据直接走 [com.aibox.data.repo.RoleplayRepository]，页面本身不持有 ViewModel，
- * 避免为两个简单列表再加一层样板。
- */
-@OptIn(ExperimentalMaterial3Api::class)
+private fun blankCharacter() = CharacterEntity(
+    name = "",
+    emoji = "",
+    description = "",
+    avatarUseCard = true
+)
+
+private val MONAGRAM_GRADIENTS = listOf(
+    listOf(Color(0xFF5B2B35), Color(0xFF231820)),
+    listOf(Color(0xFF4B3824), Color(0xFF1F1A18)),
+    listOf(Color(0xFF2F3A34), Color(0xFF1C1B1E)),
+    listOf(Color(0xFF3D2B48), Color(0xFF1E1722))
+)
+
 @Composable
 fun RoleplayScreen(
     onBack: () -> Unit,
     onStartChat: (characterId: Long, personaId: Long) -> Unit,
-    initialFocusPersona: Boolean = false
+    @Suppress("UNUSED_PARAMETER") initialFocusPersona: Boolean = false,
+    onOpenIdentity: () -> Unit = {}
 ) {
-    val repo = AIBoxApp.instance.container.roleplayRepository
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val app = AIBoxApp.instance.container
+    val repo = app.roleplayRepository
+    val db = remember { AppDatabase.get(context) }
+
     val characters by repo.characters.collectAsStateWithLifecycle(initialValue = emptyList())
     val personas by repo.personas.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allLore by repo.loreDao.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val localModels by db.modelDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val cloudProfiles by app.cloudModelRepository.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val savedDefaultPersona by app.settingsRepository.defaultPersonaId.collectAsStateWithLifecycle(initialValue = 0L)
 
-    var activePersonaId by remember { mutableLongStateOf(0L) }
-    // 角色编辑：null=列表页；非 null=进入全屏添加/编辑角色页（新增角色时传一个空白实体）
-    var characterEditor by remember { mutableStateOf<CharacterEntity?>(null) }
-    var personaEditor by remember { mutableStateOf<PersonaEntity?>(null) }
-    LaunchedEffect(initialFocusPersona, personas) {
-        if (initialFocusPersona && personaEditor == null) {
-            // 深链直达「我的身份」：优先打开当前选中身份，没有则新建
-            personaEditor = personas.firstOrNull() ?: PersonaEntity(name = "")
-        }
+    var editorTarget by remember { mutableStateOf<CharacterEntity?>(null) }
+    var detailTarget by remember { mutableStateOf<CharacterEntity?>(null) }
+    var importOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        runCatching { repo.ensureDefaults() }
+        // 清理无头像默认占位角色上的默认 emoji 兜底值仅展示层处理，不改库
     }
 
-    // 首次进入补默认身份 + 示例角色（只写一次）
-    LaunchedEffect(Unit) { runCatching { repo.ensureDefaults() } }
-    // 选中的身份被删 / 首次加载时，自动落到第一个
-    LaunchedEffect(personas) {
-        if (personas.isNotEmpty() && personas.none { it.id == activePersonaId }) {
-            activePersonaId = personas.first().id
-        }
+    val effectivePersonaId: Long = when {
+        personas.isEmpty() -> 0L
+        personas.none { it.id == savedDefaultPersona } -> personas.first().id
+        else -> savedDefaultPersona
     }
+    val defaultPersonaName = personas.firstOrNull { it.id == effectivePersonaId }?.name ?: "我"
 
-    // ===== 全屏角色添加/编辑页（与列表页互斥）=====
-    val editorTarget = characterEditor
-    if (editorTarget != null) {
+    if (importOpen) {
+        CardImportPage(onBack = { importOpen = false })
+        return
+    }
+    editorTarget?.let { target ->
         CharacterEditorPage(
-            initial = editorTarget,
-            onBack = { characterEditor = null },
+            initial = target,
+            localModels = localModels.map { Triple(it.id, it.name, it.filePath) },
+            cloudProfiles = cloudProfiles,
+            onBack = { editorTarget = null },
             onSave = { c ->
                 scope.launch { runCatching { repo.upsertCharacter(c) } }
-                characterEditor = null
+                editorTarget = null
             },
             onDelete = { c ->
-                scope.launch { runCatching { repo.deleteCharacter(c) } }
-                characterEditor = null
+                scope.launch {
+                    runCatching { repo.deleteCharacter(c) }
+                    runCatching { repo.loreDao.deleteForCharacter(c.id) }
+                }
+                editorTarget = null
             }
         )
         return
     }
 
-    val personaTarget = personaEditor
-    if (personaTarget != null) {
-        PersonaEditorPage(
-            initial = if (personaTarget.id == 0L) null else personaTarget,
-            onBack = { personaEditor = null },
-            onSave = { saved ->
-                scope.launch { runCatching { repo.upsertPersona(saved) } }
-                personaEditor = null
+    detailTarget?.let { c ->
+        CharacterPreviewSheet(
+            character = c,
+            loreCount = allLore.count { it.characterId == c.id },
+            cloudProfiles = cloudProfiles,
+            onDismiss = { detailTarget = null },
+            onStartChat = {
+                detailTarget = null
+                onStartChat(c.id, effectivePersonaId)
             },
-            onDelete = { target ->
-                scope.launch { runCatching { repo.deletePersona(target) } }
-                personaEditor = null
+            onEdit = {
+                detailTarget = null
+                editorTarget = c
             }
         )
-        return
     }
 
-    Scaffold(
-        topBar = {
-            DsTopBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = { Text("角色扮演", fontWeight = FontWeight.SemiBold) },
-                actions = {
-                    // 右上角 + 直接进“添加角色页”（空白实体）
-                    IconButton(onClick = { characterEditor = blankCharacter() }) {
-                        Icon(Icons.Outlined.Add, contentDescription = "添加角色")
-                    }
+    val filtered = characters.filter { c ->
+        val q = query.trim()
+        q.isEmpty() || c.name.contains(q, ignoreCase = true) || c.description.contains(q, ignoreCase = true) ||
+            c.personality.contains(q, ignoreCase = true) || c.worldview.contains(q, ignoreCase = true)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        DsTopBar(
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                 }
-            )
-        }
-    ) { inner ->
+            },
+            title = {
+                Column {
+                    Text("角色扮演", fontWeight = FontWeight.SemiBold)
+                    Text("${characters.size} 位角色 · 立绘与设定各自独立", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
+
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner),
-            contentPadding = PaddingValues(vertical = DesignTokens.spacing12),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item(key = "persona_header") {
-                SectionTitle("我的身份")
-                Text(
-                    "“我”指你自己：角色扮演时 AI 会把你当成这里的身份；角色则是 AI 扮演的对象。",
-                    style = Type.bodySmall,
-                    color = Colors.onSurfaceVariant,
-                    modifier = Modifier.padding(
-                        start = DesignTokens.spacing16,
-                        end = DesignTokens.spacing16,
-                        top = DesignTokens.spacing4
+            item(key = "top_actions") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { importOpen = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("在线搜索 / 导入角色卡（Chub · PNG · 链接）", fontSize = 13.5.sp)
+                    }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("搜索角色、性格或世界观…", fontSize = 13.sp) },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        shape = RoundedCornerShape(10.dp)
                     )
-                )
-            }
-
-            if (personas.isEmpty()) {
-                item(key = "persona_empty") {
-                    HintCard("还没有身份，新建一个“我是谁”")
-                }
-            } else {
-                items(items = personas, key = { "persona_${it.id}" }) { p ->
-                    PersonaRow(
-                        persona = p,
-                        selected = p.id == activePersonaId,
-                        onSelect = { activePersonaId = p.id },
-                        onEdit = {
-                            activePersonaId = p.id
-                            personaEditor = p
-                        },
-                        modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
-                    )
-                }
-            }
-            item(key = "persona_add") {
-                TextButton(
-                    onClick = { personaEditor = PersonaEntity(name = "") },
-                    modifier = Modifier.padding(horizontal = DesignTokens.spacing16)
-                ) {
-                    Text("＋ 新建身份")
-                }
-            }
-
-            item(key = "character_header") { SectionTitle("角色") }
-
-            if (characters.isEmpty()) {
-                item(key = "character_empty") {
-                    HintCard("还没有角色，点右上角 ＋ 添加")
-                }
-            } else {
-                // 两列网格：手动两两分组，避免在 LazyColumn 内嵌 LazyVerticalGrid（嵌套滚动冲突）
-                val rows = characters.chunked(2)
-                items(items = rows, key = { "character_row_${it.first().id}" }) { pair ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.spacing16),
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenIdentity).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        CharacterCard(
-                            character = pair[0],
-                            onStart = { onStartChat(pair[0].id, activePersonaId) },
-                            onEdit = { characterEditor = pair[0] },
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (pair.size > 1) {
-                            CharacterCard(
-                                character = pair[1],
-                                onStart = { onStartChat(pair[1].id, activePersonaId) },
-                                onEdit = { characterEditor = pair[1] },
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            // 奇数个时补一个等宽的占位，保持两列对齐
-                            Spacer(Modifier.weight(1f))
+                        Icon(Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("默认身份「$defaultPersonaName」在 设置 → 我的身份 中管理与更换头像", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
+            item(key = "section_header") {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("角色库", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${filtered.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { editorTarget = blankCharacter() }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("手动新建", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item(key = "empty_state") {
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (characters.isEmpty()) "还没有角色" else "没有匹配的角色", fontWeight = FontWeight.SemiBold)
+                            Text("点上方「在线搜索 / 导入角色卡」从 Chub 或本地文件获取角色，或手动新建。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
 
-            item(key = "bottom_spacer") { Spacer(Modifier.height(DesignTokens.spacing24)) }
-        }
-    }
-
-}
-
-/** 新增角色时的空白实体；id=0 表示未落库。 */
-private fun blankCharacter() = CharacterEntity(
-    name = "",
-    emoji = "🙂",
-    avatarUseCard = true
-)
-
-/* ============================================================
- * 列表项
- * ============================================================ */
-
-@Composable
-private fun PersonaRow(
-    persona: PersonaEntity,
-    selected: Boolean,
-    onSelect: () -> Unit,
-    onEdit: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    UnifiedCard(
-        modifier = modifier.fillMaxWidth(),
-        tone = if (selected) UnifiedCardTone.PRIMARY_CONTAINER else UnifiedCardTone.SURFACE_LOW,
-        onClick = onEdit
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = persona.name,
-                    style = Type.titleSmall,
-                    color = Colors.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = persona.description.ifBlank { "点击在本页编辑身份背景、性格与关系设定" },
-                    style = Type.bodySmall,
-                    color = Colors.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = onSelect) {
-                Icon(
-                    Icons.Outlined.Check,
-                    contentDescription = if (selected) "当前身份（已选中）" else "设为当前身份",
-                    tint = if (selected) Colors.primary else Colors.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(Modifier.width(DesignTokens.spacing8))
-            IconButton(onClick = onEdit) {
-                Icon(
-                    Icons.Outlined.Edit,
-                    contentDescription = "编辑身份",
-                    tint = Colors.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * 从 content URI 加载缩略位图（零第三方依赖）。
- * 仅在 uri 非空时解码，并限制采样尺寸避免大图占内存。
- */
-@Composable
-private fun rememberUriBitmap(uri: String): android.graphics.Bitmap? {
-    val context = LocalContext.current
-    return remember(uri) {
-        if (uri.isBlank()) {
-            null
-        } else {
-            runCatching {
-                val fd = context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")
-                if (fd == null) {
-                    null
-                } else {
-                    fd.use {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        BitmapFactory.decodeFileDescriptor(it.fileDescriptor, null, opts)
+            items(count = filtered.chunked(2).size, key = { "pair_$it" }) { rowIdx ->
+                val pair = filtered.chunked(2)[rowIdx]
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                    pair.forEach { c ->
+                        RolePosterCard(
+                            character = c,
+                            loreCount = allLore.count { it.characterId == c.id },
+                            onClick = { onStartChat(c.id, effectivePersonaId) },
+                            onInfo = { detailTarget = c },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
-            }.getOrNull()
+            }
         }
     }
 }
 
-/** 角色头像来源：共用卡片图 → 独立头像图 → emoji 兜底。 */
-private fun avatarUriOf(c: CharacterEntity): String =
-    if (c.avatarUseCard) {
-        c.cardImageUri.ifBlank { c.avatarImageUri }
-    } else {
-        c.avatarImageUri.ifBlank { c.cardImageUri }
-    }
-
-/**
- * 两列网格中的角色竖卡片（宽:高 = 2:3）。
- *
- * 上半部为卡片图（无图则用 emoji + 主色渐变占位），下半部为头像 + 名字 + 简介 + “开始”，
- * 右下角小铅笔进编辑页。整体固定 2:3 比例，视觉上是一张竖版角色卡。
- */
 @Composable
-private fun CharacterCard(
+private fun RolePosterCard(
     character: CharacterEntity,
-    onStart: () -> Unit,
-    onEdit: () -> Unit,
+    loreCount: Int,
+    onClick: () -> Unit,
+    onInfo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardBitmap = rememberUriBitmap(character.cardImageUri)
-    val avatarUri = avatarUriOf(character)
-    val avatarBitmap = if (avatarUri == character.cardImageUri && cardBitmap != null) {
-        cardBitmap
-    } else {
-        rememberUriBitmap(avatarUri)
-    }
-    Card(
-        modifier = modifier.aspectRatio(2f / 3f),
-        shape = squircleShape(DesignTokens.radiusLarge),
-        colors = CardDefaults.cardColors(containerColor = Colors.surfaceContainerLow),
-        onClick = onStart
+    val coverUri = character.cardImageUri.ifBlank { character.avatarImageUri }
+    val bmp = rememberRoleplayBitmap(coverUri, maxDim = 900)
+    Box(
+        modifier = modifier
+            .aspectRatio(3f / 4f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(onClick = onClick)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(DesignTokens.spacing8)
-        ) {
-            // 上半部：卡片图 / emoji 占位（约占 2:3 的六成高）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1.6f)
-                    .clip(squircleShape(DesignTokens.radiusMedium)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (cardBitmap != null) {
-                    Image(
-                        bitmap = cardBitmap.asImageBitmap(),
-                        contentDescription = "${character.name} 的卡片图",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Colors.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = character.emoji.ifBlank { "🙂" },
-                            style = Type.headingLarge
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(DesignTokens.spacing8))
-            // 下半部：头像 + 名字 + 简介 + 开始
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Colors.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (avatarBitmap != null) {
-                        Image(
-                            bitmap = avatarBitmap.asImageBitmap(),
-                            contentDescription = "${character.name} 的头像",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(32.dp).clip(CircleShape)
-                        )
-                    } else {
-                        Text(text = character.emoji.ifBlank { "🙂" }, style = Type.titleSmall)
-                    }
-                }
-                Spacer(Modifier.width(DesignTokens.spacing8))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = character.name.ifBlank { "未命名" },
-                        style = Type.titleSmall,
-                        color = Colors.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val sub = character.personality.ifBlank { character.description }
-                    if (sub.isNotBlank()) {
-                        Text(
-                            text = sub,
-                            style = Type.labelSmall,
-                            color = Colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(DesignTokens.spacing4))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = onStart,
-                    modifier = Modifier.height(32.dp)
-                ) { Text("开始聊天") }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Outlined.Edit,
-                        contentDescription = "编辑角色",
-                        tint = Colors.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = character.name,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            val palette = MONAGRAM_GRADIENTS[(character.id.toInt() and 0x7fffffff) % MONAGRAM_GRADIENTS.size]
+            Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(palette)), contentAlignment = Alignment.Center) {
+                Text(character.name.trim().take(1).ifBlank { "角" }, fontSize = 48.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.82f))
             }
         }
-    }
-}
-
-@Composable
-private fun SectionTitle(title: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacing16, vertical = DesignTokens.spacing4),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-    ) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(Color(0x00000000), Color(0x30000000), Color(0xE61A1216)),
+                    startY = 120f
+                )
+            )
+        )
         Box(
             modifier = Modifier
-                .width(3.dp)
-                .height(16.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Colors.primary)
-        )
-        Text(
-            text = title,
-            style = Type.titleMedium,
-            color = Colors.primary,
-            fontWeight = FontWeight.SemiBold
-        )
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(0x77000000))
+                .clickable(onClick = onInfo),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Outlined.Info, contentDescription = "角色详情", modifier = Modifier.size(16.dp), tint = Color.White)
+        }
+
+        Column(modifier = Modifier.align(Alignment.BottomStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(character.name.ifBlank { "未命名" }, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val sub = character.description.ifBlank { character.personality }
+            if (sub.isNotBlank()) {
+                Text(sub, fontSize = 11.5.sp, color = Color(0xE0FFFFFF), maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
+            }
+            if (loreCount > 0 || character.boundModelType.isNotBlank()) {
+                val bits = mutableListOf<String>()
+                if (loreCount > 0) bits.add("世界书 $loreCount")
+                if (character.boundModelType.isNotBlank()) bits.add("专属模型")
+                Text(bits.joinToString(" · "), fontSize = 10.sp, color = Color(0xFFEAB8A4), maxLines = 1)
+            }
+        }
     }
 }
 
 @Composable
-private fun HintCard(text: String) {
-    UnifiedCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = DesignTokens.spacing16),
-        tone = UnifiedCardTone.SURFACE_LOW
-    ) {
-        Text(text = text, style = Type.bodyMedium, color = Colors.onSurfaceVariant)
+private fun CharacterPreviewSheet(
+    character: CharacterEntity,
+    loreCount: Int,
+    cloudProfiles: List<CloudModelProfile>,
+    onDismiss: () -> Unit,
+    onStartChat: () -> Unit,
+    onEdit: () -> Unit
+) {
+    AIBoxSheet(onDismiss = onDismiss, title = character.name) {
+        Column(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoleplayCircleAvatar(character.effectiveAvatarUri(), character.name, size = 56.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (character.description.isNotBlank()) Text(character.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (loreCount > 0) "世界书 $loreCount 条 · 已导入" else "无专属世界书", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            val bindLabel = when (character.boundModelType) {
+                "local" -> "绑定本地模型：${character.boundModelRef.substringAfterLast('/')}"
+                "cloud" -> "绑定云端模型：" + (cloudProfiles.firstOrNull { it.id.toString() == character.boundModelRef }?.name ?: character.boundModelRef)
+                else -> "模型：跟随当前模型"
+            }
+            Text("$bindLabel · 总记忆读取${if (character.readGlobalMemory) "开" else "关"} / 写入${if (character.writeGlobalMemory) "开" else "关"}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (character.personality.isNotBlank()) {
+                Text("性格", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(character.personality, fontSize = 12.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (character.worldview.isNotBlank()) {
+                Text("世界观", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(character.worldview, fontSize = 12.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        Row(modifier = Modifier.fillMaxWidth().navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("编辑设定")
+            }
+            Button(onClick = onStartChat, modifier = Modifier.weight(1.4f)) { Text("开始对话") }
+        }
     }
 }
 
-/* ============================================================
- * 全屏角色添加 / 编辑页
- * ============================================================ */
-
-/**
- * 独立的角色添加/编辑页（替代原来的 AlertDialog 弹窗）。
- *
- * 用整页滚动表单承载更多字段，并给卡片图/头像实时预览；“保存”回写仓库后退出本页。
- * 新建时 [initial].id = 0，删除按钮隐藏。
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CharacterEditorPage(
-    initial: CharacterEntity?,
+    initial: CharacterEntity,
+    localModels: List<Triple<Long, String, String>>,
+    cloudProfiles: List<CloudModelProfile>,
     onBack: () -> Unit,
     onSave: (CharacterEntity) -> Unit,
     onDelete: (CharacterEntity) -> Unit
 ) {
     val context = LocalContext.current
-    val isNew = initial == null || initial.id == 0L
+    val repo = AIBoxApp.instance.container.roleplayRepository
+    val scope = rememberCoroutineScope()
+    val isNew = initial.id == 0L
 
-    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
-    var emoji by remember(initial) { mutableStateOf(initial?.emoji ?: "🙂") }
-    var description by remember(initial) { mutableStateOf(initial?.description.orEmpty()) }
-    var systemPrompt by remember(initial) { mutableStateOf(initial?.systemPrompt.orEmpty()) }
-    var greeting by remember(initial) { mutableStateOf(initial?.greeting.orEmpty()) }
-    var cardImageUri by remember(initial) { mutableStateOf(initial?.cardImageUri.orEmpty()) }
-    var avatarImageUri by remember(initial) { mutableStateOf(initial?.avatarImageUri.orEmpty()) }
-    var avatarUseCard by remember(initial) { mutableStateOf(initial?.avatarUseCard ?: true) }
-    var personality by remember(initial) { mutableStateOf(initial?.personality.orEmpty()) }
-    var worldview by remember(initial) { mutableStateOf(initial?.worldview.orEmpty()) }
-    var confirmDelete by remember(initial) { mutableStateOf(false) }
-    var importStatus by remember { mutableStateOf("") }
-    val importScope = rememberCoroutineScope()
+    var name by remember(initial) { mutableStateOf(initial.name) }
+    var emoji by remember(initial) { mutableStateOf(initial.emoji) }
+    var description by remember(initial) { mutableStateOf(initial.description) }
+    var personality by remember(initial) { mutableStateOf(initial.personality) }
+    var worldview by remember(initial) { mutableStateOf(initial.worldview) }
+    var systemPrompt by remember(initial) { mutableStateOf(initial.systemPrompt) }
+    var greeting by remember(initial) { mutableStateOf(initial.greeting) }
+    var cardImageUri by remember(initial) { mutableStateOf(initial.cardImageUri) }
+    var avatarImageUri by remember(initial) { mutableStateOf(initial.avatarImageUri) }
+    var avatarUseCard by remember(initial) { mutableStateOf(initial.avatarUseCard) }
+    var boundModelType by remember(initial) { mutableStateOf(initial.boundModelType) }
+    var boundModelRef by remember(initial) { mutableStateOf(initial.boundModelRef) }
+    var readGlobalMemory by remember(initial) { mutableStateOf(initial.readGlobalMemory) }
+    var writeGlobalMemory by remember(initial) { mutableStateOf(initial.writeGlobalMemory) }
+    var systemPromptOverride by remember(initial) { mutableStateOf(initial.systemPromptOverride) }
+    var postHistoryInstructions by remember(initial) { mutableStateOf(initial.postHistoryInstructions) }
+    var advancedOpen by remember { mutableStateOf(false) }
 
-    // SAF 选图后必须 takePersistableUriPermission，否则重启后 URI 权限失效、图片丢失
-    val cardPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            cardImageUri = uri.toString()
+    val altGreetings = remember(initial) {
+        runCatching {
+            val arr = Json.parseToJsonElement(initial.alternateGreetingsJson) as? kotlinx.serialization.json.JsonArray
+            arr?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+    var altIdx by remember { mutableIntStateOf(0) }
+
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val local = repo.copyImageToLocal(uri, "cards")
+            if (local != null) cardImageUri = local
         }
     }
-    val avatarPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            avatarImageUri = uri.toString()
-        }
-    }
-
-    // Chub / TavernAI 角色卡（PNG tEXt 或纯 JSON）：解析后填入表单，用户确认再保存。
-    val cardDataPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        importScope.launch {
-            val card = com.aibox.domain.tool.builtin.ChubCardParser.parse(context, uri)
-            if (card == null) {
-                importStatus = "导入失败：不是有效的 Chub/TavernAI 角色卡（JSON 或 PNG）"
-                return@launch
-            }
-            if (card.name.isNotBlank()) name = card.name
-            if (card.description.isNotBlank()) description = card.description
-            if (card.personality.isNotBlank()) personality = card.personality
-            if (card.scenario.isNotBlank()) worldview = card.scenario
-            val sys = buildString {
-                append(card.description.trim())
-                if (card.exampleDialogue.isNotBlank()) {
-                    if (isNotEmpty()) append("\n\n")
-                    append("【示例对话风格参考】\n").append(card.exampleDialogue.trim())
-                }
-            }.trim()
-            if (sys.isNotBlank()) systemPrompt = sys
-            if (card.firstMes.isNotBlank()) greeting = card.firstMes
-            importStatus = "已导入角色卡：${card.name}（世界观、性格、开场白与示例对话均已保留；支持 {{user}} / {{char}} 宏）"
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val local = repo.copyImageToLocal(uri, "avatars")
+            if (local != null) { avatarImageUri = local; avatarUseCard = false }
         }
     }
 
-    val cardBitmap = rememberUriBitmap(cardImageUri)
+    val coverPreviewUri = cardImageUri.ifBlank { avatarImageUri }
+    val coverBmp = rememberRoleplayBitmap(coverPreviewUri, maxDim = 800)
+    val avatarPreviewUri = if (avatarUseCard) coverPreviewUri else avatarImageUri.ifBlank { coverPreviewUri }
 
-    Scaffold(
-        topBar = {
-            DsTopBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = { Text(if (isNew) "添加角色" else "编辑角色", fontWeight = FontWeight.SemiBold) },
-                actions = {
-                    TextButton(onClick = {
-                        cardDataPick.launch(arrayOf("application/json", "image/png", "text/plain", "*/*"))
-                    }) { Text("导入卡") }
-                    TextButton(
-                        enabled = name.isNotBlank(),
-                        onClick = {
-                            onSave(
-                                CharacterEntity(
-                                    id = initial?.id ?: 0L,
-                                    name = name.trim(),
-                                    emoji = emoji.ifBlank { "🙂" },
-                                    description = description.trim(),
-                                    systemPrompt = systemPrompt.trim(),
-                                    greeting = greeting.trim(),
-                                    cardImageUri = cardImageUri,
-                                    avatarImageUri = avatarImageUri,
-                                    avatarUseCard = avatarUseCard,
-                                    personality = personality.trim(),
-                                    worldview = worldview.trim(),
-                                    createdAt = initial?.createdAt ?: System.currentTimeMillis(),
-                                    lastUsedAt = initial?.lastUsedAt ?: 0L
-                                )
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        DsTopBar(
+            navigationIcon = {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回") }
+            },
+            title = { Text(if (isNew) "新建角色" else "编辑角色", fontWeight = FontWeight.SemiBold) },
+            actions = {
+                TextButton(onClick = {
+                    if (name.isNotBlank()) {
+                        onSave(
+                            initial.copy(
+                                name = name.trim(),
+                                emoji = emoji.trim(),
+                                description = description.trim(),
+                                personality = personality.trim(),
+                                worldview = worldview.trim(),
+                                systemPrompt = systemPrompt.trim(),
+                                greeting = greeting.trim(),
+                                cardImageUri = cardImageUri,
+                                avatarImageUri = avatarImageUri,
+                                avatarUseCard = avatarUseCard,
+                                boundModelType = boundModelType,
+                                boundModelRef = boundModelRef,
+                                readGlobalMemory = readGlobalMemory,
+                                writeGlobalMemory = writeGlobalMemory,
+                                systemPromptOverride = systemPromptOverride.trim(),
+                                postHistoryInstructions = postHistoryInstructions.trim()
                             )
-                        }
-                    ) { Text("保存") }
-                }
-            )
-        }
-    ) { inner ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = DesignTokens.spacing16, vertical = DesignTokens.spacing12),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
-        ) {
-            if (importStatus.isNotBlank()) {
-                Text(
-                    importStatus,
-                    style = Type.bodySmall,
-                    color = Colors.primary
-                )
-            }
-            // ===== 卡片预览（2:3 竖卡缩略）=====
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(squircleShape(DesignTokens.radiusLarge)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (cardBitmap != null) {
-                    Image(
-                        bitmap = cardBitmap.asImageBitmap(),
-                        contentDescription = "卡片预览",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
-                    ) {
-                        Text(text = emoji.ifBlank { "🙂" }, style = Type.headingLarge)
-                        Text(
-                            text = name.ifBlank { "角色卡片预览" },
-                            style = Type.titleMedium,
-                            color = Colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center
                         )
                     }
-                }
+                }, enabled = name.isNotBlank()) { Text("保存", fontWeight = FontWeight.SemiBold) }
             }
+        )
 
-            // ===== 基本信息 =====
-            SectionTitle("基本信息")
-            Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("角色名") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = emoji,
-                    onValueChange = { emoji = it.take(4) },
-                    label = { Text("Emoji") },
-                    singleLine = true,
-                    modifier = Modifier.width(96.dp)
-                )
-            }
-            OutlinedTextField(
-                value = description,
-                onValueChange = { description = it },
-                label = { Text("一句话简介") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = personality,
-                onValueChange = { personality = it },
-                label = { Text("性格（如：冷静、毒舌、乐观）") },
-                minLines = 1,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = worldview,
-                onValueChange = { worldview = it },
-                label = { Text("所属世界观 / 背景设定") },
-                minLines = 1,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // ===== 图片 =====
-            SectionTitle("图片")
-            Text("卡片图片", style = Type.titleSmall, color = Colors.onSurface)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = { cardPick.launch(arrayOf("image/*")) }) {
-                    Text(if (cardImageUri.isBlank()) "选择卡片图" else "更换卡片图")
-                }
-                if (cardImageUri.isNotBlank()) {
-                    TextButton(onClick = { cardImageUri = "" }) { Text("清除") }
-                }
-            }
-            FilterChip(
-                selected = avatarUseCard,
-                onClick = { avatarUseCard = !avatarUseCard },
-                label = { Text("头像与卡片图共用") }
-            )
-            if (!avatarUseCard) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { avatarPick.launch(arrayOf("image/*")) }) {
-                        Text(if (avatarImageUri.isBlank()) "选择独立头像" else "更换头像")
-                    }
-                    if (avatarImageUri.isNotBlank()) {
-                        TextButton(onClick = { avatarImageUri = "" }) { Text("清除") }
-                    }
-                }
-            }
-
-            // ===== 对话设定 =====
-            SectionTitle("对话设定")
-            OutlinedTextField(
-                value = systemPrompt,
-                onValueChange = { systemPrompt = it },
-                label = { Text("角色设定（说话方式 / 补充约束）") },
-                minLines = 3,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = greeting,
-                onValueChange = { greeting = it },
-                label = { Text("开场白（空会话时展示）") },
-                minLines = 1,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // ===== 危险操作 =====
-            if (!isNew && initial != null) {
-                Spacer(Modifier.height(DesignTokens.spacing8))
-                if (!confirmDelete) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text("删除角色", color = MaterialTheme.colorScheme.error)
-                    }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "确认删除？此操作不可撤销",
-                            style = Type.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-                        IconButton(onClick = { onDelete(initial) }) {
-                            Icon(Icons.Outlined.Delete, contentDescription = "确认删除", tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(DesignTokens.spacing24))
-        }
-    }
-}
-
-/* ============================================================
- * 身份编辑弹窗
- * ============================================================ */
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PersonaEditorPage(
-    initial: PersonaEntity?,
-    onBack: () -> Unit,
-    onSave: (PersonaEntity) -> Unit,
-    onDelete: (PersonaEntity) -> Unit
-) {
-    val isNew = initial == null
-    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
-    var description by remember { mutableStateOf(initial?.description.orEmpty()) }
-    var confirmDelete by remember { mutableStateOf(false) }
-
-    Scaffold(
-        topBar = {
-            DsTopBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = { Text(if (isNew) "新建我的身份" else "编辑我的身份", fontWeight = FontWeight.SemiBold) },
-                actions = {
-                    TextButton(
-                        enabled = name.isNotBlank(),
-                        onClick = {
-                            onSave(
-                                PersonaEntity(
-                                    id = initial?.id ?: 0L,
-                                    name = name.trim(),
-                                    description = description.trim(),
-                                    createdAt = initial?.createdAt ?: System.currentTimeMillis(),
-                                    lastUsedAt = initial?.lastUsedAt ?: 0L
-                                )
-                            )
-                        }
-                    ) { Text("保存", color = Colors.primary, fontWeight = FontWeight.SemiBold) }
-                }
-            )
-        }
-    ) { inner ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = DesignTokens.spacing16),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                "身份直接保存在角色扮演模块内，所有角色会话都可复用。点击下方人设模板可快速填充再修改。",
-                style = Type.bodySmall,
-                color = Colors.onSurfaceVariant
-            )
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("身份名字（模型会用这个名字称呼你）") },
-                placeholder = { Text("例如：林晚 / 旅人 / 我") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Text("快速模板（填入后可自由改写）", style = Type.titleSmall, color = Colors.onSurface)
-            val templates = listOf(
-                "青梅竹马" to "我和角色从小一起长大，彼此熟悉，说话放松随意，偶尔会拌嘴但很关心对方。",
-                "异乡旅人" to "我是一个刚刚来到这座陌生城市的旅人，带着简单的行李和一点戒备心，对新鲜事物好奇。",
-                "搭档同事" to "我是角色工作上的搭档，做事干练靠谱，习惯直接讨论问题，也会在休息时聊点轻松话题。",
-                "悬疑委托人" to "我是带着秘密来求助的委托人，知道部分内情但没有全说，语气克制、偶尔回避关键问题。"
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
-                templates.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
-                        pair.forEach { (label, body) ->
-                            FilterChip(
-                                selected = description == body,
-                                onClick = { description = body },
-                                label = { Text(label) }
-                            )
+            item(key = "art_section") {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                            if (coverBmp != null) Image(bitmap = coverBmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            else Text("未设置封面立绘", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            RoleplayCircleAvatar(avatarPreviewUri, name.ifBlank { "角" }, size = 52.dp)
+                            Column(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { coverPicker.launch(arrayOf("image/*")) }) { Text("封面立绘", fontSize = 12.sp) }
+                                    OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/*")) }) { Text("圆头像", fontSize = 12.sp) }
+                                }
+                                if (cardImageUri.isNotBlank() || avatarImageUri.isNotBlank()) {
+                                    TextButton(onClick = { cardImageUri = ""; avatarImageUri = "" }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("清除图片", fontSize = 11.sp) }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            OutlinedTextField(
-                value = description,
-                onValueChange = { description = it },
-                label = { Text("完整人设描述（背景 / 性格 / 外貌 / 与角色的关系）") },
-                placeholder = { Text("详细描述你是谁、经历过什么、性格怎样、和当前角色是什么关系、平时怎么说话……模型每轮都会读到。") },
-                minLines = 7,
-                maxLines = 16,
-                modifier = Modifier.fillMaxWidth()
-            )
+            item(key = "basic_fields") {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("角色名 *") }, singleLine = true)
+                        OutlinedTextField(value = description, onValueChange = { description = it }, modifier = Modifier.fillMaxWidth(), label = { Text("一句话简介（卡片副标题）") }, singleLine = true)
+                        OutlinedTextField(value = personality, onValueChange = { personality = it }, modifier = Modifier.fillMaxWidth(), label = { Text("性格") }, minLines = 2)
+                        OutlinedTextField(value = worldview, onValueChange = { worldview = it }, modifier = Modifier.fillMaxWidth(), label = { Text("所属世界观 / 场景") }, minLines = 2)
+                        OutlinedTextField(value = systemPrompt, onValueChange = { systemPrompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("角色设定（说话方式 / 规则）") }, minLines = 3)
+                        OutlinedTextField(value = greeting, onValueChange = { greeting = it }, modifier = Modifier.fillMaxWidth(), label = { Text("开场白") }, minLines = 3)
+                        if (altGreetings.isNotEmpty()) {
+                            TextButton(onClick = {
+                                val pick = altGreetings[altIdx % altGreetings.size]
+                                greeting = pick
+                                altIdx++
+                            }) { Text("换用备选开场白（共 ${altGreetings.size} 条）") }
+                        }
+                    }
+                }
+            }
 
-            UnifiedCard(modifier = Modifier.fillMaxWidth(), tone = UnifiedCardTone.SURFACE_LOW) {
-                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing4)) {
-                    Text("模型实际看到的身份段落（实时预览）", style = Type.labelMedium, color = Colors.primary)
-                    val previewName = name.ifBlank { "（未填写名字）" }
-                    Text(
-                        if (description.isBlank()) "名字：$previewName"
-                        else "名字：$previewName\n人设与背景：$description",
-                        style = Type.bodySmall,
-                        color = Colors.onSurface
-                    )
+            item(key = "bound_model_section") {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("角色绑定模型", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("默认跟随当前模型；指定后在本角色会话发消息时自动切到该模型（本地 / 云端均可）。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        RadioRow("跟随当前模型（不自动切换）", boundModelType.isEmpty()) { boundModelType = ""; boundModelRef = "" }
+                        if (localModels.isNotEmpty()) {
+                            Text("本地模型", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+                            localModels.forEach { (id, mName, path) ->
+                                val sel = boundModelType == "local" && boundModelRef == path
+                                RadioRow(mName.ifBlank { path.substringAfterLast('/') }, sel) { boundModelType = "local"; boundModelRef = path }
+                            }
+                        }
+                        if (cloudProfiles.isNotEmpty()) {
+                            Text("云端模型", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+                            cloudProfiles.filter { !it.isImage }.forEach { p ->
+                                val sel = boundModelType == "cloud" && boundModelRef == p.id.toString()
+                                RadioRow("${p.name}（${p.model}）", sel) { boundModelType = "cloud"; boundModelRef = p.id.toString() }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "global_memory_perm") {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("本角色对总记忆的权限", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("总记忆在「设置 → 总记忆」统一管理，助手、Agent 与角色通用；下面两个开关只控制当前这个角色。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("能否读取总记忆", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("开启后，与本角色对话会注入总记忆（受字数预算限制）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = readGlobalMemory, onCheckedChange = { readGlobalMemory = it })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("能否写入总记忆", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("开启后，本角色可调用记忆工具把长期事实写进总记忆（默认关闭防误写）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = writeGlobalMemory, onCheckedChange = { writeGlobalMemory = it })
+                        }
+                    }
+                }
+            }
+
+            item(key = "advanced_card") {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth().clickable { advancedOpen = !advancedOpen }, verticalAlignment = Alignment.CenterVertically) {
+                            Text("高级与卡片原始字段", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                            Icon(if (advancedOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null)
+                        }
+                        if (advancedOpen) {
+                            OutlinedTextField(value = emoji, onValueChange = { emoji = it }, modifier = Modifier.fillMaxWidth(), label = { Text("旧版 Emoji 兜底（可留空）") }, singleLine = true)
+                            OutlinedTextField(value = systemPromptOverride, onValueChange = { systemPromptOverride = it }, modifier = Modifier.fillMaxWidth(), label = { Text("卡片专用 System Prompt（Chub system_prompt）") }, minLines = 2)
+                            OutlinedTextField(value = postHistoryInstructions, onValueChange = { postHistoryInstructions = it }, modifier = Modifier.fillMaxWidth(), label = { Text("历史尾部指令（Chub post_history_instructions）") }, minLines = 2)
+                        }
+                    }
                 }
             }
 
             if (!isNew) {
-                TextButton(onClick = { confirmDelete = true }) {
-                    Text("删除这个身份", color = MaterialTheme.colorScheme.error)
+                item(key = "delete_btn") {
+                    OutlinedButton(onClick = { onDelete(initial) }, modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                        Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("删除角色（不删除历史会话）", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
-            Spacer(Modifier.height(DesignTokens.spacing24))
+            item(key = "bottom_pad") { Spacer(Modifier.height(28.dp).navigationBarsPadding()) }
         }
     }
+}
 
-    if (confirmDelete && initial != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除身份「${initial.name}」？") },
-            text = { Text("历史会话与消息不会被删除，只是后续不再绑定这个身份。") },
-            confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDelete(initial) }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            }
-        )
+@Composable
+private fun RadioRow(title: String, selected: Boolean, onSelect: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onSelect)
+        Spacer(Modifier.width(4.dp))
+        Text(title, fontSize = 13.sp, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }
 }
