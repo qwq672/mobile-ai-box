@@ -28,6 +28,8 @@ data class LinuxDesktopState(
     val url: String = "",
     val statusText: String = "未启动（需先在组件中心安装「轻桌面环境 + 远程画面」）",
     val lastError: String? = null,
+    /** 最近一次启动收集的桌面诊断（各进程/窗口/日志摘要），用于排查"连上但空白"等问题。 */
+    val diagnostics: String = "",
     val cdpPort: Int = 9222
 )
 
@@ -72,15 +74,20 @@ class LinuxDesktopSession(
             val myGen = generation.incrementAndGet()
             _state.value = _state.value.copy(
                 starting = true, running = false, distroId = targetDistro,
-                statusText = "正在检查桌面组件…", lastError = null
+                statusText = "正在检查桌面组件…", lastError = null, diagnostics = ""
             )
 
+            // 除 Xvfb/x11vnc/noVNC 外，还必须要有 openbox/tint2/Chromium：
+            // 缺窗口管理器或浏览器时 VNC 能连上，但屏幕上是空白 X 根窗口。
             val pre = runtime.exec(
-                "command -v Xvfb >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1 && [ -f /usr/share/novnc/vnc.html ]",
+                "command -v Xvfb >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1 && " +
+                    "[ -f /usr/share/novnc/vnc.html ] && command -v openbox >/dev/null 2>&1 && " +
+                    "command -v tint2 >/dev/null 2>&1 && " +
+                    "{ command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; }",
                 timeoutMs = 20_000L, distroId = targetDistro
             )
             if (pre.exitCode != 0) {
-                val msg = "桌面组件尚未安装完整（需要 Xvfb / x11vnc / noVNC）。请到「组件中心」安装「轻桌面环境 + 远程画面」后再启动。"
+                val msg = "桌面组件尚未安装完整（需要 Xvfb / x11vnc / noVNC / openbox / tint2 / Chromium）。请到「组件中心」重新安装「轻桌面环境 + 远程画面」（会自动补装 Chromium 浏览器栈）后再启动。"
                 _state.value = _state.value.copy(starting = false, statusText = "桌面组件未安装", lastError = msg)
                 return@withContext Result.failure(IllegalStateException(msg))
             }
@@ -115,6 +122,12 @@ class LinuxDesktopSession(
                 scriptFile.writeText(script)
                 scriptFile.setExecutable(true, false)
                 runCatching { android.system.Os.chmod(scriptFile.absolutePath, 0x1ed) } // 0755
+                // 桌面起始页：避免 Chromium 默认打开 about:blank 导致整屏看起来"空白"。
+                runCatching {
+                    val home = File(tmpDir, "aibox-home.html")
+                    if (home.exists()) runCatching { android.system.Os.chmod(home.absolutePath, 0x1a4) }
+                    home.writeText(DESKTOP_HOME_HTML)
+                }
 
                 val proc = runtime.startBackgroundProcess(targetDistro, "sh /tmp/aibox-desktop.sh")
                 process = proc
@@ -183,8 +196,13 @@ class LinuxDesktopSession(
                     _state.value = _state.value.copy(starting = false, running = false, statusText = "启动失败", lastError = msg)
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
+                val diag = collectDiagnostics(targetDistro)
+                com.aibox.util.log.LogSystem.info("aibox.linux.desktop", "desktop diagnostics:\n$diag")
                 _state.value = _state.value.copy(
-                    starting = false, running = true, statusText = "桌面运行中（仅本机回环监听，带随机密码保护）", lastError = null
+                    starting = false, running = true,
+                    statusText = "桌面运行中（仅本机回环监听，带随机密码保护）",
+                    lastError = null,
+                    diagnostics = diag
                 )
                 Result.success(Unit)
             } catch (t: Throwable) {
@@ -209,6 +227,26 @@ class LinuxDesktopSession(
         stopInternal(killTracked = true)
     }
 
+    /** 收集桌面进程 / 可见窗口 / 各组件日志摘要，用于定位"能连上但空白"等问题。 */
+    private suspend fun collectDiagnostics(distroId: String): String {
+        val cmd = """
+            echo "== visible windows =="
+            (xdotool search --onlyvisible --name '.*' 2>&1 | head -n 20) || true
+            echo "== processes =="
+            (ps -ef 2>/dev/null | grep -E 'Xvfb|openbox|tint2|chromium|x11vnc|websockify' | grep -v grep) || true
+            echo "== openbox.log =="
+            tail -n 15 /tmp/aibox-openbox.log 2>/dev/null || true
+            echo "== tint2.log =="
+            tail -n 15 /tmp/aibox-tint2.log 2>/dev/null || true
+            echo "== chromium.log =="
+            tail -n 25 /tmp/aibox-chromium.log 2>/dev/null || true
+            echo "== x11vnc.log =="
+            tail -n 10 /tmp/aibox-x11vnc.log 2>/dev/null || true
+        """.trimIndent()
+        val r = runCatching { runtime.exec(cmd, timeoutMs = 15_000L, distroId = distroId) }.getOrNull()
+        return ((r?.stdout.orEmpty() + "\n" + r?.stderr.orEmpty()).trim()).takeLast(5000)
+    }
+
     private suspend fun stopInternal(killTracked: Boolean) {
         process?.let { p ->
             runCatching { p.destroy() }
@@ -231,7 +269,7 @@ class LinuxDesktopSession(
         }
         _state.value = _state.value.copy(
             starting = false, running = false, url = "", password = "",
-            statusText = "桌面已停止", lastError = null
+            statusText = "桌面已停止", lastError = null, diagnostics = ""
         )
     }
 
@@ -248,24 +286,36 @@ class LinuxDesktopSession(
         chmod 1777 /tmp/.X11-unix
         rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null
 
+        rm -f /tmp/aibox-openbox.log /tmp/aibox-tint2.log /tmp/aibox-chromium.log /tmp/aibox-x11vnc.log 2>/dev/null
         Xvfb :99 -screen 0 1280x720x24 -nolisten tcp -extension MIT-SHM -ac &
-        # 等 X socket 真正出现再往下走：固定 sleep 2 在慢设备上会让 x11vnc 抢跑失败。
-        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-          [ -S /tmp/.X11-unix/X99 ] && break
+        # 等 X 真正可接受连接再往下走（只看 socket 文件会抢跑）：优先 xdpyinfo 探测，缺失时退回 socket 检查。
+        n=0
+        while [ "${'$'}n" -lt 50 ]; do
+          if command -v xdpyinfo >/dev/null 2>&1; then
+            xdpyinfo -display :99 >/dev/null 2>&1 && break
+          else
+            [ -S /tmp/.X11-unix/X99 ] && break
+          fi
+          n=${'$'}((n + 1))
           sleep 0.2
         done
         sleep 0.3
 
+        export NO_AT_BRIDGE=1
+        export LIBGL_ALWAYS_SOFTWARE=1
         if command -v openbox >/dev/null 2>&1; then
           openbox >/tmp/aibox-openbox.log 2>&1 &
         fi
         if command -v tint2 >/dev/null 2>&1; then
           tint2 >/tmp/aibox-tint2.log 2>&1 &
         fi
+        sleep 0.4
 
         CHROME="${'$'}(command -v chromium || command -v chromium-browser || true)"
         if [ -n "${'$'}CHROME" ]; then
-          "${'$'}CHROME" --no-sandbox --disable-dev-shm-usage --disable-gpu --enable-unsafe-swiftshader --remote-debugging-port=9222 --remote-allow-origins='*' --user-data-dir=/workspace/.browser-profile --window-size=1280,720 --no-first-run --no-default-browser-check about:blank >/tmp/aibox-chromium.log 2>&1 &
+          # --no-zygote / --ozone-platform=x11：proot 下 zygote 容易崩，显式指定 X11 后端；
+          # 用户数据目录放 rootfs 内 /tmp，避免绑定挂载 /workspace 上硬链接/权限问题。
+          "${'$'}CHROME" --no-sandbox --no-zygote --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu --enable-unsafe-swiftshader --ozone-platform=x11 --remote-debugging-port=9222 --remote-allow-origins='*' --user-data-dir=/tmp/aibox-chromium-profile --start-maximized --no-first-run --no-default-browser-check file:///tmp/aibox-home.html >/tmp/aibox-chromium.log 2>&1 &
         fi
 
         x11vnc -storepasswd "$pass" /root/.vnc/passwd >/dev/null 2>&1
@@ -308,6 +358,48 @@ class LinuxDesktopSession(
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
         val rnd = SecureRandom()
         return buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
+    }
+
+    companion object {
+        /** Chromium 起始页：DOM 内联单文件，离线可用；避免 about:blank 看起来像"空白桌面"。 */
+        private val DESKTOP_HOME_HTML = """
+            <!doctype html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width,initial-scale=1">
+              <title>AIBox Linux 桌面</title>
+              <style>
+                html,body{margin:0;height:100%;background:#111318;color:#e6e6e6;
+                  font-family:system-ui,-apple-system,"Noto Sans CJK SC",sans-serif;}
+                .wrap{height:100%;display:flex;align-items:center;justify-content:center;}
+                .card{max-width:720px;padding:36px 42px;border-radius:18px;
+                  background:#1b1e26;border:1px solid #2c313d;box-shadow:0 12px 40px rgba(0,0,0,.35);}
+                h1{margin:0 0 10px;font-size:26px;font-weight:600;letter-spacing:.3px;}
+                p{margin:8px 0;color:#aab1bd;font-size:14px;line-height:1.7;}
+                code{background:#262b36;padding:2px 6px;border-radius:6px;color:#f0a38c;}
+                .links{margin-top:18px;display:flex;flex-wrap:wrap;gap:10px;}
+                a{display:inline-block;padding:9px 14px;border-radius:10px;background:#2a3040;
+                  color:#f0b3a2;text-decoration:none;font-size:13px;border:1px solid #3a4254;}
+                a:hover{background:#333b4e;}
+              </style>
+            </head>
+            <body>
+              <div class="wrap"><div class="card">
+                <h1>AIBox Linux 桌面</h1>
+                <p>这是运行在沙盒 proot 内的 <b>Debian 12 + Xvfb + Openbox + Chromium</b>。
+                   Chromium 已开启本机回环 CDP：<code>127.0.0.1:9222</code>（仅设备内可访问）。</p>
+                <p>可以用地址栏打开网页；桌面左下/底部的 tint2 面板可启动其它程序（右键桌面也有 Openbox 菜单）。
+                   需要帮助时可在 App 的「桌面」页查看「诊断」信息。</p>
+                <div class="links">
+                  <a href="https://www.bing.com" target="_blank" rel="noopener">Bing</a>
+                  <a href="https://duckduckgo.com" target="_blank" rel="noopener">DuckDuckGo</a>
+                  <a href="https://example.com" target="_blank" rel="noopener">example.com</a>
+                </div>
+              </div></div>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
 }

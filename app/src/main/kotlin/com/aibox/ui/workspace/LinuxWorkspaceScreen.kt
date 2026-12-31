@@ -901,6 +901,8 @@ private fun DesktopTab(
     var reloadTick by remember { mutableIntStateOf(0) }
     var lastLoadedUrl by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var showDiag by remember { mutableStateOf(false) }
+    var webDiag by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(
@@ -929,6 +931,12 @@ private fun DesktopTab(
                             Text("重载画面", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
                         }
                     }
+                    if (dState.diagnostics.isNotBlank() || dState.lastError != null || webDiag.isNotBlank()) {
+                        TextButton(
+                            onClick = { showDiag = !showDiag },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) { Text(if (showDiag) "收起诊断" else "诊断", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                    }
                     TextButton(onClick = onOpenComponents) { Text("组件中心", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
                 }
                 if (dState.running) {
@@ -939,6 +947,30 @@ private fun DesktopTab(
                 }
                 dState.lastError?.let {
                     Text(it, fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.error)
+                }
+                if (showDiag) {
+                    val diagText = buildString {
+                        if (dState.diagnostics.isNotBlank()) append(dState.diagnostics)
+                        if (webDiag.isNotBlank()) {
+                            if (isNotEmpty()) append('\n')
+                            append("== WebView ==\n").append(webDiag)
+                        }
+                    }
+                    if (diagText.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                diagText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                                    .verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -957,7 +989,26 @@ private fun DesktopTab(
                             settings.domStorageEnabled = true
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
-                            webViewClient = WebViewClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: android.webkit.WebResourceRequest?,
+                                    error: android.webkit.WebResourceError?
+                                ) {
+                                    webDiag = "load error ${error?.errorCode}: ${error?.description} ${request?.url}"
+                                    super.onReceivedError(view, request, error)
+                                }
+                            }
+                            webChromeClient = object : android.webkit.WebChromeClient() {
+                                override fun onConsoleMessage(
+                                    consoleMessage: android.webkit.ConsoleMessage
+                                ): Boolean {
+                                    if (consoleMessage.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                                        webDiag = (webDiag + "\nJS: " + consoleMessage.message()).takeLast(1500)
+                                    }
+                                    return super.onConsoleMessage(consoleMessage)
+                                }
+                            }
                             webViewRef = this
                         }
                     },
