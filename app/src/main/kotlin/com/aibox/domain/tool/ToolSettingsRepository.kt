@@ -70,6 +70,7 @@ class ToolSettingsRepository(private val context: Context) {
     private val enabledToolsKey = stringSetPreferencesKey("enabled_tool_ids")
     private val migratedV25ToolsKey = booleanPreferencesKey("tool_defaults_migrated_v25")
     private val migratedMemoryToolKey = booleanPreferencesKey("tool_defaults_migrated_memory_v1")
+    private val migratedDesktopToolsKey = booleanPreferencesKey("tool_defaults_migrated_desktop_v1")
     private val autoConfirmToolsKey = stringSetPreferencesKey("autoconfirm_tool_ids")
     // 显式 active 布尔位区分「未覆写（跟随共用）」与「覆写为空集合（一个工具都不启用）」
     private val cloudOverrideActiveKey = booleanPreferencesKey("cloud_tool_ids_override_active")
@@ -140,6 +141,25 @@ class ToolSettingsRepository(private val context: Context) {
         LogSystem.info(TAG, "v25 tool defaults migration applied (9 new tools merged)")
     }
 
+    /** 一次性迁移：把 Linux 桌面 AI 操控工具（desktop_observe / desktop_act）并入默认启用集（含独立覆写集）。 */
+    suspend fun migrateDesktopToolsDefault() {
+        context.toolSettingsDataStore.edit { prefs ->
+            if (prefs[migratedDesktopToolsKey] == true) return@edit
+            val newIds = DESKTOP_AI_TOOLS
+            prefs[enabledToolsKey] = (prefs[enabledToolsKey] ?: defaultEnabledTools()) + newIds
+            if (prefs[cloudOverrideActiveKey] == true) {
+                val sharedNow = prefs[enabledToolsKey] ?: defaultEnabledTools()
+                prefs[cloudOverrideKey] = (prefs[cloudOverrideKey] ?: sharedNow) + newIds
+            }
+            if (prefs[localOverrideActiveKey] == true) {
+                val sharedNow = prefs[enabledToolsKey] ?: defaultEnabledTools()
+                prefs[localOverrideKey] = (prefs[localOverrideKey] ?: sharedNow) + newIds
+            }
+            prefs[migratedDesktopToolsKey] = true
+        }
+        LogSystem.info(TAG, "desktop AI tools default migration applied")
+    }
+
     /** 一次性迁移：把 memory_write 并入默认启用集（含独立覆写集），调用方再用角色/助手开关控制可见性。 */
     suspend fun migrateMemoryToolDefault() {
         context.toolSettingsDataStore.edit { prefs ->
@@ -167,6 +187,25 @@ class ToolSettingsRepository(private val context: Context) {
             prefs[enabledToolsKey] = next
         }
         LogSystem.info(TAG, "Tool $toolId enabled=$enabled")
+    }
+
+    /** 在共用集与所有已激活的独立覆写集中同时增删若干工具（桌面 AI 操控开关一键启停用）。 */
+    suspend fun setToolsEnabledForAllScopes(ids: Collection<String>, enabled: Boolean) {
+        if (ids.isEmpty()) return
+        context.toolSettingsDataStore.edit { prefs ->
+            val shared = prefs[enabledToolsKey] ?: defaultEnabledTools()
+            val nextShared = if (enabled) shared + ids else shared - ids
+            prefs[enabledToolsKey] = nextShared
+            if (prefs[cloudOverrideActiveKey] == true) {
+                val cur = prefs[cloudOverrideKey] ?: shared
+                prefs[cloudOverrideKey] = if (enabled) cur + ids else cur - ids
+            }
+            if (prefs[localOverrideActiveKey] == true) {
+                val cur = prefs[localOverrideKey] ?: shared
+                prefs[localOverrideKey] = if (enabled) cur + ids else cur - ids
+            }
+        }
+        LogSystem.info(TAG, "Tools ${ids.sorted()} enabled=$enabled (all scopes)")
     }
 
     /** 批量设置启用列表（默认写共用集，向后兼容旧调用）。 */
@@ -358,11 +397,14 @@ class ToolSettingsRepository(private val context: Context) {
         "workspace_list",
         "skill_load",
         "memory_write"
-    ) + NEW_V24_TOOLS
+    ) + NEW_V24_TOOLS + DESKTOP_AI_TOOLS
 
     companion object {
         private const val TAG = "aibox.tool.settings"
         private const val ENC_VALUE_PREFIX = "enc:"
+
+        /** Linux 桌面 AI 操控工具：只作用于沙盒 Xvfb 桌面；写操作走 ADVANCED 逐步确认。 */
+        val DESKTOP_AI_TOOLS = setOf("desktop_observe", "desktop_act")
 
         /** v24 合并批新增工具：默认启用让模型「看得到」，凭据缺失时工具返回明确配置指引而非让模型说未实现。 */
         private val NEW_V24_TOOLS = setOf(

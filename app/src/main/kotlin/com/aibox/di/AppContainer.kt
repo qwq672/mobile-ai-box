@@ -447,6 +447,7 @@ class AppContainer(context: Context) {
         appScope.launch {
             runCatching { toolSettingsRepository.migrateNewToolsDefaultsV25() }
             runCatching { toolSettingsRepository.migrateMemoryToolDefault() }
+            runCatching { toolSettingsRepository.migrateDesktopToolsDefault() }
         }
         // 同步持久化的首选语音引擎到注册中心，保证聊天朗读 getDefaultTtsProvider() 直接拿到首选引擎。
         appScope.launch {

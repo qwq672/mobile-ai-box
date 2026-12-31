@@ -305,13 +305,13 @@ class LinuxComponentManager(
             LinuxComponentSpec(
                 id = "desktop",
                 title = "轻桌面环境 + 远程画面（noVNC）",
-                subtitle = "Openbox + tint2 + x11vnc + noVNC/websockify（叠装于浏览器栈之上，可在 App 内直接看桌面并触控接管）",
-                verifyExpr = "command -v openbox >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1 && command -v websockify >/dev/null 2>&1",
+                subtitle = "Openbox + tint2 + xdotool/scrot + x11vnc + noVNC/websockify（叠装于浏览器栈之上，可在 App 内看桌面、触控接管，并供 AI 观察屏幕与操控）",
+                verifyExpr = "command -v openbox >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1 && command -v websockify >/dev/null 2>&1 && command -v scrot >/dev/null 2>&1",
                 debianPackages = listOf(
-                    "openbox", "tint2", "xdotool", "x11vnc", "novnc", "websockify"
+                    "openbox", "tint2", "xdotool", "scrot", "x11vnc", "novnc", "websockify"
                 ),
                 alpinePackages = listOf(
-                    "openbox", "tint2", "xdotool", "x11vnc", "novnc", "websockify"
+                    "openbox", "tint2", "xdotool", "scrot", "x11vnc", "novnc", "websockify"
                 ),
                 debianDownloadLabel = "增量约 30~60MB 下载（会自动补装浏览器栈）",
                 alpineDownloadLabel = "增量约 40MB 下载（会自动补装浏览器栈）",

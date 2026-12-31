@@ -90,6 +90,9 @@ import com.aibox.domain.linux.LinuxRuntimeProvider
 import com.aibox.domain.module.ModuleDiscoveryService
 import com.aibox.domain.linux.ProotLinuxRuntime
 import com.aibox.domain.linux.LinuxDesktopService
+import com.aibox.domain.tool.ToolScope
+import com.aibox.domain.tool.ToolScopeState
+import com.aibox.domain.tool.ToolSettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -903,6 +906,13 @@ private fun DesktopTab(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showDiag by remember { mutableStateOf(false) }
     var webDiag by remember { mutableStateOf("") }
+    val toolRepo = remember { ToolSettingsRepository(context) }
+    val scopeState by toolRepo.scopeStateFlow.collectAsStateWithLifecycle(initialValue = ToolScopeState())
+    val cloudToolIds = scopeState.effective(ToolScope.CLOUD)
+    val localToolIds = scopeState.effective(ToolScope.LOCAL)
+    val aiEnabled = listOf("desktop_observe", "desktop_act").all {
+        it in cloudToolIds && it in localToolIds
+    }
 
     Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(
@@ -970,6 +980,52 @@ private fun DesktopTab(
                                     .verticalScroll(rememberScrollState())
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("AI 操控桌面（实验）", fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        if (aiEnabled) "已启用" else "未启用",
+                        fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp,
+                        color = if (aiEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    "启用后模型可调用 desktop_observe 查看屏幕与窗口（只读自动执行），desktop_act 点击/拖动/输入/按键（每步都会弹窗确认）。仅作用于本沙盒桌面，不影响手机系统；使用时桌面需保持运行。首次截图若缺少 scrot 会自动尝试安装，也可在组件中心重装「轻桌面环境」补齐。",
+                    fontFamily = FontFamily.SansSerif, fontSize = 11.5.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!aiEnabled) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    toolRepo.setToolsEnabledForAllScopes(listOf("desktop_observe", "desktop_act"), true)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) { Text("启用 AI 操控", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    toolRepo.setToolsEnabledForAllScopes(listOf("desktop_observe", "desktop_act"), false)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) { Text("关闭 AI 操控", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
                     }
                 }
             }

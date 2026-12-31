@@ -110,6 +110,13 @@ class ToolBootstrap(
         okCount += safeRegister("WorkspaceListTool") {
             registry.register(WorkspaceListTool(com.aibox.domain.linux.LinuxRuntimeProvider.workspace(appContext)))
         }
+        // AI 操控 Linux 沙盒桌面：观察（只读截图+窗口列表）+ 动作（每步确认）
+        okCount += safeRegister("DesktopObserveTool") {
+            registry.register(com.aibox.domain.tool.builtin.DesktopObserveTool(appContext))
+        }
+        okCount += safeRegister("DesktopActTool") {
+            registry.register(com.aibox.domain.tool.builtin.DesktopActTool(appContext))
+        }
         okCount += safeRegister("SkillLoadTool") {
             registry.register(com.aibox.domain.tool.builtin.SkillLoadTool(com.aibox.domain.skill.SkillProvider.manager(appContext)))
         }
@@ -250,8 +257,8 @@ class ToolBootstrap(
     companion object {
         private const val TAG = "aibox.tool.bootstrap"
 
-        /** 当前已实现内置工具数（不含 MCP 动态注册工具）：v29 28 + skill_load 1 = 29。 */
-        private const val EXPECTED_BUILTIN_TOOLS = 29
+        /** 当前已实现内置工具数（不含 MCP 动态注册工具）：v29 29 + desktop_observe/desktop_act = 31。 */
+        private const val EXPECTED_BUILTIN_TOOLS = 31
     }
 }
 

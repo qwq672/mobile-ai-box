@@ -71,6 +71,22 @@ class ImageStore(private val context: Context) {
         }
     }
 
+    /** 直接落盘本地生成的图片字节（如桌面截图），返回本地文件路径；超限/失败返回 null。 */
+    suspend fun saveBytes(bytes: ByteArray, prefix: String, ext: String = "png"): String? = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty() || bytes.size > MAX_BYTES) return@withContext null
+        runCatching {
+            dir.mkdirs()
+            val safePrefix = prefix.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "img" }
+            val file = File(dir, "${safePrefix}_${System.currentTimeMillis()}.$ext")
+            file.writeBytes(bytes)
+            trimIfNeeded()
+            file.absolutePath
+        }.getOrElse {
+            LogSystem.warn(TAG, "saveBytes failed: ${it.message}")
+            null
+        }
+    }
+
     /** 下载多张，返回成功落盘的路径列表（跳过失败的）。 */
     suspend fun saveAll(urls: List<String>, limit: Int): List<String> {
         val out = mutableListOf<String>()
