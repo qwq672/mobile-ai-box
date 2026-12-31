@@ -73,6 +73,7 @@ import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -637,6 +638,17 @@ fun SettingsScreen(
                             ) },
                             trailingContent = { Switch(checked = ui.aiAutoTitle, onCheckedChange = vm::onAiAutoTitleChange) },
                             leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                            colors = cardListItemColors()
+                        )
+                        CardDivider(startIndent = 56.dp)
+                        ListItem(
+                            headlineContent = { Text("节日与个性化问候") },
+                            supportingContent = { Text(
+                                "根据节假日（春节、端午、中秋等）、周末、最近会话与本地使用统计，" +
+                                    "调整主页问候/轻建议和聊天空态建议。统计只保存在本机、不上传；关闭后恢复按时段随机。"
+                            ) },
+                            trailingContent = { Switch(checked = ui.greetingPersonalization, onCheckedChange = vm::onGreetingPersonalizationChange) },
+                            leadingContent = { Icon(Icons.Outlined.WbSunny, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
                     }

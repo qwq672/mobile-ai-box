@@ -1,6 +1,7 @@
 package com.aibox.ui.theme
 
 import java.time.LocalDate
+import kotlin.random.Random
 
 /**
  * 时段与成对问候语料（主页 + 新对话页共用同一套产品人格）。
@@ -84,6 +85,12 @@ private val PAIRED_GREETINGS: Map<DayPeriod, List<GreetingPair>> = mapOf(
 /** 从当前时段语料中抽一对；跨时段时由调用方以 period 为 key 重抽。 */
 fun greetingFor(period: DayPeriod): GreetingPair =
     PAIRED_GREETINGS.getValue(period).random()
+
+/** 可复现抽取：同一天同一时段稳定得到同一对问候，避免重组时跳字。 */
+fun greetingFor(period: DayPeriod, seed: Long): GreetingPair {
+    val list = PAIRED_GREETINGS.getValue(period)
+    return list[Random(seed).nextInt(list.size)]
+}
 
 /** "12月24日 · 周四"；用固定映射避免不同 ROM 的星期缩写不一致。 */
 fun dateLabel(date: LocalDate): String {

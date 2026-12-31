@@ -57,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -196,6 +197,27 @@ private fun MainNav() {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
+    // 本地使用统计：记录各功能入口打开次数（仅聚合计数，用于主页/聊天空态的偏好建议）。
+    LaunchedEffect(currentRoute) {
+        val feature = when (currentRoute) {
+            Dest.Chat.route -> "chat"
+            Dest.Roleplay.route -> "roleplay"
+            Dest.ImageGen.route -> "imagegen"
+            Dest.Asr.route -> "asr"
+            Dest.Tts.route -> "tts"
+            Dest.Translate.route -> "translate"
+            Dest.Benchmark.route -> "benchmark"
+            Dest.Modules.route -> "modules"
+            Dest.Workspace.route -> "workspace"
+            else -> null
+        }
+        if (feature != null) {
+            runCatching {
+                com.aibox.AIBoxApp.instance.container.usageStatsRepository.recordFunctionOpen(feature)
+            }
+        }
+    }
+
     val navigateMainTab: (String) -> Unit = { target ->
         if (target != currentRoute) {
             nav.navigate(target) {
@@ -310,6 +332,33 @@ private fun MainNav() {
                             }
                             // 普通对话不沿用上一次的历史会话 id
                             nav.currentBackStackEntry?.savedStateHandle?.let { it.set("sessionId", 0L); it.set("sessionTick", System.currentTimeMillis()) }
+                        },
+                        onOpenChatWithPrompt = { prompt ->
+                            // 主页可点击建议：带入聊天并直接作为第一条消息发出
+                            RoleplayLauncher.setPending(0L, 0L)
+                            com.aibox.ui.chat.ChatPromptLauncher.setPendingPrompt(prompt)
+                            nav.navigate(Dest.Chat.route) {
+                                popUpTo(Dest.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                            nav.currentBackStackEntry?.savedStateHandle?.apply {
+                                set("sessionId", 0L)
+                                set("sessionTick", System.currentTimeMillis())
+                            }
+                        },
+                        onOpenSession = { sid ->
+                            // 主页「接着上次聊」：直接打开指定历史会话
+                            RoleplayLauncher.setPending(0L, 0L)
+                            nav.navigate(Dest.Chat.route) {
+                                popUpTo(Dest.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                            nav.currentBackStackEntry?.savedStateHandle?.apply {
+                                set("sessionId", sid)
+                                set("sessionTick", System.currentTimeMillis())
+                            }
                         },
                         onOpenRoleplay = {
                             nav.navigate(Dest.Roleplay.route) {

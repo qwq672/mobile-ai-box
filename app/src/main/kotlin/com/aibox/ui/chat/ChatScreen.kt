@@ -169,8 +169,8 @@ import com.aibox.ui.theme.GLASS_OFF
 import com.aibox.ui.theme.LocalGlassMode
 import com.aibox.ui.theme.ambientWarmGlow
 import com.aibox.ui.theme.contentInset
-import com.aibox.ui.theme.dayPeriodOf
-import com.aibox.ui.theme.greetingFor
+import com.aibox.ui.theme.GreetingPlan
+import com.aibox.ui.theme.rememberGreetingPlan
 import com.aibox.ui.theme.edgeHighlight
 import com.aibox.ui.theme.SquircleShape
 import com.aibox.ui.theme.glassSource
@@ -218,6 +218,8 @@ fun ChatScreen(
     onOpenSessionById: (Long) -> Unit = {}
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    // 空会话问候与建议：节日 / 周末 / 最近使用情况（与主页共用 GreetingEngine）
+    val greetingPlan = rememberGreetingPlan(hasModel = ui.hasModel)
     val runBadges by AIBoxApp.instance.container.chatRunCoordinator.badges.collectAsStateWithLifecycle()
     val promptBroker = AIBoxApp.instance.container.uiPromptBroker
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -243,12 +245,19 @@ fun ChatScreen(
         val req = com.aibox.ui.roleplay.RoleplayLauncher.consume()
         when {
             reqGroup != null && reqGroup > 0L -> vm.startGroupChat(reqGroup)
-            req == null -> when {
-                sessionId != 0L -> if (vm.ui.value.sessionId != sessionId) vm.loadSession(sessionId)
-                // 仅当当前确实还停在某个会话/有消息时才 reset；
-                // 已经是空白新对话时跳过，避免 sessionId 同步为 0 后重复 reset 打断正在进行的动作。
-                vm.ui.value.sessionId != 0L || vm.ui.value.messages.isNotEmpty() -> vm.resetToChat()
-                else -> Unit
+            req == null -> {
+                when {
+                    sessionId != 0L -> if (vm.ui.value.sessionId != sessionId) vm.loadSession(sessionId)
+                    // 仅当当前确实还停在某个会话/有消息时才 reset；
+                    // 已经是空白新对话时跳过，避免 sessionId 同步为 0 后重复 reset 打断正在进行的动作。
+                    vm.ui.value.sessionId != 0L || vm.ui.value.messages.isNotEmpty() -> vm.resetToChat()
+                    else -> Unit
+                }
+                // 主页可点击建议带入的 prompt：切到空白新对话后直接发出
+                if (sessionId == 0L) {
+                    val pendingPrompt = ChatPromptLauncher.consume()
+                    if (!pendingPrompt.isNullOrBlank()) vm.send(pendingPrompt)
+                }
             }
             req.first > 0L -> vm.startRoleplay(req.first, req.second)
             sessionId != 0L -> vm.loadSession(sessionId)
@@ -813,6 +822,7 @@ fun ChatScreen(
                                 top = inner.calculateTopPadding(),
                                 bottom = bottomOverlayDp
                             ),
+                            plan = greetingPlan,
                             onSuggestion = { vm.send(it) },
                             greeting = if (ui.mode == "ROLEPLAY") ui.characterGreeting else "",
                             characterName = if (ui.mode == "ROLEPLAY") ui.characterName else "",
@@ -2082,68 +2092,29 @@ private fun EmptyModelState() {
 }
 
 /**
- * 空会话建议池（30 条，全部自包含，适合第一次对话 / 任务开始）。
- *
- * 剔除"把这段话改写""这段代码哪里有问题""解释一下这件事"等依赖上文的句子，
- * 并加入"最近有啥事"这类真正适合开场的闲聊。每次进入随机抽 3 条，无定时轮播。
- */
-private val CHAT_SUGGESTIONS = listOf(
-    "最近有啥事",
-    "今天有什么值得聊的？",
-    "给我讲个冷知识吧",
-    "用三句话介绍一下你自己",
-    "聊聊你最擅长的三件事",
-    "帮我列一份今天的待办清单",
-    "把一件复杂的事拆成小步骤",
-    "用通俗的话解释一下 MoE 模型",
-    "用一个比喻解释注意力机制",
-    "什么是本地推理，和云端有什么不一样？",
-    "帮我写一段周末出行计划",
-    "给我三个标题选项：关于秋天的短句",
-    "帮我写一封请假邮件",
-    "推荐三本入门书，附一句话理由",
-    "我想练口语，陪我聊两句",
-    "帮我想几个产品名字",
-    "用表格对比一下 A 和 B 方案",
-    "帮我安排一个番茄钟计划",
-    "为什么手机跑大模型会发热？",
-    "给我一个提高专注力的小方法",
-    "想学一个新技能，从哪开始？",
-    "帮我把一个模糊的想法理清楚",
-    "写一首关于夜晚的短诗",
-    "给我讲个睡前小故事",
-    "如果明天只有一件事要做，该做什么？",
-    "帮我想几个周末不外出也能做的事",
-    "给我一份简单的自我介绍模板",
-    "聊聊最近让你觉得有意思的事",
-    "我想认真聊会儿，帮我开个头",
-    "随便问点什么，陪我打发会儿时间"
-)
-
-/**
- * 空会话：左对齐时段问候 + 靠左建议（2026-12-24）。
+ * 空会话：左对齐动态问候 + 靠左建议（2026-12-24）。
  *
  * 与消息流共用同一条 20dp 左基线、从顶部起始，去掉中央图标与居中排布——
  * 空态即"对话的第一条内容"，发出第一句时只是往下续，不发生页面跳变。
- * 问候与主页共用 [greetingFor] 成对语料，标点按语气：逗号等你接，句号带主张。
+ * 问候与建议来自 [GreetingPlan]（节日 / 时段 / 周末 / 使用情况混排），标点按语气：
+ * 逗号等你接，句号带主张。角色扮演会话保留角色开场白与角色向建议。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EmptyChatState(
     modifier: Modifier = Modifier,
+    plan: GreetingPlan,
     onSuggestion: (String) -> Unit,
     greeting: String = "",
     characterName: String = "",
     characterEmoji: String = "",
     personaName: String = ""
 ) {
-    val period = dayPeriodOf(java.time.LocalDateTime.now().hour)
-    val pair = remember(period) { greetingFor(period) }
-    val suggestions = remember(characterName) {
+    val suggestions = remember(characterName, plan.chatSuggestions) {
         if (characterName.isNotBlank()) {
             listOf("你好呀", "我们聊聊吧", "今天过得怎么样？")
         } else {
-            CHAT_SUGGESTIONS.shuffled().take(3)
+            plan.chatSuggestions
         }
     }
     val roleSubtitle = if (characterName.isNotBlank()) {
@@ -2183,7 +2154,7 @@ private fun EmptyChatState(
             }
         } else {
             Text(
-                pair.headline,
+                plan.headline,
                 style = Type.headingMedium,
                 fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -2191,7 +2162,7 @@ private fun EmptyChatState(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                pair.followUp,
+                plan.followUp,
                 style = Type.titleMedium,
                 fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -113,6 +113,8 @@ class SettingsRepository(private val context: Context) {
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         // 云端模型首次建会话时自动生成标题（默认开启，失败降级，不覆盖用户已命名标题）
         val AI_AUTO_TITLE = booleanPreferencesKey("ai_auto_title")
+        // 节日与个性化问候/建议（默认开启；关闭后主页与聊天空态退回基础时段问候 + 通用建议）
+        val GREETING_PERSONALIZATION = booleanPreferencesKey("greeting_personalization")
         // 聊天里 ```html 围栏的即时 WebView 预览（默认关闭，避免误触/性能顾虑）
         val HTML_PREVIEW = booleanPreferencesKey("html_preview")
     }
@@ -191,6 +193,9 @@ class SettingsRepository(private val context: Context) {
 
     /** 云端模型首次建会话时自动生成标题。默认开启；失败降级，不覆盖用户已命名标题。 */
     val aiAutoTitle: Flow<Boolean> = context.dataStore.data.map { it[Keys.AI_AUTO_TITLE] ?: true }
+
+    /** 节日与个性化问候/建议（基于节假日、周末、最近会话与本地使用统计）。默认开启。 */
+    val greetingPersonalization: Flow<Boolean> = context.dataStore.data.map { it[Keys.GREETING_PERSONALIZATION] ?: true }
 
     /** 角色扮演默认「我的身份」id（0 = 未指定，取第一个身份）。 */
     val defaultPersonaId: Flow<Long> = context.dataStore.data.map { it[Keys.DEFAULT_PERSONA_ID] ?: 0L }
@@ -416,6 +421,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAiAutoTitle(on: Boolean) =
         context.dataStore.edit { it[Keys.AI_AUTO_TITLE] = on }
+
+    suspend fun setGreetingPersonalization(on: Boolean) =
+        context.dataStore.edit { it[Keys.GREETING_PERSONALIZATION] = on }
 
     // ===================================================
     // B3 WebSearchTool：第三方搜索引擎 API key

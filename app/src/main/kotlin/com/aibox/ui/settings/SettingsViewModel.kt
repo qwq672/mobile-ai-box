@@ -53,6 +53,8 @@ class SettingsViewModel : ViewModel() {
         val reduceMotion: Boolean = false,
         /** 云端模型首次建会话时 AI 自动生成标题（默认开启）。 */
         val aiAutoTitle: Boolean = true,
+        /** 节日与个性化问候/建议（默认开启；关闭后主页与聊天空态退回基础时段问候 + 通用建议）。 */
+        val greetingPersonalization: Boolean = true,
         /** Beta：aibox:choices 选项卡片（默认关闭） */
         val choicesBeta: Boolean = false,
         /** Beta：直观表达（结构卡/释义卡/思维导图，默认关闭） */
@@ -184,6 +186,11 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch {
             container.settingsRepository.aiAutoTitle.collectLatest {
                 _ui.value = _ui.value.copy(aiAutoTitle = it)
+            }
+        }
+        viewModelScope.launch {
+            container.settingsRepository.greetingPersonalization.collectLatest {
+                _ui.value = _ui.value.copy(greetingPersonalization = it)
             }
         }
         viewModelScope.launch {
@@ -442,6 +449,11 @@ class SettingsViewModel : ViewModel() {
     /** AI 自动写会话标题开关（仅云端首次建会话生效）。 */
     fun onAiAutoTitleChange(on: Boolean) {
         viewModelScope.launch { container.settingsRepository.setAiAutoTitle(on) }
+    }
+
+    /** 节日与个性化问候/建议开关。 */
+    fun onGreetingPersonalizationChange(on: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setGreetingPersonalization(on) }
     }
 
     /** Beta：aibox:choices 选项卡片开关。 */

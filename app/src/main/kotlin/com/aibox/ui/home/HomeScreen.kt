@@ -65,7 +65,10 @@ import com.aibox.ui.ds.DsSignalDot
 import com.aibox.ui.ds.SignalKind
 import com.aibox.ui.ds.dsProgressiveGlass
 import com.aibox.ui.theme.DesignTokens
+import com.aibox.ui.theme.FeatureTarget
+import com.aibox.ui.theme.TipAction
 import com.aibox.ui.theme.Type
+import com.aibox.ui.theme.rememberGreetingPlan
 import com.aibox.ui.theme.GLASS_OFF
 import com.aibox.ui.theme.LocalGlassMode
 import com.aibox.ui.theme.edgeHighlight
@@ -117,6 +120,9 @@ fun HomeScreen(
     onOpenModelDetail: (ModelInfo) -> Unit,
     // P4-C：顶部「当前模型」胶囊入口，点击直达模型管理页
     onOpenModels: () -> Unit = {},
+    // 主页可点击轻建议：带 prompt 进聊天 / 直接打开历史会话
+    onOpenChatWithPrompt: (String) -> Unit = {},
+    onOpenSession: (Long) -> Unit = {},
     vm: HomeViewModel = viewModel(
         factory = HomeViewModelFactory(
             shortcutRepository = AIBoxApp.instance.container.shortcutRepository,
@@ -147,6 +153,9 @@ fun HomeScreen(
         }
         value = label
     }
+
+    // 动态问候与可点击轻建议：节日 / 周末 / 最近会话 / 本地使用情况
+    val greetingPlan = rememberGreetingPlan(hasModel = currentModelLabel != "选择模型")
 
     val hazeState = rememberAIBoxHazeState()
     val glassMode = LocalGlassMode.current
@@ -228,7 +237,26 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing24)
             ) {
                 item(key = "greeting") {
-                    GreetingHeader(Modifier.padding(top = DesignTokens.spacing12, bottom = DesignTokens.spacing4))
+                    GreetingHeader(
+                        plan = greetingPlan,
+                        onTipClick = { tip ->
+                            when (val action = tip.action) {
+                                is TipAction.ChatPrompt -> onOpenChatWithPrompt(action.prompt)
+                                is TipAction.RecentSession -> onOpenSession(action.sessionId)
+                                is TipAction.Feature -> when (action.target) {
+                                    FeatureTarget.ROLEPLAY -> onOpenRoleplay()
+                                    FeatureTarget.IMAGE_GEN -> onOpenImageGen(null)
+                                    FeatureTarget.ASR -> onOpenASR()
+                                    FeatureTarget.TTS -> onOpenTTS()
+                                    FeatureTarget.TRANSLATE -> onOpenTranslate()
+                                    FeatureTarget.BENCHMARK -> onOpenBenchmark()
+                                    FeatureTarget.MODULES -> onOpenModuleManager()
+                                    FeatureTarget.MODELS -> onOpenModels()
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(top = DesignTokens.spacing12, bottom = DesignTokens.spacing4)
+                    )
                 }
 
                 item(key = "engine_plate") {

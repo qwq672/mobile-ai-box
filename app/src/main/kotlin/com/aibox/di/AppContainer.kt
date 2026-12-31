@@ -80,6 +80,8 @@ class AppContainer(context: Context) {
     val cloudVoiceSettings: com.aibox.domain.audio.CloudVoiceSettings =
         com.aibox.domain.audio.CloudVoiceSettings(appContext)
     val chatRepository: ChatRepository = ChatRepository(appContext)
+    val usageStatsRepository: com.aibox.domain.usage.UsageStatsRepository =
+        com.aibox.domain.usage.UsageStatsRepository(appContext)
     /** 角色扮演：AI 角色 + 用户身份。 */
     val roleplayRepository: RoleplayRepository = RoleplayRepository(appContext)
     val downloadManager: DownloadManager = DownloadManager(appContext)
@@ -443,6 +445,10 @@ class AppContainer(context: Context) {
     }
 
     init {
+        // 记录本地使用统计（启动次数 / 连续天数 / 使用间隔），供主页与聊天空态做节日与使用情况适配。
+        appScope.launch {
+            runCatching { usageStatsRepository.recordAppLaunch() }
+        }
         // 一次性把 v24 新增的 9 个工具并入共用与已激活的独立启用集，保证模型能在 tools 列表里看到它们。
         appScope.launch {
             runCatching { toolSettingsRepository.migrateNewToolsDefaultsV25() }
