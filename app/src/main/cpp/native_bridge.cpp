@@ -1594,6 +1594,8 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
     }
     g_interrupt.store(false);
     g_mm_pos_keys.clear(); // 纯文本路径接管 KV 镜像，多模态位置镜像失效
+    const bool tool_mode_on = g_tool_mode.load();
+    g_tool_mode.store(false); // 单次消费：避免工具模式残留到后续直接调用 native 的轮次
 
     // 1. Tokenize（保留模板自带 BOS 判断由调用方通过 add_special 控制）
     std::vector<llama_token> tokens;
@@ -1723,7 +1725,6 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
             stop_reason = "length";
         } else {
             llama_perf_context_reset(g_ctx);
-            const bool tool_mode_on = g_tool_mode.load();
             llama_sampler* s = bridge_build_sampler();
             llama_sampler* ts = tool_mode_on ? build_tool_sampler() : nullptr;
             ToolBlockTracker tb;
@@ -1965,6 +1966,8 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
         return;
     }
     g_interrupt.store(false);
+    const bool tool_mode_on = g_tool_mode.load();
+    g_tool_mode.store(false); // 单次消费
 
     const int maxCtx = (int)llama_n_ctx(g_ctx);
     llama_memory_t mem = llama_get_memory(g_ctx);
@@ -2188,7 +2191,6 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
     if ((int)pos >= maxCtx - 1) {
         stop_reason = "length";
     } else {
-        const bool tool_mode_on = g_tool_mode.load();
         llama_sampler* s = bridge_build_sampler();
         llama_sampler* ts = tool_mode_on ? build_tool_sampler() : nullptr;
         ToolBlockTracker tb;
