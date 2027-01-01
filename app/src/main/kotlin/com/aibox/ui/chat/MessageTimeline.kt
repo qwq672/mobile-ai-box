@@ -157,18 +157,43 @@ fun stripToolCallBlocks(raw: String): String {
 
 /** 从模型输出里取出第一个工具调用（本地模型文本协议）。没有则返回 null。 */
 fun extractToolCall(raw: String): ToolCall? {
-    val fence = raw.indexOf(TOOL_FENCE)
-    if (fence >= 0) {
-        val end = raw.indexOf("```", fence + TOOL_FENCE.length)
-        val body = if (end < 0) raw.substring(fence + TOOL_FENCE.length) else raw.substring(fence + TOOL_FENCE.length, end)
-        decodeToolCall(body)?.let { return it }
+    if (raw.isBlank()) return null
+    // 思考草稿里出现的工具 JSON 不能执行：只看最后一个 </think> 之后，并剔除已闭合的 <think> 段。
+    // 若存在 <think> 却从未闭合，说明模型在思考中即被截断，一律不执行任何工具。
+    val lastCloseThink = raw.lastIndexOf("</think>")
+    val afterLastThink = when {
+        lastCloseThink >= 0 -> raw.substring(lastCloseThink + 8)
+        raw.contains("<think>") -> ""
+        else -> raw
     }
-    val tag = raw.indexOf("<tool_call>")
-    if (tag >= 0) {
-        val end = raw.indexOf("</tool_call>", tag)
-        val body = if (end < 0) raw.substring(tag + 11) else raw.substring(tag + 11, end)
-        decodeToolCall(body)?.let { return it }
+    val visible = THINK_CLOSED_REGEX.replace(afterLastThink, "")
+    if (visible.isBlank()) return null
+
+    data class Segment(val start: Int, val body: String)
+    val segments = mutableListOf<Segment>()
+    var idx = 0
+    while (idx < visible.length) {
+        val tag = visible.indexOf("<tool_call>", idx)
+        val fence = visible.indexOf(TOOL_FENCE, idx)
+        if (tag < 0 && fence < 0) break
+        if (tag >= 0 && (fence < 0 || tag < fence)) {
+            val end = visible.indexOf("</tool_call>", tag + 11)
+            val body = if (end < 0) visible.substring(tag + 11) else visible.substring(tag + 11, end)
+            segments.add(Segment(tag, body))
+            idx = if (end < 0) visible.length else end + 12
+        } else {
+            val end = visible.indexOf("```", fence + TOOL_FENCE.length)
+            val body = if (end < 0) visible.substring(fence + TOOL_FENCE.length) else visible.substring(fence + TOOL_FENCE.length, end)
+            segments.add(Segment(fence, body))
+            idx = if (end < 0) visible.length else end + 3
+        }
     }
+    for (s in segments) decodeToolCall(s.body)?.let { return it }
+
+    // 裸 JSON 兜底：小模型（尤其无思考模式）常直接输出 {"name":..., "arguments":...}。
+    // 仅在去掉首尾空白后整段就是 JSON 对象时触发，调用方还须过 toolAllowlist 白名单。
+    val trimmed = visible.trim()
+    if (trimmed.startsWith("{")) decodeToolCall(trimmed)?.let { return it }
     return null
 }
 
@@ -199,35 +224,64 @@ fun encodeToolPartMarker(part: MsgPart): String {
  * 每个工具只占一行（名称 + 参数键 + 截断后的说明），不再内联完整 JSON Schema：
  * 小模型上下文有限，长 schema 会显著提高复读与胡编工具参数的概率。
  */
+/**
+ * 本地工具提示词采用 Qwen 系原生 `<tools>` 格式（与模型预训练/对齐时的工具提示分布一致），
+ * 再附简短的边界约束。工具按名称字典序排列，保证跨轮提示词前缀稳定、不破坏 KV 前缀复用。
+ */
 fun buildToolPrompt(tools: List<ToolFunctionSchema>): String {
     if (tools.isEmpty()) return ""
-    val lines = tools.joinToString("\n") { t ->
-        val params = parameterSummary(t.parameters)
-        val desc = t.description.lineSequence().firstOrNull()?.trim()?.take(60).orEmpty()
-        if (params.isBlank()) "- ${t.name}：$desc" else "- ${t.name}（$params）：$desc"
-    }
-    return """# 工具使用规则（严格遵守）
-本轮允许调用的工具共 ${tools.size} 个：
-$lines
+    val sorted = tools.sortedBy { it.name }
+    val schemas = sorted.joinToString("\n") { t -> compactToolSchema(t) }
+    return """# Tools
 
-【默认不调用】
-- 日常聊天、问候寒暄、闲聊、情绪陪伴、常识问答、解释概念、翻译、写作、续写、总结已知信息：一律不调用工具，直接用文字回答。
-- 用户没有明确要求执行某个具体动作，也不需要实时信息或精确计算时：不调用工具。
-- 只是提到某个工具/功能名称，或想展示自己会用什么工具：不调用工具。
-- 拿不准该不该调用：不调用，直接回答。
+You may call one or more functions to assist with the user query.
 
-【仅在以下情况调用】
-- 用户明确要求执行动作（搜索/查资料、算数、看时间日期或设备信息、读写文件、发邮件、拨号等），且上方确实有对应工具。
-- 一次回复最多调用一个工具；输出工具块后立刻停止本轮，等待「工具执行结果」，再基于真实结果用文字回答。不要连续调用工具，不要编造执行结果。
-- 缺少必填参数时先向用户提问，不要猜测工具名或参数。
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+$schemas
+</tools>
 
-【调用格式】
-确实要调用时，整条回复只能是下面这一段，前后一个字都不要写，也不要用代码块或自定义标记：
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
 <tool_call>
-{"name":"工具名","arguments":{...}}
+{"name": "工具名", "arguments": {"参数名": "参数值"}}
 </tool_call>
-工具名必须与上方列表完全一致，参数类型必须符合声明。
-不调用工具时直接输出正常回答，绝对不要输出 <tool_call>、工具示例或任何 JSON。"""
+
+【调用边界】
+- 用户明确要求执行动作、查实时信息（天气/新闻/网页/搜索）、获取设备当前状态（时间/日期/电量/位置等）或做精确计算，且上方 <tools> 里确实有对应工具时：调用对应工具。
+- 纯闲聊寒暄、常识问答、概念解释、翻译、写作、续写：不调用工具，直接文字回答。
+- 每轮最多输出一个 <tool_call> 块；要调用时整条回复只包含这一个块（直接输出工具块不算思考过程，不要额外写“我来调用一下”），输出完立刻停止，不要自己写 <tool_response> 或编造工具结果。
+- 工具结果会通过下一条消息里的 <tool_response>...</tool_response> 返回给你；收到后基于真实结果用文字回答用户，任务已完成就不要再调工具。
+- 缺少必填参数时先用文字向用户追问，不要编造工具名或参数值。"""
+}
+
+/** 把工具描述压缩成 Qwen 原生 {"type":"function","function":{...}} 结构，保留类型与 required 约束。 */
+private fun compactToolSchema(t: ToolFunctionSchema): String {
+    val paramsEl = runCatching { markerJson.parseToJsonElement(t.parameters) as? JsonObject }.getOrNull()
+    val propsObj = paramsEl?.get("properties") as? JsonObject
+    val props = JsonObject((propsObj ?: emptyMap()).mapValues { (_, v) ->
+        val o = v as? JsonObject ?: return@mapValues JsonObject(emptyMap())
+        buildMap<String, JsonElement> {
+            put("type", (o["type"] as? JsonPrimitive) ?: JsonPrimitive("string"))
+            val d = (o["description"] as? JsonPrimitive)?.content
+                ?.lineSequence()?.firstOrNull()?.trim()?.take(60).orEmpty()
+            if (d.isNotBlank()) put("description", JsonPrimitive(d))
+            o["enum"]?.let { put("enum", it) }
+        }.let { JsonObject(it) }
+    })
+    val paramsOut = buildMap<String, JsonElement> {
+        put("type", JsonPrimitive("object"))
+        put("properties", props)
+        paramsEl?.get("required")?.let { put("required", it) }
+    }
+    val desc = t.description.lineSequence().firstOrNull()?.trim()?.take(100).orEmpty()
+    val fnObj = JsonObject(
+        mapOf<String, JsonElement>(
+            "name" to JsonPrimitive(t.name),
+            "description" to JsonPrimitive(desc),
+            "parameters" to JsonObject(paramsOut)
+        )
+    )
+    return JsonObject(mapOf("type" to JsonPrimitive("function"), "function" to fnObj)).toString()
 }
 
 /**
@@ -260,24 +314,6 @@ fun shouldExposeToolsForLocalTurn(lastUserText: String): Boolean {
     return !LOCAL_CHATTER_RE.matches(text)
 }
 
-/**
- * 从 JSON Schema 提取「参数名: 类型 - 说明」。
- *
- * 只给参数名是不够的：小模型不知道 `expression` 期待的是算式，
- * 会把「请告诉我你想算什么」整句塞进去，导致工具直接失败。
- */
-private fun parameterSummary(schema: String): String = runCatching {
-    val props = markerJson.parseToJsonElement(schema).jsonObject["properties"]?.jsonObject
-        ?: return@runCatching ""
-    props.entries.joinToString(", ") { (name, element) ->
-        val obj = runCatching { element.jsonObject }.getOrNull()
-        val type = obj?.get("type")?.jsonPrimitive?.content ?: "string"
-        val desc = obj?.get("description")?.jsonPrimitive?.content
-            ?.lineSequence()?.firstOrNull()?.trim()?.take(36)
-        if (desc.isNullOrBlank()) "$name: $type" else "$name: $type - $desc"
-    }
-}.getOrDefault("")
-
 // ---------------- 内部实现 ----------------
 
 private const val CLOUD_THINK_OPEN = "<!--think-->"
@@ -286,6 +322,11 @@ private const val TOOL_FENCE = "```aibox:tool"
 
 private val TIMELINE_MARKER_REGEX =
     Regex("<!--/?think-->|<!--tool:[A-Za-z0-9+/=]+-->")
+
+private val THINK_CLOSED_REGEX = Regex("<think>[\\s\\S]*?</think>")
+
+private val TOOL_NAME_REGEX =
+    Regex("[\"']?(?:name|tool)[\"']?\\s*[:：]\\s*[\"']([A-Za-z_][A-Za-z0-9_./-]*)[\"']")
 
 private val markerJson = Json {
     ignoreUnknownKeys = true
@@ -329,25 +370,117 @@ private fun decodeToolMarker(b64: String): MsgPart? = runCatching {
     markerJson.decodeFromString<MsgPart>(json)
 }.getOrNull()
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+private val lenientToolJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    allowTrailingComma = true
+}
+
 private fun decodeToolCall(body: String): ToolCall? {
-    val text = body.trim().removePrefix("json").trim()
-    if (text.isEmpty() || !text.startsWith("{")) return null
-    val obj = runCatching { markerJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
-    val name = (obj["name"] ?: obj["tool"] ?: obj["function"])?.let { primitiveText(it) }
-        ?.takeIf { it.isNotBlank() } ?: return null
-    val argsEl = obj["arguments"] ?: obj["parameters"] ?: obj["params"]
+    var text = body.trim()
+    if (text.startsWith("```")) {
+        text = text.removePrefix("```json").removePrefix("```JSON").removePrefix("```").trim()
+        if (text.endsWith("```")) text = text.dropLast(3).trim()
+    }
+    text = text.replace('＂', '"').trim()
+    if (text.startsWith("json") && text.removePrefix("json").trimStart().startsWith("{")) {
+        text = text.removePrefix("json").trim()
+    }
+    if (text.isEmpty()) return null
+
+    // 候选 JSON：整体 → 第一个花括号配平的对象（容忍 </tool_call> 缺失或前后有杂音）
+    val candidates = mutableListOf<String>(text)
+    extractBalancedObject(text)?.let { objStr -> if (objStr != text) candidates.add(objStr) }
+
+    for (rawCand in candidates) {
+        val cand = rawCand.replace(Regex(",\\s*([}\\]])"), "\$1").trim()
+        val obj = runCatching { lenientToolJson.parseToJsonElement(cand) as? JsonObject }.getOrNull() ?: continue
+        parseToolCallFromObject(obj)?.let { return it }
+    }
+
+    // 非严格 JSON 的键值兜底（如单引号 / 未加引号键名）
+    val nameMatch = TOOL_NAME_REGEX.find(text) ?: return null
+    val name = nameMatch.groupValues[1].trim().ifBlank { return null }
+    val args = extractBalancedObjectAfterKey(text, "arguments")
+        ?: extractBalancedObjectAfterKey(text, "parameters")
+        ?: extractBalancedObjectAfterKey(text, "params")
+    val argsObj = args?.let { a ->
+        runCatching { lenientToolJson.parseToJsonElement(a) as? JsonObject }.getOrNull()
+    }
+    return buildToolCall(name, argsObj)
+}
+
+private fun parseToolCallFromObject(obj: JsonObject): ToolCall? {
+    var name = (obj["name"] ?: obj["tool"])?.let { primitiveText(it) }?.trim()
+    var argsEl: JsonElement? = obj["arguments"] ?: obj["parameters"] ?: obj["params"] ?: obj["args"]
+    val fnEl = obj["function"]
+    if (fnEl is JsonObject) {
+        if (name.isNullOrBlank()) name = (fnEl["name"])?.let { primitiveText(it) }?.trim()
+        if (argsEl == null) argsEl = fnEl["arguments"] ?: fnEl["parameters"]
+    } else if (fnEl != null && name.isNullOrBlank()) {
+        name = primitiveText(fnEl)?.trim()
+    }
+    if (name.isNullOrBlank()) return null
+
     val argsObj = when (argsEl) {
         is JsonObject -> argsEl
-        is JsonPrimitive -> runCatching {
-            markerJson.parseToJsonElement(argsEl.content).jsonObject
-        }.getOrNull()
+        is JsonPrimitive -> {
+            val c = argsEl.content.trim()
+            if (c.startsWith("{")) runCatching { lenientToolJson.parseToJsonElement(c) as? JsonObject }.getOrNull() else null
+        }
         else -> null
+    } ?: run {
+        // 扁平参数兜底：{"name":"calculator","expression":"2+3"}（没包 arguments）
+        val skip = setOf("name", "tool", "function", "arguments", "parameters", "params", "args")
+        val flat = obj.filterKeys { it !in skip }
+        if (flat.isEmpty()) null else JsonObject(flat)
     }
-    return ToolCall(
-        name = name,
-        argumentsJson = argsObj?.toString() ?: "{}",
-        arguments = argsObj?.mapValues { (_, v) -> toAny(v) } ?: emptyMap()
-    )
+    return buildToolCall(name, argsObj)
+}
+
+private fun buildToolCall(name: String, argsObj: JsonObject?): ToolCall = ToolCall(
+    name = name,
+    argumentsJson = argsObj?.toString() ?: "{}",
+    arguments = argsObj?.mapValues { (_, v) -> toAny(v) } ?: emptyMap()
+)
+
+/** 找到字符串中第一个完整配平的 {...}（忽略字符串字面量内的括号与转义引号）。 */
+private fun extractBalancedObject(text: String): String? {
+    val start = text.indexOf('{')
+    if (start < 0) return null
+    var depth = 0
+    var inStr = false
+    var esc = false
+    for (i in start until text.length) {
+        val ch = text[i]
+        if (inStr) {
+            when {
+                esc -> esc = false
+                ch == '\\' -> esc = true
+                ch == '"' -> inStr = false
+            }
+            continue
+        }
+        when (ch) {
+            '"' -> inStr = true
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return text.substring(start, i + 1)
+            }
+        }
+    }
+    return null
+}
+
+private fun extractBalancedObjectAfterKey(text: String, key: String): String? {
+    val idx = text.indexOf("\"$key\"")
+    if (idx < 0) return null
+    val colon = text.indexOf(':', idx + key.length + 2)
+    if (colon < 0) return null
+    val sub = text.substring(colon + 1)
+    return extractBalancedObject(sub)
 }
 
 private fun primitiveText(el: JsonElement): String? = (el as? JsonPrimitive)?.content

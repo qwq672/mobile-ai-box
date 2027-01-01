@@ -283,6 +283,15 @@ class InferenceEngine(
         }
     }
 
+    /**
+     * 后台预编码图片到视觉 embedding 缓存（不占用文本推理槽，仅在视觉组件就绪时有效）。
+     * 返回本次新编码成功的图片张数。
+     */
+    fun preencodeImages(paths: List<String>): Int {
+        if (paths.isEmpty() || isCloudActive()) return 0
+        return runCatching { nativeBridge.llamaPreencodeImages(paths.toTypedArray()) }.getOrDefault(0)
+    }
+
     suspend fun completionChat(
         messages: List<com.aibox.infra.jni.NativeBridge.ChatMsg>,
         thinkingMode: Boolean,
@@ -296,6 +305,8 @@ class InferenceEngine(
         terminalToolNames: Set<String> = emptySet(),
         thinkingLevelOverride: String? = null,
         disableNativeWeb: Boolean = false,
+        /** 本地工具协议轮：开启 <tool_call> 内免重复惩罚采样与 </tool_call> 早停（云端忽略）。 */
+        toolMode: Boolean = false,
     ) {
         // 云端模式优先：工具循环在 CloudChatService 内完成，本地后端完全不动
         val cloud = cloudService
@@ -348,6 +359,7 @@ class InferenceEngine(
             onStop("no_model"); return
         }
         if (!backend.isLoaded()) { onStop("no_model"); return }
+        runCatching { nativeBridge.llamaSetToolMode(toolMode) }
         thermalGovernor.beforeCompletion(backend)
         withInferenceBoost {
             try {

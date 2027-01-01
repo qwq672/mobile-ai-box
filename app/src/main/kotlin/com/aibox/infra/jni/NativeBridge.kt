@@ -72,6 +72,15 @@ class NativeBridge {
     external fun mmprojReady(): Boolean
     external fun mmprojSupportsVision(): Boolean
 
+    /**
+     * 预编码图片到视觉 embedding 缓存（只跑视觉塔，不改动 LLM KV）。
+     * 在用户选图后后台调用，正式问答时命中缓存免编码。返回本次新编码成功的图片数量。
+     */
+    external fun llamaPreencodeImages(paths: Array<String>): Int
+
+    /** 本地工具协议模式：开启 <tool_call> 块内免重复惩罚采样，并在 </tool_call> 后立即停止本轮。 */
+    external fun llamaSetToolMode(enabled: Boolean)
+
     external fun llamaSetSampler(
         temperature: Float,
         topK: Int,

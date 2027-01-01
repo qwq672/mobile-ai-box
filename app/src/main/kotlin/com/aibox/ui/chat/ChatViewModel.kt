@@ -1808,6 +1808,7 @@ class ChatViewModel : ViewModel() {
             }
         }
 
+        var inFlightToolStartIdx = -1
         val extraSystemContext = runCatching { buildMemoryAndLoreContext(roleplay, conv, sid) }.getOrDefault("")
         try {
             while (rounds < hardRoundCap) {
@@ -1837,8 +1838,14 @@ class ChatViewModel : ViewModel() {
                 // 每轮（含工具调用的多轮）都刷新一次。
                 runCatching { container.optimizationManager.recordActivity() }
                 engine.completionChat(
-                    messages = buildChatMessages(conv, if (toolBudgetExhausted) "" else toolPrompt, extraSystemContext),
+                    messages = buildChatMessages(
+                        conv,
+                        if (toolBudgetExhausted) "" else toolPrompt,
+                        extraSystemContext,
+                        inFlightToolStartIndex = inFlightToolStartIdx
+                    ),
                     thinkingMode = thinkingEnabled,
+                    toolMode = tools.isNotEmpty() && !toolBudgetExhausted,
                     onToken = { tok ->
                         if (firstTokMs == 0L) firstTokMs = System.currentTimeMillis()
                         tokCount++
@@ -1990,13 +1997,20 @@ class ChatViewModel : ViewModel() {
                         "本地模型无法看图，如需引用请让用户查看卡片或描述内容。$creditPart]"
                 } else ""
                 conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
+                if (inFlightToolStartIdx < 0) inFlightToolStartIdx = conv.size - 1
+                // Qwen 原生工具回填格式：<tool_response> 包在 user 消息里（与官方 chat template 把
+                // role=tool 渲染成 user 块的行为一致）。不再附加「不要再次调用工具」等干扰指令。
+                val toolRespBody = buildString {
+                    if (roleplay && call.name == "memory_write") {
+                        append("[后台记忆写入回执，剧情中无需提及：").append(output).append(']')
+                    } else {
+                        append(output.ifBlank { "（工具无输出）" })
+                    }
+                    append(imageNote)
+                }
                 conv += ChatMessage(
                     role = "user",
-                    content = if (roleplay && call.name == "memory_write") {
-                        "[系统后台回执（非对话者发言，请勿在剧情中回应或提及）：$output]"
-                    } else {
-                        "[系统回执（非用户新指令）：工具 ${call.name} 已执行，请据此用文字作答，不要再次调用工具]\n$output$imageNote"
-                    },
+                    content = "<tool_response>\n$toolRespBody\n</tool_response>",
                     sessionId = sid
                 )
                 rounds++
@@ -2005,8 +2019,9 @@ class ChatViewModel : ViewModel() {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在工具执行后生效 rounds=$rounds")
                     break
                 }
-                // 本地工具护栏：重复调用或连续 3 轮只输出工具块不说话 → 撤掉工具协议跑一轮文字收尾
-                if (repeatedToolCall || consecutiveToolOnlyRounds >= 3) {
+                // 本地工具护栏：连续相同调用或连续 4 轮只输出工具块 → 撤掉工具协议跑一轮文字收尾
+                // （不同工具的合理多步链路不应在 3 轮就被掐断；总次数仍受 maxToolCalls 约束）。
+                if (repeatedToolCall || consecutiveToolOnlyRounds >= 4) {
                     LogSystem.info(
                         "aibox.ui.chat",
                         "ChatViewModel: 本地工具护栏转入收尾 rounds=$rounds repeated=$repeatedToolCall toolOnly=$consecutiveToolOnlyRounds"
@@ -2058,21 +2073,33 @@ class ChatViewModel : ViewModel() {
             return Generated(mergedText, mergedParts, null, tpsStop, cancelled = true)
         }
 
-        val text = parts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
+        var finalText = parts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
             .joinToString("\n\n") { it.text.trim() }
             .trim()
             .ifBlank {
-                // 兜底：只有没有正文 part 时才回退到原始输出，并且去掉思考块与工具代码块，
+                // 兜底：只有没有正文 part 时才回退到原始输出，并且去掉思考块与工具调用块，
                 // 否则「只调用了工具」的回合会把 JSON 当成正文塞进气泡。
-                rawAll.toString()
+                stripToolCallBlocks(rawAll.toString())
                     .replace(Regex("<think>[\\s\\S]*?</think>"), "")
-                    .replace(Regex("```aibox:tool[\\s\\S]*?```"), "")
-                    .replace(Regex("```aibox:tool[\\s\\S]*$"), "")
                     .trim()
             }
+        var finalParts: List<MsgPart> = parts
+        // 工具已执行但模型最终仍没给出文字（例如提前吐 EOG）：给一条非空衔接说明并附上工具文本，
+        // 避免走 appendFailureCard 的「模型未输出可见正文」错误卡让用户以为工具链崩了。
+        if (finalText.isBlank() && finalParts.any { it.kind == MsgPart.KIND_TOOL } && failure == null) {
+            val lastToolOut = finalParts.lastOrNull { it.kind == MsgPart.KIND_TOOL && !it.running }?.output
+                ?.trim()?.takeIf { it.isNotBlank() }
+            finalText = if (!lastToolOut.isNullOrBlank()) {
+                "工具已执行，结果如下（详情见上方卡片）：\n\n" + lastToolOut.take(600)
+            } else {
+                "工具已执行完成，结果见上方卡片。"
+            }
+            finalParts = finalParts + MsgPart.text(finalText)
+        }
+        val text = finalText
         val genMs = if (firstTokMs > 0) (System.currentTimeMillis() - firstTokMs).coerceAtLeast(1) else 0L
         val tps = if (tokCount > 0 && genMs > 0) tokCount * 1000f / genMs else 0f
-        return Generated(text, parts, failure, tps, cancelled = false)
+        return Generated(text, finalParts, failure, tps, cancelled = false)
     }
 
     /** 一次生成回合的结果。 */
@@ -3185,7 +3212,8 @@ class ChatViewModel : ViewModel() {
     private fun buildChatMessages(
         msgs: List<ChatMessage>,
         toolPrompt: String = "",
-        extraSystem: String = ""
+        extraSystem: String = "",
+        inFlightToolStartIndex: Int = -1
     ): List<NativeBridge.ChatMsg> {
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val list = mutableListOf<NativeBridge.ChatMsg>()
@@ -3216,15 +3244,17 @@ class ChatViewModel : ViewModel() {
         }
         val charName = _ui.value.characterName
         val userName = _ui.value.personaName.ifBlank { "用户" }
-        for (m in msgs) {
-            if (m.parts.any { it.kind == MsgPart.KIND_ERROR }) continue
+        msgs.forEachIndexed { msgIndex, m ->
+            if (m.parts.any { it.kind == MsgPart.KIND_ERROR }) return@forEachIndexed
+            val inFlightToolMsg = inFlightToolStartIndex >= 0 && msgIndex >= inFlightToolStartIndex
             val textParts = m.attachments.filter { it.kind == "text" && it.text.isNotBlank() }
             val images = m.attachments.filter { it.kind == "image" }.map { it.uri }
             val rawClean = stripTimelineMarkers(m.content)
             val roleplayClean = if (roleplay) applyRoleplayMacros(rawClean, charName, userName) else rawClean
-            // assistant 的旧工具调用块不再回填上下文：工具已经执行、结果以系统回执给出。
-            // 保留原文会形成「每轮都吐工具块」的 few-shot，并让模板重复渲染、破坏 LCP 前缀复用。
-            val clean = if (m.role == "assistant") stripToolCallBlocks(roleplayClean) else roleplayClean
+            // 跨会话历史消息：旧 <tool_call> 块已被工具摘要取代，剥掉以免每轮诱导调工具。
+            // 本次工具循环内的 assistant 调用块必须原样保留：否则会被剥成空串整条跳过，
+            // 形成连续两条 user 消息（用户问句 + 工具回执），模型在异常上下文里直接空输出结束。
+            val clean = if (m.role == "assistant" && !inFlightToolMsg) stripToolCallBlocks(roleplayClean) else roleplayClean
             val content = if (textParts.isEmpty() && images.isEmpty() && m.attachments.isEmpty()) clean else buildString {
                 append(clean)
                 textParts.forEach { a ->
@@ -3246,8 +3276,8 @@ class ChatViewModel : ViewModel() {
                     append("]")
                 }
             }
-            val extraNote = if (m.role == "assistant") buildToolAndStopContextNote(m.parts) else ""
-            if (m.role == "assistant" && content.isBlank() && extraNote.isBlank()) continue
+            val extraNote = if (m.role == "assistant" && !inFlightToolMsg) buildToolAndStopContextNote(m.parts) else ""
+            if (m.role == "assistant" && content.isBlank() && extraNote.isBlank()) return@forEachIndexed
             list.add(NativeBridge.ChatMsg(role = m.role, content = content + extraNote, images = images))
         }
         return list
@@ -3258,8 +3288,15 @@ class ChatViewModel : ViewModel() {
     fun addImageAttachment(uri: android.net.Uri) {
         viewModelScope.launch {
             when (val r = AttachmentStore.importImage(AIBoxApp.instance, uri)) {
-                is AttachmentStore.Result.Ok ->
+                is AttachmentStore.Result.Ok -> {
                     _ui.value = _ui.value.copy(pendingAttachments = _ui.value.pendingAttachments + r.attachment)
+                    // 预编码：用户选图/打字窗口内后台先跑视觉塔写入 embd 缓存，回复时直接命中免编码。
+                    val path = r.attachment.uri
+                    inferenceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { engine.preencodeImages(listOf(path)) }
+                            .onFailure { LogSystem.warn("aibox.vision", "选图预编码失败: ${it.message}") }
+                    }
+                }
                 is AttachmentStore.Result.Error ->
                     _ui.value = _ui.value.copy(errorMessage = r.message)
             }
