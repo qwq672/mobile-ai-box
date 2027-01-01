@@ -1743,6 +1743,8 @@ class ChatViewModel : ViewModel() {
         // 本地工具护栏状态：拦截「同一工具+同一参数连续重调」与「连续多轮只吐工具块无正文」。
         var lastToolSignature: String? = null
         var consecutiveToolOnlyRounds = 0
+        // 工具预算耗尽后不直接硬停：下一轮撤掉工具协议，追加一条系统提示让模型用文字收尾。
+        var toolBudgetExhausted = false
         // 轮次硬护栏同上：上限调大时不能被旧护栏提前截断。
         val hardRoundCap = if (maxToolCalls <= 0) Int.MAX_VALUE else maxOf(MAX_ROUNDS_HARD_LOCAL, maxToolCalls)
         var toolCallsUsed = 0
@@ -1835,7 +1837,7 @@ class ChatViewModel : ViewModel() {
                 // 每轮（含工具调用的多轮）都刷新一次。
                 runCatching { container.optimizationManager.recordActivity() }
                 engine.completionChat(
-                    messages = buildChatMessages(conv, toolPrompt, extraSystemContext),
+                    messages = buildChatMessages(conv, if (toolBudgetExhausted) "" else toolPrompt, extraSystemContext),
                     thinkingMode = thinkingEnabled,
                     onToken = { tok ->
                         if (firstTokMs == 0L) firstTokMs = System.currentTimeMillis()
@@ -1888,9 +1890,11 @@ class ChatViewModel : ViewModel() {
                 // 本轮生成结束：先把打字机缓冲区剩余字符一次性推完，确保 shown 追上 target，
                 // 否则随后写入的完整状态会被协程残留的中间态覆盖，出现文字回退/闪烁。
                 typewriter?.flush()
-                val roundText = turn.toString()
+                val rawRound = turn.toString()
+                // 收尾轮已撤掉工具协议：即使模型仍吐出工具块也作为正文清理，不再执行。
+                val roundText = if (toolBudgetExhausted) stripToolCallBlocks(rawRound) else rawRound
                 rawAll.append(roundText)
-                val call = if (tools.isNotEmpty()) extractToolCall(roundText)?.takeIf { it.name in toolAllowlist } else null
+                val call = if (!toolBudgetExhausted && tools.isNotEmpty()) extractToolCall(roundText)?.takeIf { it.name in toolAllowlist } else null
                 val parsed = parseTimeline(roundText)
                 // 收尾补一次完整状态，避免合批把最后不足 33ms 的 token 丢在界面上
                 publishStream(run, rawAll.toString(), parts + parsed)
@@ -2001,17 +2005,27 @@ class ChatViewModel : ViewModel() {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在工具执行后生效 rounds=$rounds")
                     break
                 }
-                // 本地工具护栏：重复调用或连续 3 轮只输出工具块不说话，立刻转入收尾
+                // 本地工具护栏：重复调用或连续 3 轮只输出工具块不说话 → 撤掉工具协议跑一轮文字收尾
                 if (repeatedToolCall || consecutiveToolOnlyRounds >= 3) {
                     LogSystem.info(
                         "aibox.ui.chat",
                         "ChatViewModel: 本地工具护栏转入收尾 rounds=$rounds repeated=$repeatedToolCall toolOnly=$consecutiveToolOnlyRounds"
                     )
+                    if (rounds < hardRoundCap && !toolBudgetExhausted) {
+                        toolBudgetExhausted = true
+                        conv += ChatMessage(role = "user", content = TOOL_BUDGET_NUDGE, sessionId = sid)
+                        continue
+                    }
                     break
                 }
-                // 工具调用次数用够上限：静默收尾（旧实现在这里会弹窗问「继续检索 / 就此总结」）。
+                // 工具调用次数用够上限：同样给一轮无工具收尾，保证用户拿到文字回答
                 if (maxToolCalls > 0 && toolCallsUsed >= maxToolCalls) {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 工具调用 $toolCallsUsed 次达上限 $maxToolCalls，转入收尾")
+                    if (rounds < hardRoundCap && !toolBudgetExhausted) {
+                        toolBudgetExhausted = true
+                        conv += ChatMessage(role = "user", content = TOOL_BUDGET_NUDGE, sessionId = sid)
+                        continue
+                    }
                     break
                 }
             }
@@ -3207,7 +3221,10 @@ class ChatViewModel : ViewModel() {
             val textParts = m.attachments.filter { it.kind == "text" && it.text.isNotBlank() }
             val images = m.attachments.filter { it.kind == "image" }.map { it.uri }
             val rawClean = stripTimelineMarkers(m.content)
-            val clean = if (roleplay) applyRoleplayMacros(rawClean, charName, userName) else rawClean
+            val roleplayClean = if (roleplay) applyRoleplayMacros(rawClean, charName, userName) else rawClean
+            // assistant 的旧工具调用块不再回填上下文：工具已经执行、结果以系统回执给出。
+            // 保留原文会形成「每轮都吐工具块」的 few-shot，并让模板重复渲染、破坏 LCP 前缀复用。
+            val clean = if (m.role == "assistant") stripToolCallBlocks(roleplayClean) else roleplayClean
             val content = if (textParts.isEmpty() && images.isEmpty() && m.attachments.isEmpty()) clean else buildString {
                 append(clean)
                 textParts.forEach { a ->
@@ -3230,6 +3247,7 @@ class ChatViewModel : ViewModel() {
                 }
             }
             val extraNote = if (m.role == "assistant") buildToolAndStopContextNote(m.parts) else ""
+            if (m.role == "assistant" && content.isBlank() && extraNote.isBlank()) continue
             list.add(NativeBridge.ChatMsg(role = m.role, content = content + extraNote, images = images))
         }
         return list
@@ -3300,6 +3318,9 @@ class ChatViewModel : ViewModel() {
 
         /** 本地工具循环的轮次硬上限（含插话续轮），防止无限循环。 */
         const val MAX_ROUNDS_HARD_LOCAL = 32
+
+        /** 工具预算耗尽后的收尾提示（撤掉工具协议、要求模型用文字总结）。 */
+        const val TOOL_BUDGET_NUDGE = "[系统提示（非用户发言）：本轮工具调用已达上限，请直接根据上面的工具结果用文字回答用户，不要再调用任何工具，也不要输出 <tool_call>。]"
 
         /** 角色扮演会话模式标识（写入 sessions.mode）。 */
         const val MODE_ROLEPLAY = "ROLEPLAY"

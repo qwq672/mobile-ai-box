@@ -46,7 +46,7 @@ jobs:
     env:
       NDK_VERSION: 26.1.10909125
       CMAKE_VERSION: 3.22.1
-      LLAMA_REF: v1.0.0
+      LLAMA_REF: v1.3.0
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
@@ -210,7 +210,7 @@ jobs:
     env:
       NDK_VERSION: 26.1.10909125
       CMAKE_VERSION: 3.31.6
-      LLAMA_REF: v1.0.0
+      LLAMA_REF: v1.3.0
       HTP_ARCHS: v73 v75 v79 v81 v85
     steps:
       - name: Checkout project
@@ -345,7 +345,7 @@ jobs:
       ANDROID_SDK_ROOT: /opt/android-sdk
       NDK_VERSION: 26.1.10909125
       CMAKE_VERSION: 3.31.6
-      LLAMA_REF: v1.0.0
+      LLAMA_REF: v1.3.0
       HTP_ARCHS: v73 v75 v79 v81 v85
       CMAKE_PREFIX_PATH: /usr/local
     steps:

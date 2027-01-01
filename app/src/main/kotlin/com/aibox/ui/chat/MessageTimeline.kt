@@ -140,6 +140,21 @@ fun parseTimeline(raw: String): List<MsgPart> {
     return out
 }
 
+/**
+ * 去掉 assistant 文本里的工具调用块（模型原生 `<tool_call>` 与旧 `aibox:tool` 围栏都剥）。
+ * 回填上下文时用：工具块已经被单独执行过，重复喂回会强化「每轮都调工具」的 few-shot，
+ * 还会让同一段前缀重复渲染、破坏 LCP 前缀复用。未闭合的尾块也一并清掉（截断场景）。
+ */
+fun stripToolCallBlocks(raw: String): String {
+    if (raw.isEmpty()) return raw
+    var s = raw
+    s = Regex("```aibox:tool[\\s\\S]*?```").replace(s, "")
+    s = Regex("<tool_call>[\\s\\S]*?</tool_call>").replace(s, "")
+    s = Regex("```aibox:tool[\\s\\S]*$").replace(s, "")
+    s = Regex("<tool_call>[\\s\\S]*$").replace(s, "")
+    return s.trim()
+}
+
 /** 从模型输出里取出第一个工具调用（本地模型文本协议）。没有则返回 null。 */
 fun extractToolCall(raw: String): ToolCall? {
     val fence = raw.indexOf(TOOL_FENCE)
@@ -207,12 +222,12 @@ $lines
 - 缺少必填参数时先向用户提问，不要猜测工具名或参数。
 
 【调用格式】
-确实要调用时，整条回复只能是下面这一个代码块，前后一个字都不要写：
-```aibox:tool
+确实要调用时，整条回复只能是下面这一段，前后一个字都不要写，也不要用代码块或自定义标记：
+<tool_call>
 {"name":"工具名","arguments":{...}}
-```
+</tool_call>
 工具名必须与上方列表完全一致，参数类型必须符合声明。
-不调用工具时直接输出正常回答，绝对不要输出 aibox:tool 代码块、工具示例或任何 JSON。"""
+不调用工具时直接输出正常回答，绝对不要输出 <tool_call>、工具示例或任何 JSON。"""
 }
 
 /**
@@ -366,7 +381,7 @@ fun buildGroupSilentToolPrompt(isCloud: Boolean): String {
         "【沉默工具】本轮你有工具 stay_silent（参数为空 {}）。\n" +
             "- 想说话：直接写你的发言正文，不要调用任何工具，不要输出代码块。\n" +
             "- 不想说话（不想接话、插话会打断别人、话题与你无关、或想安静围观）：只输出下面这一个工具调用代码块，前后一个字都不要写：\n" +
-            "```aibox:tool\n{\"name\":\"stay_silent\",\"arguments\":{}}\n```\n" +
+            "<tool_call>\n{\"name\":\"stay_silent\",\"arguments\":{}}\n</tool_call>\n" +
             "调用 stay_silent 后你本轮不会在群里发出消息，不要边写正文边调用它。"
     }
 }
