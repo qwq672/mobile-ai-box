@@ -3274,7 +3274,8 @@ class ChatViewModel : ViewModel() {
             list.add(NativeBridge.ChatMsg(role = "system", content = sys))
         }
         if (hasActiveTools && !roleplay && toolPrompt.isNotBlank()) {
-            val hasCalc = runCatching { container.toolRegistry.getTool("calculator") != null }.getOrDefault(false)
+            // 必须与本轮真实暴露给模型的 tools 一致：若用户禁用 calculator，不能演示调用它（会被白名单拦截空转）
+            val hasCalc = tools.any { it.name == "calculator" }
             for ((r, c) in toolFewShotMessages(toolStyle, hasCalc)) {
                 list.add(NativeBridge.ChatMsg(role = r, content = c))
             }
