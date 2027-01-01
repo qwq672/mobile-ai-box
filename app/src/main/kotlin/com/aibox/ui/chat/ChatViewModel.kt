@@ -1719,7 +1719,12 @@ class ChatViewModel : ViewModel() {
                 container.toolRegistry.getActiveToolsForLLM(forCloud = isCloud).map { it.name }.toSet()
             }.getOrDefault(emptySet())
         }
-        val tools = if (isCloud || toolAllowlist.isEmpty()) emptyList() else runCatching {
+        // 本地小模型在纯寒暄/极短闲聊轮次不暴露工具协议：否则会把「工具列表」当成
+        // 必须展示的能力，连「你好」都先吐一个 aibox:tool 块。云端原生 function calling
+        // 与角色扮演的记忆写入不受此限制。
+        val lastUserTextForTools = history.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val exposeTools = isCloud || roleplay || shouldExposeToolsForLocalTurn(lastUserTextForTools)
+        val tools = if (!exposeTools || isCloud || toolAllowlist.isEmpty()) emptyList() else runCatching {
             container.toolRegistry.getActiveToolsForLLM(forCloud = false).filter { it.name in toolAllowlist }
         }.onFailure { LogSystem.warn("aibox.ui.chat", "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
@@ -1729,12 +1734,15 @@ class ChatViewModel : ViewModel() {
             else -> buildToolPrompt(tools)
         }
         // 「工具调用次数」上限（不是轮次）：prefs 沿用同一个键。
-        // 旧实现按轮次算、撞到上限时云端弹窗「继续检索」、本地静默 break，两边行为还不一致；
-        // 现在统一：静默累计工具调用次数，用够就直接收尾，不再弹窗打断用户。
-        // 默认 200 次，最大 100000，0 = 不限制。
+        // 云端默认 200 次；本地小模型默认收紧到 8 次，避免「调工具→拿到结果→再调工具」
+        // 失控循环烧时间/电量。用户显式调过该设置则仍以设置为准，0 = 不限制。
+        val defaultToolBudget = if (isCloud) com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_DEFAULT else 8
         val maxToolCalls = AIBoxApp.instance.getSharedPreferences("mcp_prefs", android.content.Context.MODE_PRIVATE)
-            .getInt("tool_round_limit", com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_DEFAULT)
+            .getInt("tool_round_limit", defaultToolBudget)
             .coerceIn(0, com.aibox.domain.mcp.McpManager.TOOL_CALL_LIMIT_MAX)
+        // 本地工具护栏状态：拦截「同一工具+同一参数连续重调」与「连续多轮只吐工具块无正文」。
+        var lastToolSignature: String? = null
+        var consecutiveToolOnlyRounds = 0
         // 轮次硬护栏同上：上限调大时不能被旧护栏提前截断。
         val hardRoundCap = if (maxToolCalls <= 0) Int.MAX_VALUE else maxOf(MAX_ROUNDS_HARD_LOCAL, maxToolCalls)
         var toolCallsUsed = 0
@@ -1887,6 +1895,19 @@ class ChatViewModel : ViewModel() {
                 // 收尾补一次完整状态，避免合批把最后不足 33ms 的 token 丢在界面上
                 publishStream(run, rawAll.toString(), parts + parsed)
 
+                val toolSignature = call?.let { "${it.name}|${it.argumentsJson}" }
+                val repeatedToolCall = !isCloud && toolSignature != null && toolSignature == lastToolSignature
+                val hasAssistantBody = parsed.any { it.kind == MsgPart.KIND_TEXT && it.text.trim().isNotBlank() }
+                val toolOnlyRound = !isCloud && call != null && !hasAssistantBody
+                consecutiveToolOnlyRounds = if (toolOnlyRound) consecutiveToolOnlyRounds + 1 else 0
+                lastToolSignature = toolSignature
+                if (repeatedToolCall) {
+                    LogSystem.warn(
+                        "aibox.ui.chat",
+                        "ChatViewModel: 检测到连续相同工具调用 ${call?.name}，执行后强制收尾"
+                    )
+                }
+
                 if (call == null) {
                     parts += parsed
                     // 本轮本来要收尾，但用户中途插了话 —— 把已生成正文记进上下文再续一轮。
@@ -1970,7 +1991,7 @@ class ChatViewModel : ViewModel() {
                     content = if (roleplay && call.name == "memory_write") {
                         "[系统后台回执（非对话者发言，请勿在剧情中回应或提及）：$output]"
                     } else {
-                        "[工具 ${call.name} 执行结果]\n$output$imageNote"
+                        "[系统回执（非用户新指令）：工具 ${call.name} 已执行，请据此用文字作答，不要再次调用工具]\n$output$imageNote"
                     },
                     sessionId = sid
                 )
@@ -1978,6 +1999,14 @@ class ChatViewModel : ViewModel() {
                 // 工具执行完立刻检查取消：工具跑着的时候 interrupt 打不进去，这里是真正的出口。
                 if (run.cancelRequested) {
                     LogSystem.info("aibox.ui.chat", "ChatViewModel: 取消标记在工具执行后生效 rounds=$rounds")
+                    break
+                }
+                // 本地工具护栏：重复调用或连续 3 轮只输出工具块不说话，立刻转入收尾
+                if (repeatedToolCall || consecutiveToolOnlyRounds >= 3) {
+                    LogSystem.info(
+                        "aibox.ui.chat",
+                        "ChatViewModel: 本地工具护栏转入收尾 rounds=$rounds repeated=$repeatedToolCall toolOnly=$consecutiveToolOnlyRounds"
+                    )
                     break
                 }
                 // 工具调用次数用够上限：静默收尾（旧实现在这里会弹窗问「继续检索 / 就此总结」）。

@@ -20,6 +20,8 @@ class NativeBridge {
 
     // -------- 后端可用性 --------
     external fun vulkanAvailable(): Boolean
+    /** 仅检查 FastRPC 设备节点，不触发 hexagon backend 加载（避免过早固化 HTP 会话 env）。 */
+    external fun fastRpcAvailable(): Boolean
     external fun npuAvailable(): Boolean
     /** APK 的 nativeLibraryDir，供 ggml 按路径加载 libggml-*.so */
     external fun setBackendSearchPath(dir: String)

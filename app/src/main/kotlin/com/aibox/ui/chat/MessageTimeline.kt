@@ -191,14 +191,58 @@ fun buildToolPrompt(tools: List<ToolFunctionSchema>): String {
         val desc = t.description.lineSequence().firstOrNull()?.trim()?.take(60).orEmpty()
         if (params.isBlank()) "- ${t.name}：$desc" else "- ${t.name}（$params）：$desc"
     }
-    return """可调用工具（按需使用，一次只调用一个）：
+    return """# 工具使用规则（严格遵守）
+本轮允许调用的工具共 ${tools.size} 个：
 $lines
 
-调用格式：单独输出一个代码块，内容必须是合法 JSON：
+【默认不调用】
+- 日常聊天、问候寒暄、闲聊、情绪陪伴、常识问答、解释概念、翻译、写作、续写、总结已知信息：一律不调用工具，直接用文字回答。
+- 用户没有明确要求执行某个具体动作，也不需要实时信息或精确计算时：不调用工具。
+- 只是提到某个工具/功能名称，或想展示自己会用什么工具：不调用工具。
+- 拿不准该不该调用：不调用，直接回答。
+
+【仅在以下情况调用】
+- 用户明确要求执行动作（搜索/查资料、算数、看时间日期或设备信息、读写文件、发邮件、拨号等），且上方确实有对应工具。
+- 一次回复最多调用一个工具；输出工具块后立刻停止本轮，等待「工具执行结果」，再基于真实结果用文字回答。不要连续调用工具，不要编造执行结果。
+- 缺少必填参数时先向用户提问，不要猜测工具名或参数。
+
+【调用格式】
+确实要调用时，整条回复只能是下面这一个代码块，前后一个字都不要写：
 ```aibox:tool
 {"name":"工具名","arguments":{...}}
 ```
-参数必须符合上面声明的类型；不确定参数该怎么填时先问用户，不要凭猜测调用。执行结果会以「工具执行结果」消息返回，不要编造结果。"""
+工具名必须与上方列表完全一致，参数类型必须符合声明。
+不调用工具时直接输出正常回答，绝对不要输出 aibox:tool 代码块、工具示例或任何 JSON。"""
+}
+
+/**
+ * 本地的小模型容易把「工具列表」当成必须展示的能力，连「你好」都要调一次工具。
+ * 纯寒暄 / 极短闲聊轮次直接不向模型暴露工具协议，从源头杜绝误调用；
+ * 一旦用户消息里出现明确动作或实时信息诉求，仍按完整工具集处理。
+ */
+private val LOCAL_CHATTER_RE = Regex(
+    "^(你好|您好|嗨|哈喽|hi|hello|hey|在吗|在不在|谢谢|多谢|感谢|再见|拜拜|晚安|早安|早上好|中午好|下午好|晚上好|" +
+        "你是谁|你叫什么|介绍一下自己|哈哈|呵呵|嗯嗯|哦|好呀|好的|可以|没问题|挺好|我也是|真的吗|为什么|怎么了|" +
+        "最近有啥事|随便聊聊|聊会儿天)[!！?？。.,，\\s~～]*$",
+    RegexOption.IGNORE_CASE
+)
+
+private val LOCAL_ACTION_SINGLE_CHARS = charArrayOf(
+    '查', '搜', '算', '找', '读', '写', '发', '打', '拨', '开', '关', '设', '画'
+)
+
+private val LOCAL_ACTION_KEYWORDS = listOf(
+    "运行", "执行", "生成", "文件", "邮件", "短信", "电话", "地图", "定位", "天气",
+    "时间", "日期", "电量", "设备", "网页", "链接", "截图", "安装", "删除", "保存",
+    "搜索", "计算", "帮我", "请帮"
+)
+
+fun shouldExposeToolsForLocalTurn(lastUserText: String): Boolean {
+    val text = lastUserText.trim()
+    if (text.isEmpty() || text.length > 28) return true
+    if (text.indexOfAny(LOCAL_ACTION_SINGLE_CHARS) >= 0) return true
+    if (LOCAL_ACTION_KEYWORDS.any { text.contains(it) }) return true
+    return !LOCAL_CHATTER_RE.matches(text)
 }
 
 /**

@@ -591,12 +591,7 @@ Java_com_aibox_infra_jni_NativeBridge_vulkanAvailable(JNIEnv*, jclass) {
     return JNI_FALSE;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_aibox_infra_jni_NativeBridge_npuAvailable(JNIEnv*, jclass) {
-#if defined(POCKET_NPU)
-    ensure_cpu_backend_loaded();
-    // FastRPC 节点存在只是必要条件；真正的判据是 ggml 里有没有注册出 HTP 设备。
-    // 之前只看 /dev 节点，导致「NPU 可用」但实际回退到 Vulkan/CPU，最后在推理时崩溃。
+static bool fastrpc_node_present() {
     static const char* kFastRpcNodes[] = {
         "/dev/fastrpc-cdsp",
         "/dev/fastrpc-cdsp-secure",
@@ -605,11 +600,32 @@ Java_com_aibox_infra_jni_NativeBridge_npuAvailable(JNIEnv*, jclass) {
         "/dev/adsprpc-smd",
         "/dev/adsprpc-smd-secure",
     };
-    bool has_node = false;
     for (const char* node : kFastRpcNodes) {
-        if (access(node, F_OK) == 0) { has_node = true; break; }
+        if (access(node, F_OK) == 0) return true;
     }
-    if (!has_node) {
+    return false;
+}
+
+// 轻量探测：只查 FastRPC 节点，绝不加载 hexagon backend。
+// ggml-hexagon 在首次加载时读取 GGML_HEXAGON_DEVICES/NDEV 并永久固化 HTP 设备列表；
+// 设置页启动探测若提前触发加载，就会把默认 3 会话固化下来，导致之后按模型体积
+// 计算的会话数完全失效（所有模型 NPU 加载失败 → 静默回退 GPU）。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_aibox_infra_jni_NativeBridge_fastRpcAvailable(JNIEnv*, jclass) {
+#if defined(POCKET_NPU)
+    return fastrpc_node_present() ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_aibox_infra_jni_NativeBridge_npuAvailable(JNIEnv*, jclass) {
+#if defined(POCKET_NPU)
+    ensure_cpu_backend_loaded();
+    // FastRPC 节点存在只是必要条件；真正的判据是 ggml 里有没有注册出 HTP 设备。
+    // 之前只看 /dev 节点，导致「NPU 可用」但实际回退到 Vulkan/CPU，最后在推理时崩溃。
+    if (!fastrpc_node_present()) {
         LOGI("npuAvailable: 没有 FastRPC 节点");
         return JNI_FALSE;
     }

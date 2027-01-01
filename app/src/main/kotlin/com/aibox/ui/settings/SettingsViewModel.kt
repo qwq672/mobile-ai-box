@@ -247,27 +247,16 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch {
             val b = container.nativeBridge
             val v = runCatching { b.vulkanAvailable() }.getOrDefault(false)
-            // 先部署 HTP skel 并设置 ADSP_LIBRARY_PATH 再探测，否则 hexagon
-            // 后端会在缺 skel 的环境里初始化失败并永久缓存 0 设备的结果。
+            // 启动探测只做「skel 存在 + FastRPC 节点存在」的轻量判断，
+            // 绝不在这里触发 hexagon backend 加载：ggml-hexagon 首次加载时会读取
+            // GGML_HEXAGON_DEVICES/NDEV 并永久固化 HTP 会话列表，一旦过早固化默认
+            // 3 会话，加载模型时按体积计算的会话数就再也生效不了，表现为所有模型
+            // NPU 初始化失败并静默回退 GPU。真正的设备枚举推迟到 NpuBackend.load()
+            // 在设好 ADSP_LIBRARY_PATH 与按模型体积算出的会话数之后执行。
             val n = runCatching {
-                withContext(Dispatchers.IO) {
-                    val ctx = AIBoxApp.instance
-                    val hasSkel = ctx.assets.list("hexagon")?.any { it.endsWith(".so") } == true
-                    if (!hasSkel) return@withContext false
-                    // 虚拟会话 env 必须在 hexagon backend 枚举设备前设置。
-                    // 探测阶段按用户设置设置会话模式（auto 用 native 默认会话数）；
-                    // 这样 manual/off 也能在首次探测时生效，而不必等到 load。
-                    val opt = runCatching {
-                        container.optimizationSettingsRepository.settingsFlow.first()
-                    }.getOrNull()
-                    if (opt != null) {
-                        val count = if (opt.htpSessionMode == com.aibox.domain.power.HtpSessionMode.MANUAL)
-                            opt.htpSessionCount else 3
-                        runCatching { b.setHexagonNpuSessions(opt.htpSessionMode, count) }
-                    }
-                    HexagonAssets.prepare(ctx)?.let { b.setAdspLibraryPath(it) }
-                    b.npuAvailable()
-                }
+                val ctx = AIBoxApp.instance
+                val hasSkel = ctx.assets.list("hexagon")?.any { it.endsWith(".so") } == true
+                hasSkel && b.fastRpcAvailable()
             }.getOrDefault(false)
             val o = runCatching { b.openclAvailable() }.getOrDefault(false)
             LogSystem.info("aibox.ui.settings", "SettingsVM backend probe: vulkan=$v npu=$n opencl=$o native=${_ui.value.nativeVersion}")

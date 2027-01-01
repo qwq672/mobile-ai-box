@@ -133,21 +133,19 @@ class InferenceEngine(
     }
 
     /**
-     * 后端回退优先级链（从高到低）。
-     * 用户选的 backend 放最前，后面按 NPU → Vulkan → OpenCL → CPU 排。
-     * 加载失败时按顺序尝试下一个。
+     * 后端回退链：只尊重用户显式选择，绝不「选了 NPU 却静默跑去 GPU」。
+     *
+     * 旧实现把 NPU → Vulkan → OpenCL → CPU 无条件塞进每条链，NPU 加载失败时
+     * 直接落到 Vulkan，UI 只显示加载成功且错误被吞掉，用户完全不知道自己根本
+     * 没跑在 NPU 上。现在：
+     * - NPU / QNN 是显式加速器选择，失败直接把原生原因报出来，不自动换 backend；
+     * - Vulkan / OpenCL 失败只兜底 CPU（不再绕道另一个 GPU 后端）；
+     * - CPU 只走 CPU。
      */
-    private fun fallbackChain(userChoice: BackendType): List<BackendType> {
-        // QNN AOT 是显式后端选择，绝不静默回退到 llama.cpp 掩盖真实错误
-        if (userChoice == BackendType.QNN) return listOf(BackendType.QNN)
-        val chain = LinkedHashSet<BackendType>()
-        chain.add(userChoice)
-        // 按用户要求的顺序：NPU → Vulkan → OpenCL → CPU
-        chain.add(BackendType.NPU)
-        chain.add(BackendType.VULKAN)
-        chain.add(BackendType.OPENCL)
-        chain.add(BackendType.CPU)  // CPU 永远兜底
-        return chain.toList()
+    private fun fallbackChain(userChoice: BackendType): List<BackendType> = when (userChoice) {
+        BackendType.NPU, BackendType.QNN -> listOf(userChoice)
+        BackendType.CPU -> listOf(BackendType.CPU)
+        BackendType.VULKAN, BackendType.OPENCL -> listOf(userChoice, BackendType.CPU)
     }
 
     /** 切换后端 + 加载模型。按回退链尝试，全部失败才报错。 */
@@ -223,7 +221,8 @@ class InferenceEngine(
                 }
 
                 if (loadedBackend == null) {
-                    error("所有后端加载失败：$lastError")
+                    val nativeErr = runCatching { nativeBridge.nativeLastError() }.getOrDefault("")
+                    error("所有后端加载失败：$lastError" + if (nativeErr.isNotBlank()) "\n原生原因：$nativeErr" else "")
                 }
 
                 // 加载后复核：整体内存已经贴着上限的话，继续推理必然被 OOM kill，
@@ -487,9 +486,10 @@ class InferenceEngine(
         BackendType.CPU    -> true
         BackendType.VULKAN -> runCatching { nativeBridge.vulkanAvailable() }.getOrDefault(false)
         BackendType.NPU    -> runCatching {
-            // FastRPC 存在还不够，APK 里必须带对应 DSP arch 的 HTP skel
+            // FastRPC 节点 + APK 内 HTP skel 存在即可；不触发 hexagon backend 加载，
+            // 否则会过早固化虚拟会话 env，导致加载模型时按体积算出的会话数失效。
             val hasSkel = appContext?.assets?.list("hexagon")?.any { it.endsWith(".so") } == true
-            hasSkel && nativeBridge.npuAvailable()
+            hasSkel && nativeBridge.fastRpcAvailable()
         }.getOrDefault(false)
         BackendType.OPENCL -> runCatching { nativeBridge.openclAvailable() }.getOrDefault(false)
         BackendType.QNN    -> appContext != null && runCatching { QnnNativeBridge.isAvailable() }.getOrDefault(false)

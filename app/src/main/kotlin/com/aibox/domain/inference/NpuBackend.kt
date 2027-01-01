@@ -27,31 +27,29 @@ class NpuBackend(
 
     override fun isAvailable(): Boolean {
         return try {
-            // assets 检查很便宜（只列目录）；没有 skel 就不用往下走。
+            // 轻量探测：只查 skel 与 FastRPC 节点，不触发 hexagon backend 加载。
+            // 真正的设备枚举在 load() 里、按当前模型设好会话 env 之后执行。
             val hasSkel = appContext?.assets?.list("hexagon")?.any { it.endsWith(".so") } == true
-            if (!hasSkel) return false
-            // 必须先把 skel 部署到私有目录并写入 ADSP_LIBRARY_PATH 再探测：
-            // hexagon 后端首次初始化拿不到 skel 会失败，ggml 会把「0 个 HTP 设备」
-            // 的结果注册下去，之后即使补上路径也一直是 N/A。
-            HexagonAssets.prepare(appContext)?.let { native.setAdspLibraryPath(it) }
-            native.npuAvailable()
+            hasSkel && native.fastRpcAvailable()
         } catch (e: Throwable) {
             false
         }
     }
 
-    override suspend fun load(modelPath: String, config: InferenceConfig): Boolean = withContext(Dispatchers.Default) {
-        if (!isAvailable()) return@withContext false
-        // HTP 的 skel 必须先落到私有目录并写进 ADSP_LIBRARY_PATH，
-        // 否则 FastRPC 在 DSP 侧找不到 kernel，加载必失败。
+    /**
+     * 在 hexagon backend 首次加载之前部署 skel、设置 ADSP_LIBRARY_PATH 与虚拟会话数。
+     *
+     * ggml-hexagon 首次加载时会读取 GGML_HEXAGON_DEVICES/NDEV 并永久固化 HTP 设备列表；
+     * 一旦在启动探测阶段用固定会话数提前加载，后续按模型体积计算的会话数就全部失效。
+     */
+    private fun prepareHexagonEnv(modelPath: String, config: InferenceConfig): Boolean {
         val skelDir = HexagonAssets.prepare(appContext) ?: run {
             com.aibox.util.log.LogSystem.warn("aibox.hexagon", "没有可用的 HTP skel，NPU 后端跳过")
-            return@withContext false
+            return false
         }
         runCatching { native.setAdspLibraryPath(skelDir) }
             .onFailure { com.aibox.util.log.LogSystem.warn("aibox.hexagon", "setAdspLibraryPath 失败: ${it.message}") }
 
-        // 虚拟 NPU 会话：必须在 hexagon backend 枚举 HTP 设备之前设置。
         // auto 模式按模型文件体积推算会话数（大模型多会话层切分，突破单会话 3.5GB 窗口）；
         // manual 用用户设定值；off 走默认单会话。
         val sessionMode = config.npuSessionMode.ifBlank { com.aibox.domain.power.HtpSessionMode.AUTO }
@@ -70,6 +68,20 @@ class NpuBackend(
             "aibox.hexagon",
             "虚拟会话: mode=$sessionMode count=$sessionCount"
         )
+        return true
+    }
+
+    override suspend fun load(modelPath: String, config: InferenceConfig): Boolean = withContext(Dispatchers.Default) {
+        if (!isAvailable()) return@withContext false
+        if (!prepareHexagonEnv(modelPath, config)) return@withContext false
+        // 到这里才首次加载 hexagon backend 并枚举 HTP 设备（此时 env 已与当前模型匹配）
+        if (!runCatching { native.npuAvailable() }.getOrDefault(false)) {
+            com.aibox.util.log.LogSystem.error(
+                "aibox.hexagon",
+                "HTP 设备枚举失败: ${runCatching { native.nativeLastError() }.getOrDefault("")}"
+            )
+            return@withContext false
+        }
 
         runCatching { native.setHexagonPowerMode(config.htpPowerMode) }
         val gpuLayers = if (config.nGpuLayers == 0) Int.MAX_VALUE / 2 else config.nGpuLayers
@@ -89,7 +101,10 @@ class NpuBackend(
                 moeCacheMb = config.moeCacheMb,
                 moeCacheCpuShare = config.moeCacheCpuShare
             )
-        } catch (e: Throwable) { false }
+        } catch (e: Throwable) {
+            com.aibox.util.log.LogSystem.error("aibox.hexagon", "NPU llamaLoad 异常: ${e.message}", e)
+            false
+        }
         loaded = ok
         if (ok) native.llamaSetSampler(
             config.temperature, config.topK, config.topP, config.repeatPenalty,
