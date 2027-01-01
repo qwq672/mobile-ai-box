@@ -1852,7 +1852,8 @@ class ChatViewModel : ViewModel() {
                         extraSystemContext,
                         inFlightToolStartIndex = inFlightToolStartIdx,
                         hasActiveTools = tools.isNotEmpty() && !toolBudgetExhausted,
-                        toolStyle = toolStyle
+                        toolStyle = toolStyle,
+                        fewShotCalculatorExposed = tools.any { it.name == "calculator" }
                     ),
                     thinkingMode = thinkingEnabled,
                     toolMode = tools.isNotEmpty() && !toolBudgetExhausted,
@@ -3244,7 +3245,8 @@ class ChatViewModel : ViewModel() {
         extraSystem: String = "",
         inFlightToolStartIndex: Int = -1,
         hasActiveTools: Boolean = false,
-        toolStyle: ToolProtocolStyle = ToolProtocolStyle.QWEN
+        toolStyle: ToolProtocolStyle = ToolProtocolStyle.QWEN,
+        fewShotCalculatorExposed: Boolean = false
     ): List<NativeBridge.ChatMsg> {
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val list = mutableListOf<NativeBridge.ChatMsg>()
@@ -3275,7 +3277,7 @@ class ChatViewModel : ViewModel() {
         }
         if (hasActiveTools && !roleplay && toolPrompt.isNotBlank()) {
             // 必须与本轮真实暴露给模型的 tools 一致：若用户禁用 calculator，不能演示调用它（会被白名单拦截空转）
-            val hasCalc = tools.any { it.name == "calculator" }
+            val hasCalc = fewShotCalculatorExposed
             for ((r, c) in toolFewShotMessages(toolStyle, hasCalc)) {
                 list.add(NativeBridge.ChatMsg(role = r, content = c))
             }
