@@ -35,6 +35,9 @@ val aiboxAsrSherpa = providers.gradleProperty("aibox.asr.sherpa")
 android {
     namespace = "com.aibox"
     compileSdk = 34
+    // NDK 版本：默认沿用 AGP 默认（26.1.10909125）；Hexagon v1.3.0 构建通过
+    // AIBOX_NDK_VERSION=29.0.14206865 指定 NDK r29（ggml-hexagon toolchain.json 要求 major 29）。
+    ndkVersion = System.getenv("AIBOX_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.aibox"
