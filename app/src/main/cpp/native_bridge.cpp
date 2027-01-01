@@ -1148,7 +1148,14 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
     bridge_set_vocab(g_vocab);
 
     // 7) Context 参数
-    bool effectiveFa = is_non_transformer_fa_block ? false : forceFa;
+    // 上游 ggml-hexagon（#29974 / #33831）已支持 Qwen3.5 / GDN 在 HTP 上的
+    // head-parallel Flash Attention，且这是 v75 Qwen3.5-2B Q4_0 达到 ~1415 t/s 的必要条件。
+    // 旧的「hybrid 一律禁 FA」护栏只对 CPU / Vulkan / OpenCL 保留；
+    // NPU 上 GDN 允许 FA（含 forceFa 开关真正生效），下方 init_ctx 失败会自动回退到
+    // FA=false + F16 KV，避免旧后端或不支持的量化组合导致加载失败。
+    const bool npu_gdn_fa_allowed = (g_backend == "npu") &&
+        (is_gdn || name_has("qwen3.5") || name_has("qwen35") || name_has("qwen4"));
+    bool effectiveFa = (is_non_transformer_fa_block && !npu_gdn_fa_allowed) ? false : forceFa;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = ctx_len;
     cp.n_batch = n_batch;

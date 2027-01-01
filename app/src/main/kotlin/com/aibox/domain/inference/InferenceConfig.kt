@@ -27,8 +27,10 @@ data class InferenceConfig(
     val nGpuLayers: Int = 0,
     val cpuThreads: Int = 0,            // 0 = 自动
     val antiRollback: Boolean = false,  // 默认 false（开启热降级）
-    val physicalBatch: Int = 512,
-    val batch: Int = 2048,
+    // 上游 ggml-hexagon 的 HMX / head-parallel FA 在 n_ubatch=1024 下 prefill 吞吐明显更高；
+    // 大模型（>2.4GB，多 HTP 会话）在加载链会按体积收回到 <=512，避免单会话 IOVA 窗口吃紧。
+    val physicalBatch: Int = 1024,
+    val batch: Int = 4096,
     val kvQuant: String = "q8_0",
     val contextLength: Int = 4096,
     val temperature: Float = 0.8f,
@@ -42,8 +44,9 @@ data class InferenceConfig(
     /**
      * 是否强制开启 FlashAttention。
      *
-     * 只对 Transformer 架构生效；非 Transformer（Mamba/RWKV/SSM）会被 native 强制关闭。
-     * 开启后量化 KV（q8_0/q4_0）才可能真正生效，否则会被降级为 f16。
+     * 对 Transformer 与 HTP 上的 GDN/Qwen3.5 生效；Mamba/RWKV/SSM 等非 Transformer
+     * 仍会被 native 强制关闭。开启后量化 KV（q8_0/q4_0）才可能真正生效，
+     * 否则会被降级为 f16；若上下文初始化失败，native 会自动回退到 FA=false + F16 KV。
      */
     val forceFlashAttention: Boolean = false,
     /**

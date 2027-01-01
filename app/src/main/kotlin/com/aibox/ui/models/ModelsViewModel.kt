@@ -182,10 +182,18 @@ class ModelsViewModel : ViewModel() {
                 )
                 else -> htpBase
             }
-            if (loadedConfig != effectiveConfig) {
+            // Hexagon 大模型（>2.4GB 会拆成多个虚拟会话分摊 IOVA 窗口）把 n_ubatch 收回 512；
+            // 小模型（如 Qwen3.5-2B Q4_0 ≈1.13GiB）保留 1024 以吃满 HMX / head-split FA 的 prefill 吞吐。
+            val effectiveBatchConfig = if (
+                loadedConfig.backend == com.aibox.domain.inference.BackendType.NPU &&
+                runCatching { java.io.File(m.filePath).length() }.getOrDefault(0L) > 2.4 * 1024 * 1024 * 1024
+            ) {
+                loadedConfig.copy(physicalBatch = minOf(loadedConfig.physicalBatch, 512))
+            } else loadedConfig
+            if (effectiveBatchConfig != effectiveConfig) {
                 LogSystem.info(
                     "aibox.power",
-                    "loading: mode=${powerMode.name} htp=$htp physicalBatch=${loadedConfig.physicalBatch} batch=${loadedConfig.batch}"
+                    "loading: mode=${powerMode.name} htp=$htp physicalBatch=${effectiveBatchConfig.physicalBatch} batch=${effectiveBatchConfig.batch}"
                 )
             }
             // 插件可能刚安装，或启动时的后台同步还没跑完；加载前再同步一次，
@@ -199,7 +207,7 @@ class ModelsViewModel : ViewModel() {
                 val isQnn = com.aibox.domain.inference.qnn.QnnModelBundle.isQnnBundleModel(m.filePath)
                 if (isQnn) {
                     LogSystem.info("aibox.ui.models", "ModelsVM: QNN bundle detected, forcing BackendType.QNN")
-                    loadV1(m, loadedConfig.copy(backend = com.aibox.domain.inference.BackendType.QNN), id)
+                    loadV1(m, effectiveBatchConfig.copy(backend = com.aibox.domain.inference.BackendType.QNN), id)
                 } else {
                 val route = ModelFormatRouter.route(
                     m.filePath,
@@ -208,7 +216,7 @@ class ModelsViewModel : ViewModel() {
                 when (route) {
                     is ModelFormatRouter.RouteResult.V1Path -> {
                         LogSystem.info("aibox.ui.models", "ModelsVM: route to V1 (format=${route.format})")
-                        loadV1(m, loadedConfig, id)
+                        loadV1(m, effectiveBatchConfig, id)
                     }
                     is ModelFormatRouter.RouteResult.V2Path -> {
                         LogSystem.info("aibox.ui.models", "ModelsVM: route to V2 backend '${route.backendName}' (format=${route.format})")
