@@ -79,7 +79,7 @@ class ExpressionParserTest {
     fun `nested parentheses`() {
         assertEquals(4.0, parser.evaluate("((2 + 2))"), 1e-9)
         assertEquals(8.0, parser.evaluate("((2 + 2) * 2)"), 1e-9)
-        assertEquals(16.0, parser.evaluate("(2 + (3 * (4 - 2)))"), 1e-9)
+        assertEquals(8.0, parser.evaluate("(2 + (3 * (4 - 2)))"), 1e-9)
     }
 
     @Test

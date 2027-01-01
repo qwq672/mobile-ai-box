@@ -292,6 +292,11 @@ class InferenceEngine(
         return runCatching { nativeBridge.llamaPreencodeImages(paths.toTypedArray()) }.getOrDefault(0)
     }
 
+    /** 本地模型工具协议风格（0=Qwen,1=Llama3,2=Mistral,3=通用）；非本地返回 0。 */
+    fun localToolStyle(): Int = runCatching {
+        if (isCloudActive()) 0 else nativeBridge.llamaToolStyle()
+    }.getOrDefault(0)
+
     suspend fun completionChat(
         messages: List<com.aibox.infra.jni.NativeBridge.ChatMsg>,
         thinkingMode: Boolean,

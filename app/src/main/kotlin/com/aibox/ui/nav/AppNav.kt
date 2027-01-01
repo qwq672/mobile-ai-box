@@ -114,37 +114,37 @@ import com.aibox.ui.imagegen.ImageGenScreen
 import com.aibox.ui.backup.DataManagementScreen
 
 sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
-    data object Home             : Dest("home",      R.string.nav_home,    Icons.Outlined.Home)
-    data object Chat             : Dest("chat",     R.string.nav_chat,    Icons.Outlined.ChatBubbleOutline)
-    data object ShortcutEditor   : Dest("shortcut_editor", R.string.nav_shortcut_editor, Icons.Outlined.Edit)
-    data object Models   : Dest("models",   R.string.nav_models,   Icons.Outlined.Memory)
-    data object History  : Dest("history",  R.string.nav_history,     Icons.Outlined.History)
-    data object Settings : Dest("settings", R.string.nav_settings, Icons.Outlined.Settings)
-    data object Search   : Dest("search",   R.string.nav_search, Icons.Outlined.Search)
-    data object Thermal  : Dest("thermal",  R.string.nav_thermal, Icons.Outlined.Thermostat)
-    data object ToolSettings : Dest("tool_settings", R.string.nav_tool_settings, Icons.Outlined.Build)
-    data object Optimization : Dest("optimization", R.string.nav_optimization, Icons.Filled.Tune)
-    data object Asr : Dest("asr", R.string.nav_asr, Icons.Outlined.Mic)
-    data object Tts : Dest("tts",  R.string.nav_tts, Icons.Outlined.VolumeUp)
-    data object Modules : Dest("modules", R.string.nav_modules, Icons.Outlined.Extension)
-    data object Benchmark : Dest("benchmark", R.string.nav_benchmark, Icons.Filled.Analytics)
-    data object AutoTune : Dest("autotune", R.string.nav_autotune, Icons.Filled.Tune)
-    data object Translate : Dest("translate", R.string.nav_translate, Icons.Filled.Public)
-    data object Workspace : Dest("linux_workspace", R.string.nav_workspace, Icons.Outlined.Terminal)
-    data object Skills : Dest("skills", R.string.nav_skills, Icons.Outlined.MenuBook)
-    data object Mcp : Dest("mcp_servers", R.string.nav_mcp, Icons.Outlined.Hub)
-    data object ImageGen : Dest("image_gen", R.string.nav_image_gen, Icons.Outlined.Image)
-    data object Roleplay : Dest("roleplay", R.string.nav_roleplay, Icons.Outlined.SmartToy)
-    data object DebugChat : Dest("debug_chat", R.string.nav_debug_chat, Icons.Filled.Tune)
-    data object Logs : Dest("logs", R.string.nav_logs, Icons.Outlined.ReceiptLong)
-    data object Help : Dest("help", R.string.nav_help, Icons.Outlined.Info)
-    data object CloudModelEdit : Dest("cloud_model_edit/{profileId}", R.string.nav_models, Icons.Outlined.Cloud)
-    data object InferenceParams : Dest("inference_params", R.string.nav_inference_params, Icons.Filled.Tune)
-    data object ResetSettings : Dest("reset_settings", R.string.nav_reset_settings, Icons.Outlined.RestartAlt)
-    data object NetworkDownload : Dest("network_download", R.string.nav_network_download, Icons.Outlined.CloudDownload)
-    data object DataManagement : Dest("data_management", R.string.nav_data_management, Icons.Outlined.Settings)
-    data object Frameworks : Dest("frameworks", R.string.nav_models, Icons.Outlined.Memory)
-    data object OnnxLab : Dest("onnx_lab", R.string.nav_models, Icons.Outlined.Mic)
+    data object Home             : Dest("home",      R.string.nav_home,    com.aibox.ui.components.AIBoxIcons.Home)
+    data object Chat             : Dest("chat",     R.string.nav_chat,    com.aibox.ui.components.AIBoxIcons.Chat)
+    data object ShortcutEditor   : Dest("shortcut_editor", R.string.nav_shortcut_editor, com.aibox.ui.components.AIBoxIcons.Edit)
+    data object Models   : Dest("models",   R.string.nav_models,   com.aibox.ui.components.AIBoxIcons.Chip)
+    data object History  : Dest("history",  R.string.nav_history,     com.aibox.ui.components.AIBoxIcons.History)
+    data object Settings : Dest("settings", R.string.nav_settings, com.aibox.ui.components.AIBoxIcons.Settings)
+    data object Search   : Dest("search",   R.string.nav_search, com.aibox.ui.components.AIBoxIcons.Search)
+    data object Thermal  : Dest("thermal",  R.string.nav_thermal, com.aibox.ui.components.AIBoxIcons.Thermometer)
+    data object ToolSettings : Dest("tool_settings", R.string.nav_tool_settings, com.aibox.ui.components.AIBoxIcons.Wrench)
+    data object Optimization : Dest("optimization", R.string.nav_optimization, com.aibox.ui.components.AIBoxIcons.Sliders)
+    data object Asr : Dest("asr", R.string.nav_asr, com.aibox.ui.components.AIBoxIcons.Mic)
+    data object Tts : Dest("tts",  R.string.nav_tts, com.aibox.ui.components.AIBoxIcons.Volume)
+    data object Modules : Dest("modules", R.string.nav_modules, com.aibox.ui.components.AIBoxIcons.Grid)
+    data object Benchmark : Dest("benchmark", R.string.nav_benchmark, com.aibox.ui.components.AIBoxIcons.Chart)
+    data object AutoTune : Dest("autotune", R.string.nav_autotune, com.aibox.ui.components.AIBoxIcons.Sliders)
+    data object Translate : Dest("translate", R.string.nav_translate, com.aibox.ui.components.AIBoxIcons.Translate)
+    data object Workspace : Dest("linux_workspace", R.string.nav_workspace, com.aibox.ui.components.AIBoxIcons.Terminal)
+    data object Skills : Dest("skills", R.string.nav_skills, com.aibox.ui.components.AIBoxIcons.Book)
+    data object Mcp : Dest("mcp_servers", R.string.nav_mcp, com.aibox.ui.components.AIBoxIcons.Hub)
+    data object ImageGen : Dest("image_gen", R.string.nav_image_gen, com.aibox.ui.components.AIBoxIcons.ImageGen)
+    data object Roleplay : Dest("roleplay", R.string.nav_roleplay, com.aibox.ui.components.AIBoxIcons.Mask)
+    data object DebugChat : Dest("debug_chat", R.string.nav_debug_chat, com.aibox.ui.components.AIBoxIcons.Sliders)
+    data object Logs : Dest("logs", R.string.nav_logs, com.aibox.ui.components.AIBoxIcons.ListDoc)
+    data object Help : Dest("help", R.string.nav_help, com.aibox.ui.components.AIBoxIcons.Info)
+    data object CloudModelEdit : Dest("cloud_model_edit/{profileId}", R.string.nav_models, com.aibox.ui.components.AIBoxIcons.Cloud)
+    data object InferenceParams : Dest("inference_params", R.string.nav_inference_params, com.aibox.ui.components.AIBoxIcons.Sliders)
+    data object ResetSettings : Dest("reset_settings", R.string.nav_reset_settings, com.aibox.ui.components.AIBoxIcons.Restart)
+    data object NetworkDownload : Dest("network_download", R.string.nav_network_download, com.aibox.ui.components.AIBoxIcons.CloudDownload)
+    data object DataManagement : Dest("data_management", R.string.nav_data_management, com.aibox.ui.components.AIBoxIcons.Sliders)
+    data object Frameworks : Dest("frameworks", R.string.nav_models, com.aibox.ui.components.AIBoxIcons.Chip)
+    data object OnnxLab : Dest("onnx_lab", R.string.nav_models, com.aibox.ui.components.AIBoxIcons.Chip)
 }
 
 /** 抽屉菜单项（不含 History，History 是独立入口） */
@@ -228,6 +228,14 @@ private fun MainNav() {
         }
     }
 
+    val activeSessionIdState = remember { mutableStateOf(0L) }
+    val reduceMotion = com.aibox.ui.theme.LocalReduceMotion.current
+    CompositionLocalProvider(
+        LocalDrawerState provides drawerState,
+        LocalActiveSessionId provides activeSessionIdState,
+        com.aibox.ui.ds.LocalMainTabNavigator provides navigateMainTab,
+        com.aibox.ui.ds.LocalCurrentMainRoute provides (currentRoute ?: "")
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         // 限制抽屉宽度，不铺满全屏
@@ -272,11 +280,10 @@ private fun MainNav() {
             )
         }
     ) {
-        val activeSessionIdState = remember { mutableStateOf(0L) }
         // 抽屉打开时底层界面缩小 3.2%（克制的一丢丢，保持方角纸面边缘，不做大圆角卡片化）
         val drawerScaleProgress by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (drawerState.targetValue == DrawerValue.Open) 1f else 0f,
-            animationSpec = tween(260, easing = FastOutSlowInEasing),
+            animationSpec = tween(if (reduceMotion) 0 else 240, easing = com.aibox.ui.theme.MotionSpec.enterEasing),
             label = "mainDrawerScale"
         )
         Box(
@@ -288,30 +295,29 @@ private fun MainNav() {
                     scaleY = s
                 }
         ) {
-        CompositionLocalProvider(
-            LocalDrawerState provides drawerState,
-            LocalActiveSessionId provides activeSessionIdState,
-            com.aibox.ui.ds.LocalMainTabNavigator provides navigateMainTab,
-            com.aibox.ui.ds.LocalCurrentMainRoute provides (currentRoute ?: "")
-        ) {
+
             NavHost(
                 navController = nav,
                 startDestination = Dest.Home.route,
                 enterTransition = {
-                    fadeIn(tween(320, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 16 }
+                    val ms = if (reduceMotion) 0 else 280
+                    fadeIn(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) +
+                        slideInHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { it / 9 }
                 },
                 exitTransition = {
-                    fadeOut(tween(240, easing = FastOutSlowInEasing)) +
-                        slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 16 }
+                    val ms = if (reduceMotion) 0 else 220
+                    fadeOut(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) +
+                        slideOutHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) { -it / 14 }
                 },
                 popEnterTransition = {
-                    fadeIn(tween(320, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { -it / 16 }
+                    val ms = if (reduceMotion) 0 else 280
+                    fadeIn(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) +
+                        slideInHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { -it / 9 }
                 },
                 popExitTransition = {
-                    fadeOut(tween(240, easing = FastOutSlowInEasing)) +
-                        slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 16 }
+                    val ms = if (reduceMotion) 0 else 220
+                    fadeOut(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) +
+                        slideOutHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) { it / 14 }
                 }
             ) {
                 // E 主页 Hybrid：Home 为启动路由
@@ -770,8 +776,9 @@ private fun MainNav() {
                     )
                 }
             }
+        
         }
-        }
+    }
     }
 
     // 应用内通知（Popup 实现，不参与页面布局测量）
@@ -813,7 +820,7 @@ private fun ImageGenPlaceholderScreen(onBack: () -> Unit) {
                 navigationIcon = {
                     androidx.compose.material3.IconButton(onClick = onBack) {
                         androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Filled.ArrowBack,
+                            com.aibox.ui.components.AIBoxIcons.ArrowLeft,
                             contentDescription = "返回"
                         )
                     }
@@ -821,7 +828,7 @@ private fun ImageGenPlaceholderScreen(onBack: () -> Unit) {
                 actions = {
                     androidx.compose.material3.IconButton(onClick = { rescan() }, enabled = !scanning.value) {
                         androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Outlined.Refresh,
+                            com.aibox.ui.components.AIBoxIcons.Refresh,
                             contentDescription = "重新扫描"
                         )
                     }
@@ -839,7 +846,7 @@ private fun ImageGenPlaceholderScreen(onBack: () -> Unit) {
                 horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
             ) {
                 androidx.compose.material3.Icon(
-                    androidx.compose.material.icons.Icons.Filled.Add,
+                    com.aibox.ui.components.AIBoxIcons.Add,
                     contentDescription = null,
                     modifier = androidx.compose.ui.Modifier.size(48.dp),
                     tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant

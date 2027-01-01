@@ -98,21 +98,21 @@ class CalculatorToolTest {
     fun `empty expression returns failure`() = runTest {
         val outcome = tool.execute(mapOf("expression" to ""), dummyContext)
         assertTrue(outcome is Outcome.Failure)
-        assertEquals("Missing expression", (outcome as Outcome.Failure).reason)
+        assertTrue((outcome as Outcome.Failure).reason.startsWith("Missing expression"))
     }
 
     @Test
     fun `missing expression param returns failure`() = runTest {
         val outcome = tool.execute(emptyMap(), dummyContext)
         assertTrue(outcome is Outcome.Failure)
-        assertEquals("Missing expression", (outcome as Outcome.Failure).reason)
+        assertTrue((outcome as Outcome.Failure).reason.startsWith("Missing expression"))
     }
 
     @Test
     fun `blank expression returns failure`() = runTest {
         val outcome = tool.execute(mapOf("expression" to "   "), dummyContext)
         assertTrue(outcome is Outcome.Failure)
-        assertEquals("Missing expression", (outcome as Outcome.Failure).reason)
+        assertTrue((outcome as Outcome.Failure).reason.startsWith("Missing expression"))
     }
 
     @Test

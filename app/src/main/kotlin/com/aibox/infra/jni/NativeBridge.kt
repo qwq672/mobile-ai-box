@@ -80,6 +80,7 @@ class NativeBridge {
 
     /** 本地工具协议模式：开启 <tool_call> 块内免重复惩罚采样，并在 </tool_call> 后立即停止本轮。 */
     external fun llamaSetToolMode(enabled: Boolean)
+    external fun llamaToolStyle(): Int
 
     external fun llamaSetSampler(
         temperature: Float,

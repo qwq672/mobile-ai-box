@@ -50,7 +50,7 @@ internal fun GreetingHeader(
             fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.height(DesignTokens.spacing8))
-        Crossfade(targetState = plan.headline, animationSpec = tween(400), label = "greeting_head") { text ->
+        Crossfade(targetState = plan.headline, animationSpec = tween(if (com.aibox.ui.theme.LocalReduceMotion.current) 0 else 240, easing = com.aibox.ui.theme.DesignTokens.easingOut), label = "greeting_head") { text ->
             Text(
                 text = text,
                 style = Type.headingMedium,
@@ -59,7 +59,7 @@ internal fun GreetingHeader(
             )
         }
         Spacer(Modifier.height(2.dp))
-        Crossfade(targetState = plan.followUp, animationSpec = tween(400), label = "greeting_sub") { text ->
+        Crossfade(targetState = plan.followUp, animationSpec = tween(if (com.aibox.ui.theme.LocalReduceMotion.current) 0 else 240, easing = com.aibox.ui.theme.DesignTokens.easingOut), label = "greeting_sub") { text ->
             Text(
                 text = text,
                 style = Type.titleMedium,

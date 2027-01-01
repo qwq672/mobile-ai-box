@@ -118,8 +118,9 @@ class SafeContextBenchmark(
         }
 
         val measuredWarn = (measuredSafe * 1.25f).toInt()
-        val measuredBlock = if (firstBadIdx == -1) {
-            (measuredSafe * 1.5f).toInt()
+        // 全通过说明未实测到阻塞点，measuredBlock 应为 null（不编造未测到的临界值）
+        val measuredBlock: Int? = if (firstBadIdx == -1) {
+            null
         } else {
             results[firstBadIdx].first
         }
@@ -164,7 +165,7 @@ class SafeContextBenchmark(
     data class CachedResult(
         val measuredSafe: Int,
         val measuredWarn: Int,
-        val measuredBlock: Int,
+        val measuredBlock: Int?,
         val metric: SafeContextMetricDto,
         val threshold: Float,
         val cachedAt: Long

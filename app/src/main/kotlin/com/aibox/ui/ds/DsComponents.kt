@@ -80,6 +80,16 @@ fun DsSignalDot(
         SignalKind.Error -> accents?.danger ?: Color(0xFFBA1A1A)
         SignalKind.Idle -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     }
+    val reduceMotion = com.aibox.ui.theme.LocalReduceMotion.current
+    if (kind == SignalKind.Busy && reduceMotion) {
+        Box(
+            modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(baseColor)
+        )
+        return
+    }
     if (kind == SignalKind.Busy) {
         val transition = rememberInfiniteTransition(label = "dsBreath")
         val alpha by transition.animateFloat(

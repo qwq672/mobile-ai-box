@@ -19,6 +19,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -576,7 +577,7 @@ fun ChatScreen(
                 ),
                 navigationIcon = {
                     TopBarCircleButton(
-                        icon = Icons.Outlined.Menu,
+                        icon = com.aibox.ui.components.AIBoxIcons.Menu,
                         desc = "菜单",
                         onClick = { scope.launch { drawerState.open() } }
                     )
@@ -662,7 +663,7 @@ fun ChatScreen(
                 },
                 actions = {
                     TopBarCircleButton(
-                        icon = Icons.Outlined.Edit,
+                        icon = com.aibox.ui.components.AIBoxIcons.Edit,
                         desc = "新对话",
                         onClick = {
                             com.aibox.ui.roleplay.RoleplayLauncher.setPending(0L, 0L)
@@ -672,7 +673,7 @@ fun ChatScreen(
                     Spacer(Modifier.width(4.dp))
                     Box {
                         TopBarCircleButton(
-                            icon = Icons.Outlined.MoreVert,
+                            icon = com.aibox.ui.components.AIBoxIcons.MoreVert,
                             desc = "更多",
                             onClick = { menuOpen = true }
                         )
@@ -683,7 +684,7 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text(if (findOpen) "关闭页内查找" else "页内查找") },
                                 leadingIcon = {
-                                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Icon(com.aibox.ui.components.AIBoxIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
@@ -694,7 +695,7 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text("切换模型") },
                                 leadingIcon = {
-                                    Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Icon(com.aibox.ui.components.AIBoxIcons.Swap, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
@@ -704,7 +705,7 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text("全局搜索所有会话") },
                                 leadingIcon = {
-                                    Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Icon(com.aibox.ui.components.AIBoxIcons.Globe, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
@@ -715,7 +716,7 @@ fun ChatScreen(
                                 DropdownMenuItem(
                                     text = { Text("注入上下文预览") },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        Icon(com.aibox.ui.components.AIBoxIcons.Info, contentDescription = null, modifier = Modifier.size(20.dp))
                                     },
                                     onClick = {
                                         menuOpen = false
@@ -726,7 +727,7 @@ fun ChatScreen(
                                     DropdownMenuItem(
                                         text = { Text("换一条开场白（共 ${ui.characterGreetingAlternatives.size} 条）") },
                                         leadingIcon = {
-                                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            Icon(com.aibox.ui.components.AIBoxIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
                                         },
                                         onClick = {
                                             menuOpen = false
@@ -738,7 +739,7 @@ fun ChatScreen(
                                     text = { Text("退出角色扮演") },
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Outlined.Close,
+                                            com.aibox.ui.components.AIBoxIcons.Close,
                                             contentDescription = null,
                                             modifier = Modifier.size(20.dp)
                                         )
@@ -752,7 +753,7 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text("保存为快捷方式") },
                                 leadingIcon = {
-                                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Icon(com.aibox.ui.components.AIBoxIcons.Save, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
@@ -765,7 +766,7 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text("清空工具调用历史") },
                                 leadingIcon = {
-                                    Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Icon(com.aibox.ui.components.AIBoxIcons.Trash, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
@@ -775,7 +776,7 @@ fun ChatScreen(
                             DropdownMenuItem(
                                 text = { Text("清空对话") },
                                 leadingIcon = {
-                                    Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Icon(com.aibox.ui.components.AIBoxIcons.Trash, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
                                 onClick = {
                                     menuOpen = false
@@ -831,6 +832,19 @@ fun ChatScreen(
                         )
                     }
                     else -> {
+                        // 首屏基线：进会话后先记下当前已存在的消息，400ms 内异步补齐的历史消息也并入基线（不播飞入）。
+                        val baselineKeys = androidx.compose.runtime.remember(ui.sessionId) {
+                            androidx.compose.runtime.mutableStateOf<Set<String>?>(null)
+                        }
+                        LaunchedEffect(ui.sessionId) {
+                            baselineKeys.value = visibleMessages.mapIndexed { i, m -> itemStableKey(m, i) }.toSet()
+                            kotlinx.coroutines.delay(400)
+                            val more = visibleMessages.mapIndexed { i, m -> itemStableKey(m, i) }
+                            baselineKeys.value = (baselineKeys.value ?: emptySet()) + more
+                        }
+                        val consumedNewKeys = androidx.compose.runtime.remember(ui.sessionId) {
+                            java.util.Collections.synchronizedSet(mutableSetOf<String>())
+                        }
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             state = listState,
@@ -847,10 +861,56 @@ fun ChatScreen(
                             }
                             itemsIndexed(
                                 items = visibleMessages,
-                                // key 里拼上内容哈希：id=0 的未落库消息若恰好在同一毫秒创建，
-                                // 仅用 id-ts 会重复 key 直接闪退；同内容同毫秒的重复消息本身也应合并。
-                                key = { _, m -> "${m.id}-${m.ts}-${m.content.hashCode()}" }
+                                // 稳定 key：绝不拼 content 哈希（否则流式每 40ms 整条消息销毁重建，既闪烁又生硬）。
+                                key = { index, m -> itemStableKey(m, index) }
                             ) { index, m ->
+                                val mKey = itemStableKey(m, index)
+                                val playEnter = (baselineKeys.value?.let { base -> mKey !in base } == true) && !consumedNewKeys.contains(mKey) && !ui.reduceMotion
+                                val enterAlpha = androidx.compose.runtime.remember(mKey) {
+                                    androidx.compose.animation.core.Animatable(if (playEnter) 0f else 1f)
+                                }
+                                val enterOffset = androidx.compose.runtime.remember(mKey) {
+                                    androidx.compose.animation.core.Animatable(if (playEnter) 1f else 0f)
+                                }
+                                LaunchedEffect(mKey) {
+                                    consumedNewKeys.add(mKey)
+                                    if (playEnter) {
+                                        kotlinx.coroutines.coroutineScope {
+                                            launch {
+                                                enterAlpha.animateTo(
+                                                    1f,
+                                                    androidx.compose.animation.core.tween(
+                                                        280, easing = com.aibox.ui.theme.MotionSpec.enterEasing
+                                                    )
+                                                )
+                                            }
+                                            launch {
+                                                enterOffset.animateTo(
+                                                    0f,
+                                                    androidx.compose.animation.core.spring(
+                                                        dampingRatio = 0.92f,
+                                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    } else if (enterAlpha.value != 1f) {
+                                        enterAlpha.snapTo(1f)
+                                        enterOffset.snapTo(0f)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem()
+                                        .graphicsLayer {
+                                            alpha = enterAlpha.value
+                                            translationY = enterOffset.value * 26.dp.toPx()
+                                            val sc = 0.985f + 0.015f * enterAlpha.value
+                                            scaleX = sc
+                                            scaleY = sc
+                                        }
+                                ) {
                                 MessageItem(
                                     m = m,
                                     docStyle = ui.docStyle,
@@ -888,6 +948,7 @@ fun ChatScreen(
                                     avatarUri = if (m.role == "user") ui.personaAvatarUri else if (ui.groupId != 0L) (m.speakerCharacterId?.let { ui.groupMembersInfo[it]?.avatarUri } ?: "") else ui.characterAvatarUri,
                                     avatarName = if (m.role == "user") ui.personaName else if (ui.groupId != 0L) (m.speakerCharacterId?.let { ui.groupMembersInfo[it]?.name } ?: "群成员") else ui.characterName
                                 )
+                                }
                             }
                             // 工具调用不再单独渲染第二份：时间线里的 MsgPart.tool
                             // 已经是唯一来源，额外的 ui.toolInvocations 列表会造成
@@ -1027,7 +1088,7 @@ fun ChatScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Filled.KeyboardArrowDown,
+                                    com.aibox.ui.components.AIBoxIcons.ChevronDown,
                                     contentDescription = "回到最新消息",
                                     modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1069,7 +1130,7 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    Icons.Outlined.Info,
+                                    com.aibox.ui.components.AIBoxIcons.Info,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
@@ -1189,7 +1250,7 @@ fun ChatScreen(
             title = "本轮设置"
         ) {
                 SheetSettingRow(
-                    icon = Icons.Outlined.Psychology,
+                    icon = com.aibox.ui.components.AIBoxIcons.Bulb,
                     title = "思考",
                     value = when (ui.thinkingLevel) {
                         "off" -> "关闭"
@@ -1201,16 +1262,16 @@ fun ChatScreen(
                 )
                 SheetSettingRow(
                     icon = if (networkMode == com.aibox.domain.tool.NetworkMode.SEARCH) {
-                        Icons.Outlined.TravelExplore
+                        com.aibox.ui.components.AIBoxIcons.Globe
                     } else {
-                        Icons.Outlined.Language
+                        com.aibox.ui.components.AIBoxIcons.Translate
                     },
                     title = "联网",
                     value = networkMode.label,
                     onClick = { networkDialog = true }
                 )
                 SheetSettingRow(
-                    icon = Icons.Outlined.Build,
+                    icon = com.aibox.ui.components.AIBoxIcons.Wrench,
                     title = "工具",
                     value = "已启用 ${enabledTools.size} 个",
                     onClick = {
@@ -1219,7 +1280,7 @@ fun ChatScreen(
                     }
                 )
                 SheetSettingRow(
-                    icon = Icons.Outlined.SmartToy,
+                    icon = com.aibox.ui.components.AIBoxIcons.Chip,
                     title = "过程显示",
                     value = when (ui.processMode) {
                         "expanded" -> "保持展开"
@@ -1233,7 +1294,7 @@ fun ChatScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.PhotoCamera,
+                    icon = com.aibox.ui.components.AIBoxIcons.Camera,
                     title = "拍照",
                     subtitle = "调用相机，拍完直接发送",
                     onClick = {
@@ -1242,7 +1303,7 @@ fun ChatScreen(
                     }
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.Image,
+                    icon = com.aibox.ui.components.AIBoxIcons.Image,
                     title = "照片",
                     subtitle = "从相册选择图片",
                     onClick = {
@@ -1253,7 +1314,7 @@ fun ChatScreen(
                     }
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.AttachFile,
+                    icon = com.aibox.ui.components.AIBoxIcons.Attach,
                     title = "文件",
                     subtitle = "任意文档 / PDF / 压缩包（同时存入工作区）",
                     onClick = {
@@ -1266,7 +1327,7 @@ fun ChatScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.Psychology,
+                    icon = com.aibox.ui.components.AIBoxIcons.Bulb,
                     title = "角色扮演与我的身份",
                     subtitle = if (ui.mode == "ROLEPLAY") "当前角色：${ui.characterName} · 当前身份：${ui.personaName.ifBlank { "未设置" }} · 点击切换" else "选择角色、编辑我的人设与设定",
                     onClick = {
@@ -1275,7 +1336,7 @@ fun ChatScreen(
                     }
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.Build,
+                    icon = com.aibox.ui.components.AIBoxIcons.Wrench,
                     title = "Linux 沙盒与工作区",
                     subtitle = "终端、已上传文件与生成文件",
                     onClick = {
@@ -1284,7 +1345,7 @@ fun ChatScreen(
                     }
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.Language,
+                    icon = com.aibox.ui.components.AIBoxIcons.Translate,
                     title = "翻译",
                     subtitle = "内置多语种互译，无需安装插件",
                     onClick = {
@@ -1293,7 +1354,7 @@ fun ChatScreen(
                     }
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.MenuBook,
+                    icon = com.aibox.ui.components.AIBoxIcons.Book,
                     title = "技能挂载与 Skill 管理",
                     subtitle = if (ui.mode == "ROLEPLAY") "角色扮演会话不注入技能（保持人设纯粹）" else "手动挂载技能正文到本次对话，或导入/编辑 SKILL.md",
                     onClick = {
@@ -1302,7 +1363,7 @@ fun ChatScreen(
                     }
                 )
                 SheetActionRow(
-                    icon = Icons.Outlined.Hub,
+                    icon = com.aibox.ui.components.AIBoxIcons.Hub,
                     title = "MCP 服务器",
                     subtitle = "连接远程 MCP 工具服务器（Streamable HTTP / SSE）",
                     onClick = {
@@ -1410,7 +1471,7 @@ fun ChatScreen(
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             SheetActionRow(
-                icon = Icons.Outlined.Edit,
+                icon = com.aibox.ui.components.AIBoxIcons.Edit,
                 title = "管理角色与编辑我的身份",
                 subtitle = "进入角色扮演页内全屏编辑器",
                 onClick = {
@@ -1420,14 +1481,14 @@ fun ChatScreen(
             )
             if (ui.characterGreetingAlternatives.size > 1) {
                 SheetActionRow(
-                    icon = Icons.Outlined.Edit,
+                    icon = com.aibox.ui.components.AIBoxIcons.Edit,
                     title = "换一条开场白",
                     subtitle = if (ui.messages.any { it.role == "user" }) "已开始正式对话，为保证剧情连贯不再替换开场白" else "当前第 ${ui.greetingIndex + 1} / ${ui.characterGreetingAlternatives.size} 条，点击切换下一条",
                     onClick = { vm.cycleRoleplayGreeting() }
                 )
             }
             SheetActionRow(
-                icon = Icons.Outlined.Info,
+                icon = com.aibox.ui.components.AIBoxIcons.Info,
                 title = "本轮注入上下文预览",
                 subtitle = "查看本轮实际注入的角色设定、总记忆、角色记忆与世界书命中",
                 onClick = {
@@ -1436,7 +1497,7 @@ fun ChatScreen(
                 }
             )
             SheetActionRow(
-                icon = Icons.Outlined.Close,
+                icon = com.aibox.ui.components.AIBoxIcons.Close,
                 title = "退出角色扮演",
                 subtitle = "回到普通对话（历史会话保留）",
                 onClick = {
@@ -1670,7 +1731,7 @@ private fun SheetSettingRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Icon(
-            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            com.aibox.ui.components.AIBoxIcons.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
@@ -1826,7 +1887,7 @@ private fun ThermalPill(percent: Int) {
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
-                    Icons.Outlined.Thermostat,
+                    com.aibox.ui.components.AIBoxIcons.Thermometer,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
@@ -1860,7 +1921,7 @@ private fun ThermalPill(percent: Int) {
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
-                Icons.Outlined.Thermostat,
+                com.aibox.ui.components.AIBoxIcons.Thermometer,
                 contentDescription = null,
                 tint = color,
                 modifier = Modifier.size(14.dp)
@@ -1903,7 +1964,7 @@ private fun ThinkingPill(level: String, onChange: (String) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
-                    Icons.Outlined.Psychology,
+                    com.aibox.ui.components.AIBoxIcons.Bulb,
                     contentDescription = "思考强度",
                     modifier = Modifier.size(14.dp),
                     tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer
@@ -1925,7 +1986,7 @@ private fun ThinkingPill(level: String, onChange: (String) -> Unit) {
                     leadingIcon = {
                         if (level == id) {
                             Icon(
-                                Icons.Outlined.Check,
+                                com.aibox.ui.components.AIBoxIcons.Check,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -2063,7 +2124,7 @@ private fun EmptyModelState() {
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Outlined.SmartToy,
+                    com.aibox.ui.components.AIBoxIcons.Mask,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(48.dp)
@@ -2083,7 +2144,7 @@ private fun EmptyModelState() {
             Button(onClick = {
                 Toast.makeText(ctx, "请到「模型」页加载", Toast.LENGTH_SHORT).show()
             }) {
-                Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(com.aibox.ui.components.AIBoxIcons.Swap, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("前往模型管理")
             }
@@ -2223,7 +2284,7 @@ private fun FailureCard(
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = com.aibox.ui.components.AIBoxIcons.ErrorCircle,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
@@ -2401,7 +2462,7 @@ private fun ErrorBar(text: String, onDismiss: () -> Unit) {
             )
             IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                 Icon(
-                    Icons.Outlined.Close,
+                    com.aibox.ui.components.AIBoxIcons.Close,
                     contentDescription = "关闭错误提示",
                     tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.size(16.dp)
@@ -2668,13 +2729,13 @@ private fun MessageItem(
         ) {
             DropdownMenuItem(
                 text = { Text("复制") },
-                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = { menuOpen = false; onCopy() }
             )
             if (onEdit != null) {
                 DropdownMenuItem(
                     text = { Text("编辑") },
-                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     onClick = { menuOpen = false; onEdit() }
                 )
             }
@@ -2682,14 +2743,14 @@ private fun MessageItem(
             if (!isUser && ttsReadEnabled && m.parts.none { it.kind == MsgPart.KIND_ERROR }) {
                 DropdownMenuItem(
                     text = { Text("朗读") },
-                    leadingIcon = { Icon(Icons.Outlined.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Volume, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     onClick = { menuOpen = false; onSpeak() }
                 )
             }
             if (onRegenerate != null) {
             DropdownMenuItem(
                 text = { Text("重新生成") },
-                    leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     onClick = { menuOpen = false; onRegenerate() }
                 )
             }
@@ -2697,13 +2758,13 @@ private fun MessageItem(
             if (onRegenerateAt != null) {
                 DropdownMenuItem(
                     text = { Text("从此处分支") },
-                    leadingIcon = { Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Swap, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     onClick = { menuOpen = false; onRegenerateAt() }
                 )
             }
             DropdownMenuItem(
                 text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Trash, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) },
                 onClick = { menuOpen = false; onDelete() }
             )
         }
@@ -2730,14 +2791,14 @@ private fun MessageItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            MiniAction(Icons.Outlined.ContentCopy, "复制", onCopy)
+            MiniAction(com.aibox.ui.components.AIBoxIcons.Copy, "复制", onCopy)
             if (ttsReadEnabled && m.parts.none { it.kind == MsgPart.KIND_ERROR }) {
-                MiniAction(Icons.Outlined.VolumeUp, "朗读") { onSpeak() }
+                MiniAction(com.aibox.ui.components.AIBoxIcons.Volume, "朗读") { onSpeak() }
             }
             if (onRegenerate != null) {
-                MiniAction(Icons.Outlined.Refresh, "重新生成", onRegenerate)
+                MiniAction(com.aibox.ui.components.AIBoxIcons.Refresh, "重新生成", onRegenerate)
             }
-            MiniAction(Icons.Outlined.MoreHoriz, "更多") { menuOpen = true }
+            MiniAction(com.aibox.ui.components.AIBoxIcons.MoreHoriz, "更多") { menuOpen = true }
             // 单条消息生成速度：弱化为末尾后缀，不再抢在图标前面
             if (m.tokensPerSecond > 0f) {
                 Text(
@@ -2768,7 +2829,7 @@ private fun MessageItem(
                 )
             }
             SheetActionRow(
-                icon = Icons.Outlined.Psychology,
+                icon = com.aibox.ui.components.AIBoxIcons.Bulb,
                 title = "继续追问",
                 subtitle = "请模型解释「$term」在这段话里的含义和用法",
                 onClick = {
@@ -3073,7 +3134,11 @@ private fun MiniAction(icon: ImageVector, label: String, onClick: () -> Unit) {
  * - 有内容/多行：上层文字（14dp 内边距）+ 下层紧凑控制排（+ 圆钮、模型·思考档位合一胶囊、
  *   开启时的联网小胶囊、右侧赤陶发送圆钮）。取消笨重 24dp 内边距与宽度测量锁存。
  */
+private fun itemStableKey(m: com.aibox.data.model.ChatMessage, index: Int): String =
+    if (m.id != 0L) "m_${m.id}" else "tmp_${m.ts}_$index"
+
 @Composable
+
 private fun Composer(
     micEnabled: Boolean = true,
     streaming: Boolean,
@@ -3126,7 +3191,37 @@ private fun Composer(
     )
     val placeholder = if (enabled) "发消息…" else "请先加载模型"
     val expandedLayout = input.isNotEmpty() || attachments.isNotEmpty()
-    val composerShape = RoundedCornerShape(26.dp)
+    val reduceMotion = com.aibox.ui.theme.LocalReduceMotion.current
+    val cornerScale = com.aibox.ui.theme.LocalCornerScale.current
+    // 胶囊↔卡片形态进度：只驱动测量/摆放坐标、尺寸与曲度参数，4 槽位组合树恒定（不断 IME）。
+    val expandAnim = androidx.compose.runtime.remember {
+        androidx.compose.animation.core.Animatable(if (expandedLayout) 1f else 0f)
+    }
+    LaunchedEffect(expandedLayout, reduceMotion) {
+        val target = if (expandedLayout) 1f else 0f
+        if (reduceMotion) {
+            expandAnim.snapTo(target)
+        } else {
+            expandAnim.animateTo(
+                target,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.95f,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+    val expandP = expandAnim.value.coerceIn(0f, 1f)
+    // 胶囊态（pc=0）：26dp 纯半圆，与旧版像素一致；卡片态（pc=1）：随圆角倍率缩放的连续曲率大圆角。
+    val cardRadius = (22.dp * cornerScale).coerceIn(12.dp, 30.dp)
+    val cardN = com.aibox.ui.theme.squircleExponentFor(22.dp, cornerScale)
+    val rNow = 26.dp + (cardRadius - 26.dp) * expandP
+    val nNow = 2f + (cardN - 2f) * expandP
+    val composerShape: androidx.compose.ui.graphics.Shape = if (expandP < 0.01f) {
+        RoundedCornerShape(26.dp)
+    } else {
+        com.aibox.ui.theme.SquircleShape(rNow, nNow)
+    }
 
     // 固定 4 槽位 Layout：槽位 0=input、1=plus、2=modelCapsule、3=action。
     // 单行胶囊与多行卡片只做测量/摆放切换，BasicTextField 在组合树位置恒定，
@@ -3149,7 +3244,10 @@ private fun Composer(
                 Box(contentAlignment = Alignment.Center) {
                     ComposerPlusButton(enabled = enabled, onClick = onOpenPlus)
                 }
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.graphicsLayer { alpha = expandP }
+                ) {
                     ModelThinkCapsule(
                         modelName = modelName,
                         thinkingLevel = thinkingLevel,
@@ -3171,43 +3269,60 @@ private fun Composer(
             modifier = Modifier.fillMaxWidth(),
             measurePolicy = androidx.compose.ui.layout.MeasurePolicy { measurables, constraints ->
                 val w = constraints.maxWidth
-                val hPadCollapsed = 9.dp.roundToPx()
-                val hPadExpanded = 14.dp.roundToPx()
-                val gapCollapsed = 8.dp.roundToPx()
-                val gapExpanded = 6.dp.roundToPx()
+                val pc = expandP
+                fun lerpInt(a: Int, b: Int, t: Float) = (a + (b - a) * t).toInt().coerceAtLeast(0)
                 val btnW = 34.dp.roundToPx()
-                if (!expandedLayout) {
-                    val h = 52.dp.roundToPx()
-                    val maxInputW = (w - 2 * hPadCollapsed - 2 * btnW - 2 * gapCollapsed).coerceAtLeast(0)
-                    val inputP = measurables[0].measure(Constraints(minWidth = 0, maxWidth = maxInputW, minHeight = 0, maxHeight = h))
-                    val plusP = measurables[1].measure(Constraints.fixed(btnW, btnW))
-                    measurables[2].measure(Constraints.fixed(0, 0))
-                    val actionP = measurables[3].measure(Constraints.fixed(btnW, btnW))
-                    layout(w, h) {
-                        val cy = h / 2
-                        plusP.placeRelative(hPadCollapsed, cy - plusP.height / 2)
-                        val inputX = hPadCollapsed + btnW + gapCollapsed
-                        inputP.placeRelative(inputX, cy - inputP.height / 2)
-                        actionP.placeRelative(w - hPadCollapsed - btnW, cy - actionP.height / 2)
-                    }
-                } else {
-                    val topPad = 11.dp.roundToPx()
-                    val bottomTextPad = 4.dp.roundToPx()
-                    val bottomRowH = 43.dp.roundToPx()
-                    val maxInputW = (w - 2 * hPadExpanded).coerceAtLeast(0)
-                    val inputP = measurables[0].measure(Constraints(minWidth = 0, maxWidth = maxInputW, minHeight = 0, maxHeight = 300.dp.roundToPx()))
-                    val inputH = inputP.height + topPad + bottomTextPad
-                    val totalH = inputH + bottomRowH
-                    val plusP = measurables[1].measure(Constraints.fixed(btnW, btnW))
-                    val capsuleP = measurables[2].measure(Constraints(maxWidth = (w - 2 * hPadCollapsed - 2 * btnW - 2 * gapExpanded).coerceAtLeast(0), minWidth = 0, minHeight = 0, maxHeight = bottomRowH))
-                    val actionP = measurables[3].measure(Constraints.fixed(btnW, btnW))
-                    layout(w, totalH) {
-                        inputP.placeRelative(hPadExpanded, topPad)
-                        val cy = inputH + bottomRowH / 2
-                        plusP.placeRelative(10.dp.roundToPx(), cy - plusP.height / 2)
-                        capsuleP.placeRelative(10.dp.roundToPx() + btnW + gapExpanded, cy - capsuleP.height / 2)
-                        actionP.placeRelative(w - 10.dp.roundToPx() - btnW, cy - actionP.height / 2)
-                    }
+                val h0 = 52.dp.roundToPx()
+                // 胶囊态边距（冻结像素不变）
+                val pad0 = 9.dp.roundToPx()
+                val gap0 = 8.dp.roundToPx()
+                // 卡片态视觉平衡边距（非数值对称：底部给足呼吸承托实心发送钮色重，顶部文字自带行高留白只微增）
+                val padBtn1 = 13.dp.roundToPx()
+                val textPadX1 = 14.dp.roundToPx()
+                val topPad1 = 12.dp.roundToPx()
+                val bottomTextPad1 = 4.dp.roundToPx()
+                val bottomRowH1 = 52.dp.roundToPx() // 按钮上下各 9dp（约直径 1/4），摆脱咬边
+                val gap1 = 8.dp.roundToPx()
+
+                val maxInputW0 = (w - 2 * pad0 - 2 * btnW - 2 * gap0).coerceAtLeast(0)
+                val maxInputW1 = (w - 2 * textPadX1).coerceAtLeast(0)
+                val inputMaxW = lerpInt(maxInputW0, maxInputW1, pc).coerceAtLeast(1)
+                val maxInputH = 300.dp.roundToPx()
+                val inputP = measurables[0].measure(
+                    Constraints(minWidth = 0, maxWidth = inputMaxW, minHeight = 0, maxHeight = maxInputH)
+                )
+                val plusP = measurables[1].measure(Constraints.fixed(btnW, btnW))
+                val actionP = measurables[3].measure(Constraints.fixed(btnW, btnW))
+                val capsuleMaxW = ((w - 2 * padBtn1 - 2 * btnW - 2 * gap1).coerceAtLeast(0) * pc).toInt().coerceAtLeast(0)
+                val capsuleP = measurables[2].measure(
+                    Constraints(minWidth = 0, maxWidth = capsuleMaxW, minHeight = 0, maxHeight = bottomRowH1)
+                )
+
+                val cardTotalH = (inputP.height + topPad1 + bottomTextPad1 + bottomRowH1).coerceAtLeast(h0)
+                val totalH = lerpInt(h0, cardTotalH, pc)
+
+                layout(w, totalH) {
+                    val plusY0 = (h0 - btnW) / 2f
+                    val plusY1 = (inputP.height + topPad1 + (bottomRowH1 - btnW) / 2).toFloat()
+                    val plusX = lerpInt(pad0, padBtn1, pc)
+                    val plusY = (plusY0 + (plusY1 - plusY0) * pc).toInt().coerceAtLeast(0)
+                    plusP.placeRelative(plusX, plusY)
+
+                    val inputX0 = pad0 + btnW + gap0
+                    val inputX = lerpInt(inputX0, textPadX1, pc)
+                    val inputY0 = (h0 - inputP.height) / 2f
+                    val inputY1 = topPad1.toFloat()
+                    val inputY = (inputY0 + (inputY1 - inputY0) * pc).toInt().coerceAtLeast(0)
+                    inputP.placeRelative(inputX, inputY)
+
+                    val capsuleX = plusX + btnW + lerpInt(gap0, gap1, pc)
+                    val capsuleY0 = plusY0 + (btnW - capsuleP.height) / 2f
+                    val capsuleY1 = (inputP.height + topPad1 + (bottomRowH1 - capsuleP.height) / 2).toFloat()
+                    val capsuleY = (capsuleY0 + (capsuleY1 - capsuleY0) * pc).toInt().coerceAtLeast(0)
+                    capsuleP.placeRelative(capsuleX, capsuleY)
+
+                    val actionX = (w - lerpInt(pad0, padBtn1, pc) - btnW).coerceAtLeast(0)
+                    actionP.placeRelative(actionX, plusY)
                 }
             }
         )
@@ -3224,7 +3339,19 @@ private fun Composer(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
         Column(Modifier.fillMaxWidth()) {
-            if (attachments.isNotEmpty()) {
+            val attVisibility = androidx.compose.animation.AnimatedVisibility(
+                visible = attachments.isNotEmpty(),
+                enter = if (reduceMotion) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(0))
+                        else androidx.compose.animation.expandVertically(
+                            animationSpec = androidx.compose.animation.core.tween(240, easing = com.aibox.ui.theme.MotionSpec.enterEasing),
+                            expandFrom = Alignment.Top
+                        ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)),
+                exit = if (reduceMotion) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(0))
+                       else androidx.compose.animation.shrinkVertically(
+                           animationSpec = androidx.compose.animation.core.tween(200, easing = com.aibox.ui.theme.MotionSpec.exitEasing),
+                           shrinkTowards = Alignment.Top
+                       ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160))
+            ) {
                 PendingAttachmentBar(
                     attachments = attachments,
                     onRemove = onRemoveAttachment,
@@ -3265,7 +3392,7 @@ private fun Composer(
             }
         ) {
             SheetSettingRow(
-                icon = Icons.Outlined.SmartToy,
+                icon = com.aibox.ui.components.AIBoxIcons.Mask,
                 title = "当前模型",
                 value = modelName.ifEmpty { "未选择" },
                 onClick = {
@@ -3380,16 +3507,29 @@ private fun ComposerInput(
 
 @Composable
 private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
+    val interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = androidx.compose.animation.core.Spring.StiffnessHigh),
+        label = "plusPressScale"
+    )
     Box(
         Modifier
             .size(34.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            Icons.Outlined.Add,
+            com.aibox.ui.components.AIBoxIcons.Add,
             contentDescription = "添加",
             tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
@@ -3408,24 +3548,47 @@ private fun ComposerActionButton(
     onStop: () -> Unit,
     onMic: () -> Unit
 ) {
-
-    // 发送圆钮用赤陶主色（纸感主色签名），空输入时变柔和灰底麦克风圆钮
-    val container = when {
+    val reduceMotion = com.aibox.ui.theme.LocalReduceMotion.current
+    val targetContainer = when {
         streaming -> MaterialTheme.colorScheme.onSurface
         canSend -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val tint = when {
+    val targetTint = when {
         streaming -> MaterialTheme.colorScheme.background
         canSend -> MaterialTheme.colorScheme.onPrimary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val colorSpec = androidx.compose.animation.core.tween<androidx.compose.ui.graphics.Color>(
+        durationMillis = if (reduceMotion) 0 else 200,
+        easing = com.aibox.ui.theme.MotionSpec.enterEasing
+    )
+    val container by androidx.compose.animation.animateColorAsState(
+        targetValue = targetContainer, animationSpec = colorSpec, label = "composerActionBg"
+    )
+    val tint by androidx.compose.animation.animateColorAsState(
+        targetValue = targetTint, animationSpec = colorSpec, label = "composerActionTint"
+    )
+    val interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.55f, stiffness = androidx.compose.animation.core.Spring.StiffnessHigh
+        ),
+        label = "composerActionScale"
+    )
     Box(
         Modifier
             .size(34.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(container)
-            .clickable(enabled = streaming || enabled) {
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = streaming || enabled
+            ) {
                 when {
                     streaming -> onStop()
                     canSend -> onSend()
@@ -3440,24 +3603,24 @@ private fun ComposerActionButton(
                 canSend -> 1
                 else -> 2
             },
-            animationSpec = tween(150),
+            animationSpec = tween(if (reduceMotion) 0 else 180),
             label = "composerAction"
         ) { mode ->
             when (mode) {
                 0 -> Icon(
-                    Icons.Outlined.Stop,
+                    com.aibox.ui.components.AIBoxIcons.StopSquare,
                     contentDescription = "停止",
                     tint = tint,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 1 -> Icon(
-                    Icons.Outlined.ArrowUpward,
+                    com.aibox.ui.components.AIBoxIcons.ArrowUp,
                     contentDescription = "发送",
                     tint = tint,
                     modifier = Modifier.size(20.dp)
                 )
                 else -> Icon(
-                    if (micEnabled) Icons.Outlined.Mic else Icons.Outlined.MicOff,
+                    if (micEnabled) com.aibox.ui.components.AIBoxIcons.Mic else com.aibox.ui.components.AIBoxIcons.MicOff,
                     contentDescription = "语音输入",
                     tint = if (micEnabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                     modifier = Modifier.size(19.dp)

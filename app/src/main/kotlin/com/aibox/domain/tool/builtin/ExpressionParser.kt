@@ -17,8 +17,8 @@ import kotlin.math.tan
  * ```
  * expression := term (('+' | '-') term)*
  * term        := factor (('*' | '/' | '%') factor)*
- * factor      := unary ('^' factor)?                // ^ 右结合：2^3^2 = 2^(3^2) = 512
- * unary       := ('-' | '+') unary | primary         // -3^2 = -(3^2) = -9
+ * power       := primary ('^' unary)?                // ^ 右结合：2^3^2 = 2^(3^2) = 512；2^-3 合法
+ * unary       := ('-' | '+') unary | power           // -3^2 = -(3^2) = -9，低于 ^
  * primary     := number
  *              | constant
  *              | function '(' arglist ')'
@@ -312,9 +312,9 @@ private class Parser(private val tokens: List<Token>) {
         return left
     }
 
-    /** term := factor (('*' | '/' | '%') factor)* */
+    /** term := unary (('*' | '/' | '%') unary)* */
     private fun parseTerm(): AstNode {
-        var left = parseFactor()
+        var left = parseUnary()
         while (peek().type == TokenType.STAR
             || peek().type == TokenType.SLASH
             || peek().type == TokenType.PERCENT
@@ -326,24 +326,24 @@ private class Parser(private val tokens: List<Token>) {
                 else -> error("unreachable")
             }
             consume()
-            val right = parseFactor()
+            val right = parseUnary()
             left = BinaryNode(op, left, right)
         }
         return left
     }
 
-    /** factor := unary ('^' factor)? — 右结合 */
-    private fun parseFactor(): AstNode {
-        val base = parseUnary()
+    /** power := primary ('^' unary)? — 右结合，指数允许一元正负号（2^-3） */
+    private fun parsePower(): AstNode {
+        val base = parsePrimary()
         if (peek().type == TokenType.CARET) {
             consume()
-            val exp = parseFactor() // 右结合：递归调本函数
+            val exp = parseUnary() // 右结合经 unary -> power 递归：2^3^2 = 2^(3^2)
             return BinaryNode('^', base, exp)
         }
         return base
     }
 
-    /** unary := ('-' | '+') unary | primary */
+    /** unary := ('-' | '+') unary | power —— 一元正负号低于 ^，使 -3^2 = -(3^2) = -9 */
     private fun parseUnary(): AstNode {
         if (peek().type == TokenType.MINUS || peek().type == TokenType.PLUS) {
             val op = if (peek().type == TokenType.MINUS) '-' else '+'
@@ -351,7 +351,7 @@ private class Parser(private val tokens: List<Token>) {
             val operand = parseUnary()
             return UnaryNode(op, operand)
         }
-        return parsePrimary()
+        return parsePower()
     }
 
     /** primary := number | constant | function '(' arglist ')' | '(' expression ')' */

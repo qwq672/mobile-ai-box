@@ -45,8 +45,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 27010103
-        versionName = "v270101-3"
+        versionCode = 27010201
+        versionName = "v270102-1"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())

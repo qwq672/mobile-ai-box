@@ -406,6 +406,7 @@ fun AIBoxThemeFromSettings(content: @Composable () -> Unit) {
     val glassMode by settings.glassMode.collectAsState(initial = 1)
     val colorMode by settings.colorMode.collectAsState(initial = COLOR_MODE_PAPER)
     val fontStyle by settings.fontStyle.collectAsState(initial = FONT_STYLE_SYSTEM)
+    val reduceMotion by settings.reduceMotion.collectAsState(initial = false)
 
     val isDark = when (darkThemeMode) {
         "light" -> false
@@ -418,7 +419,11 @@ fun AIBoxThemeFromSettings(content: @Composable () -> Unit) {
         cornerScale = cornerScale,
         glassMode = glassMode,
         colorMode = colorMode,
-        fontStyle = fontStyle,
-        content = content
-    )
+        fontStyle = fontStyle
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalReduceMotion provides reduceMotion,
+            content = content
+        )
+    }
 }

@@ -130,8 +130,8 @@ fun AppDrawerSheet(
                 .navigationBarsPadding()
                 .padding(top = 4.dp, bottom = 6.dp)
         ) {
-            // 1. 刊头：宋体 AIBox + 黑体小副标题
-            Column(Modifier.padding(start = 22.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)) {
+            // 1. 刊头：宋体 AIBox（不附「本地大模型推理」，因同时支持在线模型）
+            Column(Modifier.padding(start = 22.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)) {
                 Text(
                     "AIBox",
                     fontFamily = LocalReadingFontFamily.current,
@@ -139,25 +139,18 @@ fun AppDrawerSheet(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    "本地大模型推理",
-                    fontFamily = FontFamily.SansSerif,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             // 2. 紧凑跨模块导航（对话 + 4 个跨模块入口，替代常驻底部导航栏）
+            // 不再单列「对话」：与底部「新对话」功能重复；进入会话后直接由下方会话列表高亮对应会话。
             val navEntries = listOf(
-                DrawerNavEntry(Dest.Chat.route, "对话", Icons.Outlined.ChatBubbleOutline),
-                DrawerNavEntry(Dest.Home.route, "工作台", Icons.Outlined.Home),
-                DrawerNavEntry(Dest.Models.route, "模型", Icons.Outlined.Memory),
-                DrawerNavEntry(Dest.Benchmark.route, "实验室", Icons.Outlined.Analytics),
-                DrawerNavEntry(Dest.History.route, "历史话题", Icons.Outlined.History),
-                DrawerNavEntry(Dest.Workspace.route, "Linux 工作区", Icons.Outlined.Terminal),
-                DrawerNavEntry(Dest.Skills.route, "技能（Skills）", Icons.Outlined.MenuBook),
-                DrawerNavEntry(Dest.Mcp.route, "MCP 服务器", Icons.Outlined.Hub)
+                DrawerNavEntry(Dest.Home.route, "工作台", com.aibox.ui.components.AIBoxIcons.Home),
+                DrawerNavEntry(Dest.Models.route, "模型", com.aibox.ui.components.AIBoxIcons.Chip),
+                DrawerNavEntry(Dest.Benchmark.route, "实验室", com.aibox.ui.components.AIBoxIcons.Chart),
+                DrawerNavEntry(Dest.History.route, "历史话题", com.aibox.ui.components.AIBoxIcons.History),
+                DrawerNavEntry(Dest.Workspace.route, "Linux 工作区", com.aibox.ui.components.AIBoxIcons.Terminal),
+                DrawerNavEntry(Dest.Skills.route, "技能（Skills）", com.aibox.ui.components.AIBoxIcons.Book),
+                DrawerNavEntry(Dest.Mcp.route, "MCP 服务器", com.aibox.ui.components.AIBoxIcons.Hub)
             )
             Column(Modifier.padding(horizontal = 14.dp)) {
                 navEntries.forEach { item ->
@@ -212,7 +205,7 @@ fun AppDrawerSheet(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Outlined.Search,
+                        com.aibox.ui.components.AIBoxIcons.Search,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
@@ -277,7 +270,7 @@ fun AppDrawerSheet(
                     list.forEach { s ->
                         val active = isOnChat && activeSessionId == s.id
                         item(key = "s_${s.id}") {
-                            Box(Modifier.fillMaxWidth()) {
+                            Box(Modifier.fillMaxWidth().animateItem()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -364,7 +357,7 @@ fun AppDrawerSheet(
                     modifier = Modifier.weight(1f)
                 )
                 Icon(
-                    Icons.Outlined.ChevronRight,
+                    com.aibox.ui.components.AIBoxIcons.ChevronRight,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
@@ -390,7 +383,7 @@ fun AppDrawerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Outlined.Settings,
+                        com.aibox.ui.components.AIBoxIcons.Settings,
                         contentDescription = "设置",
                         modifier = Modifier.size(19.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -409,7 +402,7 @@ fun AppDrawerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Outlined.Info,
+                        com.aibox.ui.components.AIBoxIcons.Info,
                         contentDescription = "帮助",
                         modifier = Modifier.size(19.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -428,7 +421,7 @@ fun AppDrawerSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Outlined.Edit,
+                        com.aibox.ui.components.AIBoxIcons.Edit,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                         tint = MaterialTheme.colorScheme.onPrimary

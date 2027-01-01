@@ -1728,10 +1728,16 @@ class ChatViewModel : ViewModel() {
             container.toolRegistry.getActiveToolsForLLM(forCloud = false).filter { it.name in toolAllowlist }
         }.onFailure { LogSystem.warn("aibox.ui.chat", "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
+        val toolStyle = if (isCloud) ToolProtocolStyle.QWEN else when (engine.localToolStyle()) {
+            0 -> ToolProtocolStyle.QWEN
+            1 -> ToolProtocolStyle.LLAMA
+            2 -> ToolProtocolStyle.MISTRAL
+            else -> ToolProtocolStyle.GENERIC
+        }
         val toolPrompt = when {
             tools.isEmpty() -> ""
-            roleplay -> buildToolPrompt(tools) + "\n仅在对方明确告诉你值得长期记住的偏好或重要事实时，才静默调用 memory_write；不要在正文中提及工具或记忆写入过程。"
-            else -> buildToolPrompt(tools)
+            roleplay -> buildToolPrompt(tools, toolStyle) + "\n仅在对方明确告诉你值得长期记住的偏好或重要事实时，才静默调用 memory_write；不要在正文中提及工具或记忆写入过程。"
+            else -> buildToolPrompt(tools, toolStyle)
         }
         // 「工具调用次数」上限（不是轮次）：prefs 沿用同一个键。
         // 云端默认 200 次；本地小模型默认收紧到 8 次，避免「调工具→拿到结果→再调工具」
@@ -1743,6 +1749,8 @@ class ChatViewModel : ViewModel() {
         // 本地工具护栏状态：拦截「同一工具+同一参数连续重调」与「连续多轮只吐工具块无正文」。
         var lastToolSignature: String? = null
         var consecutiveToolOnlyRounds = 0
+        var toolExecutedInPrevRound = false
+        var toolEmptyNudges = 0
         // 工具预算耗尽后不直接硬停：下一轮撤掉工具协议，追加一条系统提示让模型用文字收尾。
         var toolBudgetExhausted = false
         // 轮次硬护栏同上：上限调大时不能被旧护栏提前截断。
@@ -1842,7 +1850,9 @@ class ChatViewModel : ViewModel() {
                         conv,
                         if (toolBudgetExhausted) "" else toolPrompt,
                         extraSystemContext,
-                        inFlightToolStartIndex = inFlightToolStartIdx
+                        inFlightToolStartIndex = inFlightToolStartIdx,
+                        hasActiveTools = tools.isNotEmpty() && !toolBudgetExhausted,
+                        toolStyle = toolStyle
                     ),
                     thinkingMode = thinkingEnabled,
                     toolMode = tools.isNotEmpty() && !toolBudgetExhausted,
@@ -1920,6 +1930,21 @@ class ChatViewModel : ViewModel() {
                 }
 
                 if (call == null) {
+                    // 刚执行完工具但模型空回复（小模型在 user/tool 角色后偶发立即吐 EOS）：自动补一条明确指令重试一轮，
+                    // 最多重试 1 次；仍为空则由后面的兜底文案接住，不弹错误卡。
+                    if (!isCloud && !toolBudgetExhausted && toolExecutedInPrevRound && toolEmptyNudges < 1 &&
+                        rawRound.isBlank() && failure == null && !run.cancelRequested && rounds < hardRoundCap
+                    ) {
+                        toolEmptyNudges++
+                        toolExecutedInPrevRound = false
+                        conv += ChatMessage(
+                            role = "user",
+                            content = "上面是刚才工具执行的结果。请用自然语言把结果直接告诉我，不要重复调用工具，也不要输出空回复。",
+                            sessionId = sid
+                        )
+                        rounds++
+                        continue
+                    }
                     parts += parsed
                     // 本轮本来要收尾，但用户中途插了话 —— 把已生成正文记进上下文再续一轮。
                     if (run.interjections.isNotEmpty() && !run.cancelRequested && rounds < hardRoundCap) {
@@ -1932,8 +1957,11 @@ class ChatViewModel : ViewModel() {
                     break
                 }
 
-                // 模型自己声明的工具调用块不重复展示；用统一的 tool part 表示执行状态
-                parts += parsed.filterNot { it.kind == MsgPart.KIND_TOOL }
+                // 模型自己声明的工具调用块不重复展示；用统一的 tool part 表示执行状态。
+                // 若模型额外吐了裸 JSON，正文里也一并剥掉，避免气泡残留 JSON（工具卡仍由下方 toolPart 正常展示）。
+                val cleanToolRoundBody = stripExecutedToolBlocks(roundText)
+                val bodyParsed = if (cleanToolRoundBody != roundText.trim()) parseTimeline(cleanToolRoundBody) else parsed
+                parts += bodyParsed.filterNot { it.kind == MsgPart.KIND_TOOL }
                 val displayName = container.toolRegistry.getTool(call.name)?.displayName ?: call.name
                 val toolPart = MsgPart.tool(call.name, displayName, call.argumentsJson, running = true, startedAtMs = System.currentTimeMillis())
                 parts += toolPart
@@ -2010,9 +2038,10 @@ class ChatViewModel : ViewModel() {
                 }
                 conv += ChatMessage(
                     role = "user",
-                    content = "<tool_response>\n$toolRespBody\n</tool_response>",
+                    content = buildToolResultContent(call.name, toolRespBody, toolStyle, roleplay),
                     sessionId = sid
                 )
+                toolExecutedInPrevRound = true
                 rounds++
                 // 工具执行完立刻检查取消：工具跑着的时候 interrupt 打不进去，这里是真正的出口。
                 if (run.cancelRequested) {
@@ -3213,12 +3242,14 @@ class ChatViewModel : ViewModel() {
         msgs: List<ChatMessage>,
         toolPrompt: String = "",
         extraSystem: String = "",
-        inFlightToolStartIndex: Int = -1
+        inFlightToolStartIndex: Int = -1,
+        hasActiveTools: Boolean = false,
+        toolStyle: ToolProtocolStyle = ToolProtocolStyle.QWEN
     ): List<NativeBridge.ChatMsg> {
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val list = mutableListOf<NativeBridge.ChatMsg>()
         val levelHint = if (roleplay) "" else when (_ui.value.thinkingLevel) {
-            "off" -> "请直接给出答案，不要输出思考过程。"
+            "off" -> if (hasActiveTools) "请简洁作答，不要输出思考过程；若用户请求需要调用工具，直接输出工具调用块（这不算思考过程）。" else "请直接给出答案，不要输出思考过程。"
             "low" -> "请先做简短思考（1~3 句）再给出结论，保持简洁。"
             "medium" -> "请先进行适度的分步思考，再给出清晰结论，兼顾充分与简洁。"
             "high" -> "请先进行深入、完整的推理，再给出清晰结论。"
@@ -3241,6 +3272,12 @@ class ChatViewModel : ViewModel() {
         }
         if (sys.isNotBlank()) {
             list.add(NativeBridge.ChatMsg(role = "system", content = sys))
+        }
+        if (hasActiveTools && !roleplay && toolPrompt.isNotBlank()) {
+            val hasCalc = runCatching { container.toolRegistry.getTool("calculator") != null }.getOrDefault(false)
+            for ((r, c) in toolFewShotMessages(toolStyle, hasCalc)) {
+                list.add(NativeBridge.ChatMsg(role = r, content = c))
+            }
         }
         val charName = _ui.value.characterName
         val userName = _ui.value.personaName.ifBlank { "用户" }

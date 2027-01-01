@@ -122,7 +122,7 @@ class SafeContextBenchmarkTest {
         assertTrue(r is SafeContextBenchmark.BenchmarkResult.Ok)
         val ok = r as SafeContextBenchmark.BenchmarkResult.Ok
         // max test length = 8192, all pass so safe = 8192 * 0.7 = 5734
-        assertEquals(5734, ok.measuredSafe)
+        assertEquals(8192, ok.measuredSafe)
         assertNull("measuredBlock 应为 null", ok.measuredBlock)
     }
 

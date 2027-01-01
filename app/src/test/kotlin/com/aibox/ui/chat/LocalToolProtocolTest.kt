@@ -151,4 +151,104 @@ class LocalToolProtocolTest {
         assertFalse(shouldExposeToolsForLocalTurn("你好"))
         assertFalse(shouldExposeToolsForLocalTurn("谢谢"))
     }
+
+    private val sampleTools = listOf(
+        ToolFunctionSchema("calculator", "计算数学表达式", """{"type":"object","properties":{"expression":{"type":"string","description":"算式"}},"required":["expression"]}"""),
+        ToolFunctionSchema("get_time", "获取当前时间", """{"type":"object","properties":{}}""")
+    )
+
+    @Test
+    fun pythonTagSpecialTokenOutputParsed() {
+        val c = extractToolCall("<|python_tag|>{\"name\": \"calculator\", \"parameters\": {\"expression\": \"7*8\"}}")
+        assertNotNull(c)
+        assertEquals("calculator", c!!.name)
+        assertEquals("7*8", c.arguments["expression"])
+    }
+
+    @Test
+    fun mistralToolCallsNameJsonParsed() {
+        val c = extractToolCall("[TOOL_CALLS]calculator{\"expression\":\"6*7\"}")
+        assertNotNull(c)
+        assertEquals("calculator", c!!.name)
+        assertEquals("6*7", c.arguments["expression"])
+    }
+
+    @Test
+    fun leadingJsonFenceParsed() {
+        val c = extractToolCall("```json\n{\"name\":\"calculator\",\"arguments\":{\"expression\":\"5*5\"}}\n```")
+        assertNotNull(c)
+        assertEquals("5*5", c!!.arguments["expression"])
+    }
+
+    @Test
+    fun tutorialJsonExampleInLongTextNotExecuted() {
+        val article = "下面介绍工具调用格式，你可以看到它包含 name 和 arguments 两个字段。" +
+            "{\"name\":\"calculator\",\"arguments\":{\"expression\":\"1+1\"}}" +
+            "。在真实对话里模型会自动输出这段 JSON，然后系统会解析并执行它，再把结果返回给模型继续生成。以上就是完整流程说明，希望对你有帮助！"
+        assertNull(extractToolCall(article))
+    }
+
+    @Test
+    fun shortPrefixJsonParsed() {
+        val c = extractToolCall("好的，我来算：{\"name\":\"calculator\",\"arguments\":{\"expression\":\"3+4\"}}")
+        assertNotNull(c)
+        assertEquals("3+4", c!!.arguments["expression"])
+    }
+
+    @Test
+    fun buildToolPromptByStyleContainsExpectedFormat() {
+        val qwen = buildToolPrompt(sampleTools, ToolProtocolStyle.QWEN)
+        assertTrue(qwen.contains("<tools>") && qwen.contains("<tool_call>"))
+        val llama = buildToolPrompt(sampleTools, ToolProtocolStyle.LLAMA)
+        assertTrue(llama.contains("<tool_call>") && llama.contains("calculator"))
+        val mistral = buildToolPrompt(sampleTools, ToolProtocolStyle.MISTRAL)
+        assertTrue(mistral.contains("[AVAILABLE_TOOLS]"))
+        val generic = buildToolPrompt(sampleTools, ToolProtocolStyle.GENERIC)
+        assertTrue(generic.contains("工具名"))
+    }
+
+    @Test
+    fun buildToolPromptPrefixStableAcrossRuns() {
+        val p1 = buildToolPrompt(sampleTools, ToolProtocolStyle.QWEN)
+        val p2 = buildToolPrompt(sampleTools.reversed(), ToolProtocolStyle.QWEN)
+        assertEquals(p1, p2)
+    }
+
+    @Test
+    fun buildToolResultContentDoesNotLeakSpecialTokensForNonQwen() {
+        val qwen = buildToolResultContent("calculator", "42", ToolProtocolStyle.QWEN)
+        assertTrue(qwen.contains("<tool_response>"))
+        for (st in listOf(ToolProtocolStyle.LLAMA, ToolProtocolStyle.MISTRAL, ToolProtocolStyle.GENERIC)) {
+            val s = buildToolResultContent("calculator", "42", st)
+            assertFalse(s.contains("<|"))
+            assertTrue(s.contains("42"))
+        }
+    }
+
+    @Test
+    fun stripExecutedToolBlocksRemovesTagAndBareJsonButKeepsBody() {
+        val s1 = stripExecutedToolBlocks("算好了：<tool_call>{\"name\":\"calculator\",\"arguments\":{}}</tool_call>")
+        assertEquals("算好了：", s1)
+        val s2 = stripExecutedToolBlocks("{\"name\":\"calculator\",\"arguments\":{\"expression\":\"1+1\"}}")
+        assertTrue(s2.isEmpty())
+        val s3 = stripExecutedToolBlocks("<|python_tag|>{\"name\":\"calculator\",\"arguments\":{}} 结果稍后展示")
+        assertFalse(s3.contains("python_tag"))
+        assertTrue(s3.contains("结果稍后展示"))
+    }
+
+    @Test
+    fun fewShotOnlyForQwenWithCalculator() {
+        assertEquals(4, toolFewShotMessages(ToolProtocolStyle.QWEN, hasCalculator = true).size)
+        assertTrue(toolFewShotMessages(ToolProtocolStyle.LLAMA, hasCalculator = true).isEmpty())
+        assertTrue(toolFewShotMessages(ToolProtocolStyle.QWEN, hasCalculator = false).isEmpty())
+    }
+
+    @Test
+    fun whyQuestionExposesToolsNow() {
+        assertTrue(shouldExposeToolsForLocalTurn("为什么"))
+        assertTrue(shouldExposeToolsForLocalTurn("现在几点"))
+        assertFalse(shouldExposeToolsForLocalTurn("你好"))
+        assertFalse(shouldExposeToolsForLocalTurn("晚安"))
+    }
+
 }

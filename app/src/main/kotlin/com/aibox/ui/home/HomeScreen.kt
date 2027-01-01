@@ -1,10 +1,24 @@
 package com.aibox.ui.home
 
+import com.aibox.ui.theme.squircleShape
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.luminance
+
 import com.aibox.ui.ds.DsTopBar
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +30,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -177,33 +193,47 @@ fun HomeScreen(
                 ),
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                        Icon(com.aibox.ui.components.AIBoxIcons.Menu, contentDescription = "菜单")
                     }
                 },
                 title = {
                     Row(
-                        modifier = Modifier.clickable(onClick = onOpenModels),
+                        modifier = Modifier
+                            .clip(squircleShape(10.dp))
+                            .clickable(onClick = onOpenModels)
+                            .padding(vertical = 4.dp, horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(
-                                "AIBox",
-                                style = Type.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                currentModelLabel,
-                                style = Type.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            "AIBOX",
+                            style = Type.labelSmall,
+                            color = Colors.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp
+                        )
+                        Text(
+                            "  /  ",
+                            style = Type.labelSmall,
+                            color = Colors.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                        Text(
+                            currentModelLabel,
+                            style = Type.titleSmall,
+                            color = Colors.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.widthIn(max = 150.dp),
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier.size(5.dp).clip(CircleShape).background(com.aibox.ui.theme.Colors.primary)
+                        )
                     }
                 },
                 actions = {
                     IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Outlined.Search, contentDescription = "搜索")
+                        Icon(com.aibox.ui.components.AIBoxIcons.Search, contentDescription = "搜索")
                     }
                 }
             )
@@ -267,11 +297,20 @@ fun HomeScreen(
                     )
                 }
 
+                item(key = "quick_ask") {
+                    HomeQuickAskBar(
+                        onSubmit = { text -> onOpenChatWithPrompt(text) }
+                    )
+                }
+
                 item(key = "section_shortcuts") {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
-                        SectionHeader(title = "快捷方式")
+                        SectionHeaderWithAction(title = "场景预设", actionText = "编辑 +", onAction = { onOpenShortcutEditor(null) })
                         if (shortcuts.isEmpty()) {
-                            EmptyShortcutsHint(onAdd = { onOpenShortcutEditor(null) })
+                            SceneInspirationRow(
+                                onPick = { prompt -> onOpenChatWithPrompt(prompt) },
+                                onCustom = { onOpenShortcutEditor(null) }
+                            )
                         } else {
                             ShortcutRow(
                                 shortcuts = shortcuts,
@@ -296,18 +335,18 @@ fun HomeScreen(
                 }
 
                 val functionTiles = buildList {
-                    add(FunctionTileData("聊天", Icons.Outlined.Chat) { onOpenChat(null) })
-                    add(FunctionTileData("角色", Icons.Outlined.SmartToy, onOpenRoleplay))
-                    add(FunctionTileData("生图", Icons.Outlined.Image) { onOpenImageGen(null) })
-                    add(FunctionTileData("识别", Icons.Outlined.Mic, onOpenASR))
-                    add(FunctionTileData("合成", Icons.Outlined.VolumeUp, onOpenTTS))
-                    add(FunctionTileData("翻译", Icons.Outlined.Language, onOpenTranslate))
-                    add(FunctionTileData("基准", Icons.Outlined.Speed, onOpenBenchmark))
-                    add(FunctionTileData("模块", Icons.Outlined.Extension, onOpenModuleManager))
+                    add(FunctionTileData("对话", com.aibox.ui.components.AIBoxIcons.Chat) { onOpenChat(null) })
+                    add(FunctionTileData("角色", com.aibox.ui.components.AIBoxIcons.Mask, onOpenRoleplay))
+                    add(FunctionTileData("生图", com.aibox.ui.components.AIBoxIcons.ImageGen) { onOpenImageGen(null) })
+                    add(FunctionTileData("识别", com.aibox.ui.components.AIBoxIcons.Mic, onOpenASR))
+                    add(FunctionTileData("合成", com.aibox.ui.components.AIBoxIcons.Volume, onOpenTTS))
+                    add(FunctionTileData("翻译", com.aibox.ui.components.AIBoxIcons.Translate, onOpenTranslate))
+                    add(FunctionTileData("实验室", com.aibox.ui.components.AIBoxIcons.Chart, onOpenBenchmark))
+                    add(FunctionTileData("模块", com.aibox.ui.components.AIBoxIcons.Grid, onOpenModuleManager))
                 }
                 item(key = "section_functions") {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
-                        SectionHeader(title = "功能")
+                        SectionHeader(title = "全部工具")
                         functionTiles.chunked(4).forEach { group ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -329,13 +368,19 @@ fun HomeScreen(
 
                 item(key = "section_recent_models") {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
-                        SectionHeader(title = "最近模型")
+                        SectionHeaderWithAction(title = "最近模型", actionText = "全部 ›", onAction = onOpenModels)
                         if (recentModels.isEmpty()) {
                             EmptyModelsHint()
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
-                                recentModels.take(5).forEach { model ->
-                                    ModelListTile(
+                            androidx.compose.foundation.lazy.LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
+                            ) {
+                                items(
+                                    count = recentModels.take(8).size,
+                                    key = { idx -> "rm_${recentModels[idx].id}" }
+                                ) { idx ->
+                                    val model = recentModels[idx]
+                                    RecentModelChipCard(
                                         model = model,
                                         onClick = { onOpenModelDetail(model) }
                                     )
@@ -580,3 +625,221 @@ private fun EnginePlateCard(
         }
     }
 }
+
+@Composable
+private fun SectionHeaderWithAction(title: String, actionText: String, onAction: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = actionText,
+            style = Type.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clip(squircleShape(8.dp))
+                .clickable(onClick = onAction)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
+ * 概念稿工作台里的「问点什么…」直达胶囊：主页不再只是功能目录，
+ * 可以直接把想法发出去进入对话。仅提交非空内容，提交后清空保留焦点外的干净状态。
+ */
+@Composable
+private fun HomeQuickAskBar(onSubmit: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var focused by remember { mutableStateOf(false) }
+    val reduceMotion = com.aibox.ui.theme.LocalReduceMotion.current
+    val shape = squircleShape(24.dp)
+    val bg = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Colors.surfaceContainerLow
+             else MaterialTheme.colorScheme.surfaceContainerLowest
+    val borderColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                      else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        animationSpec = tween(if (reduceMotion) 0 else 180),
+        label = "quickAskBorder"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, borderColor, shape)
+            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            com.aibox.ui.components.AIBoxIcons.Chat,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.weight(1f).heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
+            if (text.isEmpty()) {
+                Text("问点什么，全在本地运行…", style = Type.bodyMedium, color = Colors.onSurfaceVariant.copy(alpha = 0.8f))
+            }
+            androidx.compose.foundation.text.BasicTextField(
+                value = text,
+                onValueChange = { text = it.take(600) },
+                singleLine = true,
+                textStyle = Type.bodyMedium.copy(color = Colors.onSurface),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Send
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onSend = {
+                        val t = text.trim()
+                        if (t.isNotEmpty()) { text = ""; onSubmit(t) }
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+            )
+        }
+        val canSend = text.isNotBlank()
+        val sendBg by androidx.compose.animation.animateColorAsState(
+            targetValue = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+            animationSpec = tween(if (reduceMotion) 0 else 200),
+            label = "quickAskSendBg"
+        )
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(sendBg)
+                .clickable(enabled = canSend) {
+                    val t = text.trim()
+                    if (t.isNotEmpty()) { text = ""; onSubmit(t) }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                com.aibox.ui.components.AIBoxIcons.ArrowUp,
+                contentDescription = "发送",
+                tint = if (canSend) MaterialTheme.colorScheme.onPrimary else Colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SceneInspirationRow(onPick: (String) -> Unit, onCustom: () -> Unit) {
+    val cards = listOf(
+        Triple("代码搭档", "解释报错 / 写小脚本", "帮我看看这段代码有什么问题：\n"),
+        Triple("双语润色", "地道英文 / 语气调整", "请把这段话翻译并润色成自然、地道的英文：\n"),
+        Triple("灵感速记", "梳理思路 / 拆解任务", "帮我理清一下思路，把这件事拆成可执行的步骤：")
+    )
+    androidx.compose.foundation.lazy.LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
+    ) {
+        items(cards.size, key = { it }) { i ->
+            val (title, sub, prompt) = cards[i]
+            Column(
+                modifier = Modifier
+                    .width(150.dp)
+                    .clip(squircleTileShape())
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .border(1.dp, hairlineBrush(), squircleTileShape())
+                    .clickable { onPick(prompt) }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(squircleShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        when (i) {
+                            0 -> com.aibox.ui.components.AIBoxIcons.Terminal
+                            1 -> com.aibox.ui.components.AIBoxIcons.Translate
+                            else -> com.aibox.ui.components.AIBoxIcons.Sparkle
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(title, style = Type.titleSmall, color = Colors.onSurface, fontWeight = FontWeight.SemiBold)
+                Text(sub, style = Type.labelSmall, color = Colors.onSurfaceVariant, maxLines = 1)
+            }
+        }
+        item(key = "custom_scene") {
+            Column(
+                modifier = Modifier
+                    .width(110.dp)
+                    .clip(squircleTileShape())
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), squircleTileShape())
+                    .clickable(onClick = onCustom)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    com.aibox.ui.components.AIBoxIcons.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text("自定义预设", style = Type.labelMedium, color = Colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentModelChipCard(model: ModelInfo, onClick: () -> Unit) {
+    val shape = squircleTileShape()
+    Column(
+        modifier = Modifier
+            .width(188.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .border(1.dp, hairlineBrush(), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            model.name,
+            style = Type.titleSmall,
+            color = Colors.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                Modifier
+                    .clip(squircleShape(5.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    (model.quant ?: "").uppercase().ifBlank { "GGUF" }.removePrefix("QNN-"),
+                    style = Type.labelSmall,
+                    color = Colors.onSurfaceVariant
+                )
+            }
+            if (!model.params.isNullOrBlank()) {
+                Text(model.params ?: "", style = Type.labelSmall, color = Colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+

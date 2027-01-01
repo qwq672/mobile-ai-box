@@ -133,6 +133,18 @@ static std::vector<llama_token> g_kv_tokens;
 static std::vector<uint64_t> g_mm_pos_keys;
 // 本地工具协议模式：开启后 <tool_call> 未闭合段使用无重复惩罚采样，并在 </tool_call> 完成后立即收尾。
 static std::atomic<bool> g_tool_mode{false};
+// 本地工具协议家族：0=QWEN/ChatML, 1=LLAMA3, 2=MISTRAL, 3=GENERIC
+static std::atomic<int> g_tool_style{0};
+static int compute_tool_style(llama_model* m, const std::string& arch) {
+    const char* t = llama_model_chat_template(m, nullptr);
+    std::string tmpl = t ? t : "";
+    std::string a = arch; for (auto& ch : a) ch = (char)tolower(ch);
+    if (a.find("qwen") != std::string::npos || tmpl.find("<|im_start|>") != std::string::npos) return 0;
+    if (tmpl.find("<|start_header_id|>") != std::string::npos) return 1;
+    if (tmpl.find("[AVAILABLE_TOOLS]") != std::string::npos) return 2;
+    if (tmpl.find("[INST]") != std::string::npos) return 3;
+    return 3;
+}
 static int g_n_ubatch_cfg = 512;
 static std::atomic<int> g_max_gen_tokens{8192};
 static std::atomic<float> g_prefill_tps{0.0f};
@@ -221,7 +233,10 @@ static void apply_hexagon_session_env() {
     // 真实下发 HTP 电源/性能档位（ggml-hexagon.cpp 读取 GGML_HEXAGON_POWER_MODE 字符串）。
     // 旧实现只在 Kotlin 层削减 batch 大小，DSP 本身一直跑默认 burst 或低档位。
     if (g_hex_power_mode == "performance") {
-        setenv("GGML_HEXAGON_POWER_MODE", "sustained_high_performance", 1);
+        // v270102：performance 对齐上游默认的 DCVS "burst" 而非 sustained_high_performance。
+        // burst 给瞬时峰值频率（预填充爆发更快），负载间隙由 DCVS 快速降档；
+        // sustained_high_performance 会把 DSP 长时间锁在持续高频角，空档期也在发热耗电，能耗比更差。
+        setenv("GGML_HEXAGON_POWER_MODE", "burst", 1);
     } else if (g_hex_power_mode == "balanced") {
         setenv("GGML_HEXAGON_POWER_MODE", "balanced", 1);
     } else if (g_hex_power_mode == "powersave") {
@@ -233,6 +248,13 @@ static void apply_hexagon_session_env() {
     // 对 MoE 混合推理尤其关键：HTP 算非专家层时若 CPU 自旋轮询，会和 CPU 跑的专家矩阵乘抢核，
     // 既慢又费电发热。统一设为 0（多会话下旧代码曾强制 OPPOLL=1）。
     setenv("GGML_HEXAGON_OPPOLL", "0", 1);
+    // 队列与批次参数（host 侧软件参数，不改数值精度、不抬功耗）：
+    // OPBATCH 2048 -> 4096：预填充大 ubatch 下减少图切分与 FastRPC 提交次数，降低 host 往返与唤醒开销。
+    // OPQUEUE 8 -> 16：加深未决批次队列，让 host 提交与 DSP 执行更充分重叠，减少 host 空等功耗。
+    // 其余关键性能开关上游默认已开，保持跟随上游而不 pin 死：OPFUSION=1、OPLOWER=1、RT_REPACK=1、
+    // FA_SPLIT=1（head-split + team-split）、GDN_SELECT=2（HMX->HVX）、MM_SELECT=3、FA_SELECT=3、MM_FWHT=1。
+    setenv("GGML_HEXAGON_OPBATCH", "4096", 1);
+    setenv("GGML_HEXAGON_OPQUEUE", "16", 1);
 
     // v12：恢复多会话（v11 的强制单会话已撤销——那是基于误判 v10 日志的错误决定）。
     // v10 那次 backend=vulkan 是 UI 手动选了 Vulkan 触发 hybrid 保护，与 ndev=3 无关。
@@ -1305,6 +1327,8 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
     g_mm_pos_keys.clear();
     g_ctx_used.store(0);
 
+    g_tool_style.store(compute_tool_style(g_model, arch));
+    LOGI("llamaLoad: toolStyle=%d", (int)g_tool_style.load());
     LOGI("llamaLoad: ready arch=%s backend=%s n_ctx=%d n_batch=%d n_ubatch=%d ngl=%d threads=%d/%d kv=%s fa=%d moe=%s(%s, expert_count=%u)",
          arch.c_str(), g_backend.c_str(), ctx_len, n_batch, n_ubatch, n_gpu_layers,
          n_threads_gen, n_threads_batch, kvq_str.c_str(), effectiveFa ? 1 : 0,
@@ -2597,6 +2621,10 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLastCompletionStatsJson(JNIEnv* env, 
     return env->NewStringUTF(buf);
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaToolStyle(JNIEnv*, jclass) {
+    return (jint)g_tool_style.load();
+}
 extern "C" JNIEXPORT void JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaSetToolMode(JNIEnv*, jclass, jboolean enabled) {
     g_tool_mode.store(enabled == JNI_TRUE);

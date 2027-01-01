@@ -155,11 +155,17 @@ fun stripToolCallBlocks(raw: String): String {
     return s.trim()
 }
 
-/** 从模型输出里取出第一个工具调用（本地模型文本协议）。没有则返回 null。 */
+/** 本地工具协议家族：按模型族选择最贴合其训练分布的提示与回填格式。 */
+enum class ToolProtocolStyle { QWEN, LLAMA, MISTRAL, GENERIC }
+
+/**
+ * 从模型输出里取出第一个工具调用。支持：
+ * <tool_call> 标签（含未闭合）、```aibox:tool / ```json 围栏、<|python_tag|>、
+ * [TOOL_CALLS]name{...}，以及正文中夹带的裸 JSON（需含 name 与参数字段，防止误吃正文示例）。
+ * 只解析 </think> 之后的内容；存在 <think> 但未闭合（思考中被截断）一律不执行。
+ */
 fun extractToolCall(raw: String): ToolCall? {
     if (raw.isBlank()) return null
-    // 思考草稿里出现的工具 JSON 不能执行：只看最后一个 </think> 之后，并剔除已闭合的 <think> 段。
-    // 若存在 <think> 却从未闭合，说明模型在思考中即被截断，一律不执行任何工具。
     val lastCloseThink = raw.lastIndexOf("</think>")
     val afterLastThink = when {
         lastCloseThink >= 0 -> raw.substring(lastCloseThink + 8)
@@ -171,30 +177,110 @@ fun extractToolCall(raw: String): ToolCall? {
 
     data class Segment(val start: Int, val body: String)
     val segments = mutableListOf<Segment>()
+    val openers = listOf("<tool_call>", TOOL_FENCE, "<|python_tag|>", "[TOOL_CALLS]")
     var idx = 0
     while (idx < visible.length) {
-        val tag = visible.indexOf("<tool_call>", idx)
-        val fence = visible.indexOf(TOOL_FENCE, idx)
-        if (tag < 0 && fence < 0) break
-        if (tag >= 0 && (fence < 0 || tag < fence)) {
-            val end = visible.indexOf("</tool_call>", tag + 11)
-            val body = if (end < 0) visible.substring(tag + 11) else visible.substring(tag + 11, end)
-            segments.add(Segment(tag, body))
-            idx = if (end < 0) visible.length else end + 12
-        } else {
-            val end = visible.indexOf("```", fence + TOOL_FENCE.length)
-            val body = if (end < 0) visible.substring(fence + TOOL_FENCE.length) else visible.substring(fence + TOOL_FENCE.length, end)
-            segments.add(Segment(fence, body))
-            idx = if (end < 0) visible.length else end + 3
+        var bestTag: String? = null
+        var bestPos = -1
+        for (op in openers) {
+            val p = visible.indexOf(op, idx)
+            if (p >= 0 && (bestPos < 0 || p < bestPos)) { bestPos = p; bestTag = op }
+        }
+        if (bestTag == null || bestPos < 0) break
+        when (bestTag) {
+            "<|python_tag|>" -> {
+                segments.add(Segment(bestPos, visible.substring(bestPos + bestTag.length)))
+                break
+            }
+            "[TOOL_CALLS]" -> {
+                val body = visible.substring(bestPos + bestTag.length)
+                segments.add(Segment(bestPos, body))
+                // Mistral 风格 [TOOL_CALLS]name{...}
+                val m = Regex("""^\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*(\{[\s\S]*)""").find(body)
+                if (m != null) segments.add(Segment(bestPos, """{"name":"${m.groupValues[1]}","arguments":${m.groupValues[2]}"""))
+                break
+            }
+            else -> {
+                val tagClose = if (bestTag == "<tool_call>") "</tool_call>" else "```"
+                val openLen = if (bestTag.startsWith("```")) bestTag.length else bestTag.length
+                val bodyStart = bestPos + openLen
+                val end = visible.indexOf(tagClose, bodyStart)
+                val body = if (end < 0) visible.substring(bodyStart) else visible.substring(bodyStart, end)
+                segments.add(Segment(bestPos, body))
+                idx = if (end < 0) visible.length else end + tagClose.length
+            }
         }
     }
-    for (s in segments) decodeToolCall(s.body)?.let { return it }
+    for (s in segments.sortedBy { it.start }) decodeToolCall(s.body)?.let { return it }
 
-    // 裸 JSON 兜底：小模型（尤其无思考模式）常直接输出 {"name":..., "arguments":...}。
-    // 仅在去掉首尾空白后整段就是 JSON 对象时触发，调用方还须过 toolAllowlist 白名单。
+    // 整段回复本身是一个 ```json 围栏：大概率是无标签小模型吐的工具 JSON
+    val tv = visible.trimStart()
+    if (tv.startsWith("```json") || tv.startsWith("```JSON")) {
+        val endFence = tv.indexOf("```", 5)
+        val body = if (endFence < 0) tv.substring(3) else tv.substring(tv.indexOf('\n').takeIf { it > 0 && it < endFence } ?: 5, endFence)
+        decodeToolCall(body)?.let { return it }
+        decodeToolCall(tv)?.let { return it }
+    }
+
+    // 裸 JSON 兜底：整段 JSON，或短前缀（如「好的：」「<|python_tag|>」）+ 单个带参 JSON。
+    // 正文长文中的 JSON 示例不触发，兼顾「能调用」与「不乱调用」。
     val trimmed = visible.trim()
     if (trimmed.startsWith("{")) decodeToolCall(trimmed)?.let { return it }
+    val firstBrace = trimmed.indexOf('{')
+    if (firstBrace in 1..16) {
+        val prefix = trimmed.substring(0, firstBrace)
+        val objStr = extractBalancedObject(trimmed.substring(firstBrace))
+        if (objStr != null) {
+            val suffix = trimmed.substring(firstBrace + objStr.length).trim().trim('`')
+            if (suffix.isEmpty() || suffix == "}") {
+                val obj = runCatching { lenientToolJson.parseToJsonElement(objStr) as? JsonObject }.getOrNull()
+                if (obj != null && (obj.containsKey("arguments") || obj.containsKey("parameters") || obj.containsKey("params"))) {
+                    parseToolCallFromObject(obj)?.let { return it }
+                }
+            }
+        }
+    }
     return null
+}
+
+/**
+ * 去掉工具调用块（含已执行工具对应的裸 JSON），用于把模型输出回填上下文与展示正文，
+ * 避免「执行了工具，但聊天气泡里又出现一大段原始 JSON」。
+ */
+fun stripExecutedToolBlocks(raw: String): String {
+    var s = stripToolCallBlocks(raw)
+    // 剥 <tool_call> / ```json 围栏中的工具 JSON
+    // 去掉首个若是工具 JSON 的 ```json 围栏
+    val tv = s.trimStart()
+    if (tv.startsWith("```json") || tv.startsWith("```JSON")) {
+        val endFence = s.indexOf("```", s.indexOf("```") + 3)
+        if (endFence > 0) {
+            val block = s.substring(s.indexOf("```"), endFence + 3)
+            if (decodeToolCall(block) != null) s = (s.substring(0, s.indexOf("```")) + s.substring(endFence + 3)).trim()
+        }
+    }
+    // 剥 <|python_tag|> 后紧随的 JSON 对象（不删后续正常文本）
+    for (marker in listOf("<|python_tag|>", "[TOOL_CALLS]")) {
+        while (true) {
+            val idx = s.indexOf(marker)
+            if (idx < 0) break
+            val after = s.substring(idx + marker.length).trimStart()
+            val obj = if (after.startsWith("{")) extractBalancedObject(after) else null
+            val removeLen = if (obj != null) {
+                val skippedWs = (s.substring(idx + marker.length).length - after.length)
+                marker.length + skippedWs + obj.length
+            } else {
+                // 无 JSON 对象的残余标记：删到行尾
+                val nl = s.indexOf('\n', idx)
+                (if (nl < 0) s.length else nl) - idx
+            }
+            s = (s.substring(0, idx) + s.substring((idx + removeLen).coerceAtMost(s.length))).trim()
+        }
+    }
+    // 剥 Mistral 残留 [TOOL_CALLS]name{...} 行
+    s = Regex("""\[TOOL_CALLS\]\s*[A-Za-z_][A-Za-z0-9_.-]*\s*""").replace(s, "").trim()
+    if (s.startsWith("{") && decodeToolCall(s) != null) return ""
+    return s
 }
 
 /** 工具调用（名称 + 参数）。 */
@@ -228,11 +314,19 @@ fun encodeToolPartMarker(part: MsgPart): String {
  * 本地工具提示词采用 Qwen 系原生 `<tools>` 格式（与模型预训练/对齐时的工具提示分布一致），
  * 再附简短的边界约束。工具按名称字典序排列，保证跨轮提示词前缀稳定、不破坏 KV 前缀复用。
  */
-fun buildToolPrompt(tools: List<ToolFunctionSchema>): String {
+fun buildToolPrompt(tools: List<ToolFunctionSchema>, style: ToolProtocolStyle = ToolProtocolStyle.QWEN): String {
     if (tools.isEmpty()) return ""
     val sorted = tools.sortedBy { it.name }
     val schemas = sorted.joinToString("\n") { t -> compactToolSchema(t) }
-    return """# Tools
+    val genericBoundary = """
+【调用规则】
+- 用户明确要求执行动作、查实时信息、获取设备当前状态（时间/日期/电量等）或做精确计算，且上方列表有对应工具时：调用对应工具。
+- 纯寒暄、常识问答、概念解释、翻译、写作：不调用工具，直接用文字回答。
+- 每次最多输出一个工具调用块；要调用时整条回复只包含这一个块（直接输出工具块不算思考过程），输出完立即停止，不要编造工具结果。
+- 工具结果会以用户消息里的结果文本返回给你；收到后基于真实结果用文字回答用户，不要重复调用同一工具。
+- 缺少必填参数时先用文字向用户追问。"""
+    return when (style) {
+        ToolProtocolStyle.QWEN -> """# Tools
 
 You may call one or more functions to assist with the user query.
 
@@ -243,15 +337,58 @@ $schemas
 
 For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
 <tool_call>
-{"name": "工具名", "arguments": {"参数名": "参数值"}}
+{"name": <function-name>, "arguments": <args-json-object>}
 </tool_call>
+- 工具结果会通过下一条消息里的 <tool_response>...</tool_response> 返回给你。
+$genericBoundary"""
+        ToolProtocolStyle.LLAMA -> """You have access to the following tools (function signatures as JSON):
+$schemas
 
-【调用边界】
-- 用户明确要求执行动作、查实时信息（天气/新闻/网页/搜索）、获取设备当前状态（时间/日期/电量/位置等）或做精确计算，且上方 <tools> 里确实有对应工具时：调用对应工具。
-- 纯闲聊寒暄、常识问答、概念解释、翻译、写作、续写：不调用工具，直接文字回答。
-- 每轮最多输出一个 <tool_call> 块；要调用时整条回复只包含这一个块（直接输出工具块不算思考过程，不要额外写“我来调用一下”），输出完立刻停止，不要自己写 <tool_response> 或编造工具结果。
-- 工具结果会通过下一条消息里的 <tool_response>...</tool_response> 返回给你；收到后基于真实结果用文字回答用户，任务已完成就不要再调工具。
-- 缺少必填参数时先用文字向用户追问，不要编造工具名或参数值。"""
+When you need to call a tool, reply with ONLY a tool call block in this exact format:
+<tool_call>{"name": "<function-name>", "arguments": {<parameter values>}}</tool_call>
+Call only tools listed above. Reply in plain text once you receive the tool result.
+$genericBoundary"""
+        ToolProtocolStyle.MISTRAL -> """[AVAILABLE_TOOLS]
+$schemas
+[/AVAILABLE_TOOLS]
+
+To call a tool, output only:
+<tool_call>{"name": "<function-name>", "arguments": {<parameter values>}}</tool_call>
+Call at most one tool per message and stop right after the closing tag. When a tool result is provided, answer the user in natural language.
+$genericBoundary"""
+        ToolProtocolStyle.GENERIC -> """# 可用工具列表（JSON 格式，按名称排序）
+<tools>
+$schemas
+</tools>
+
+需要调用工具时，整条回复只输出下面格式的一段（JSON 也可以直接放在 <tool_call> 标签里）：
+<tool_call>{"name": "工具名", "arguments": {"参数名": 参数值}}</tool_call>
+工具名必须与上面列表中的 name 完全一致，参数名必须符合 parameters 声明。
+$genericBoundary"""
+    }
+}
+
+/**
+ * Qwen 系小模型（如 1.5B）在无思考下更依赖真实多轮样例而非纯规则说明：
+ * 给一组固定 4 段工具对话作为前缀样例（内容恒定 → 位置恒定 → 不破坏 KV 前缀复用）。
+ */
+fun toolFewShotMessages(style: ToolProtocolStyle, hasCalculator: Boolean): List<Pair<String, String>> {
+    if (style != ToolProtocolStyle.QWEN || !hasCalculator) return emptyList()
+    return listOf(
+        "user" to "帮我算一下 128*46",
+        "assistant" to "<tool_call>\n{\"name\":\"calculator\",\"arguments\":{\"expression\":\"128*46\"}}\n</tool_call>",
+        "user" to "<tool_response>\n5888\n</tool_response>",
+        "assistant" to "128×46 等于 5888。"
+    )
+}
+
+/** 工具结果回填文本（纯文本包装，绝不向非 Qwen 模型塞未特殊编码的 <|...|> 特殊 token 字符串）。 */
+fun buildToolResultContent(callName: String, body: String, style: ToolProtocolStyle, roleplay: Boolean = false): String {
+    return when (style) {
+        ToolProtocolStyle.QWEN -> "<tool_response>\n$body\n</tool_response>"
+        ToolProtocolStyle.LLAMA -> "[Tool result for $callName]\n$body\nAnswer the user using this result.\n[End of tool result]"
+        else -> "[工具 $callName 的执行结果]\n$body\n请根据以上结果直接回答用户。\n[工具结果结束]"
+    }
 }
 
 /** 把工具描述压缩成 Qwen 原生 {"type":"function","function":{...}} 结构，保留类型与 required 约束。 */
@@ -291,7 +428,7 @@ private fun compactToolSchema(t: ToolFunctionSchema): String {
  */
 private val LOCAL_CHATTER_RE = Regex(
     "^(你好|您好|嗨|哈喽|hi|hello|hey|在吗|在不在|谢谢|多谢|感谢|再见|拜拜|晚安|早安|早上好|中午好|下午好|晚上好|" +
-        "你是谁|你叫什么|介绍一下自己|哈哈|呵呵|嗯嗯|哦|好呀|好的|可以|没问题|挺好|我也是|真的吗|为什么|怎么了|" +
+        "你是谁|你叫什么|介绍一下自己|哈哈|呵呵|嗯嗯|哦|好呀|好的|可以|没问题|挺好|我也是|真的吗|怎么了|" +
         "最近有啥事|随便聊聊|聊会儿天)[!！?？。.,，\\s~～]*$",
     RegexOption.IGNORE_CASE
 )
@@ -308,7 +445,7 @@ private val LOCAL_ACTION_KEYWORDS = listOf(
 
 fun shouldExposeToolsForLocalTurn(lastUserText: String): Boolean {
     val text = lastUserText.trim()
-    if (text.isEmpty() || text.length > 28) return true
+    if (text.isEmpty() || text.length > 40) return true
     if (text.indexOfAny(LOCAL_ACTION_SINGLE_CHARS) >= 0) return true
     if (LOCAL_ACTION_KEYWORDS.any { text.contains(it) }) return true
     return !LOCAL_CHATTER_RE.matches(text)

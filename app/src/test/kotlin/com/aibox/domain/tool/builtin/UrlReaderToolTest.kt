@@ -54,13 +54,15 @@ class UrlReaderToolTest {
         assertEquals("url", schema.required[0].name)
         assertEquals(ParamType.STRING, schema.required[0].type)
 
-        assertEquals(2, schema.optional.size)
+        assertEquals(3, schema.optional.size)
         assertEquals("max_length", schema.optional[0].name)
         assertEquals(ParamType.INTEGER, schema.optional[0].type)
         assertEquals(5000, schema.optional[0].default)
 
         assertEquals("include_links", schema.optional[1].name)
         assertEquals(ParamType.BOOLEAN, schema.optional[1].type)
+        assertEquals("include_images", schema.optional[2].name)
+        assertEquals(ParamType.BOOLEAN, schema.optional[2].type)
         assertEquals(true, schema.optional[1].default)
     }
 

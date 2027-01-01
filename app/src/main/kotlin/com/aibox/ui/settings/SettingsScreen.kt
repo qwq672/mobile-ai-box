@@ -231,13 +231,19 @@ fun SettingsScreen(
         // UI 动效：首次进入与切换一级/二级设置页时轻淡入，并在切页时回到列表顶部
         val pageAlpha = remember { Animatable(1f) }
         var prevSubPage by remember { mutableStateOf(subPage) }
-        LaunchedEffect(subPage) {
+        val reduceMotion = com.aibox.ui.theme.LocalReduceMotion.current
+        LaunchedEffect(subPage, reduceMotion) {
             if (prevSubPage != subPage) {
                 prevSubPage = subPage
                 listState.scrollToItem(0)
+                // 只在切二级页时做轻度淡入（0.72 -> 1），首进与减弱动态模式不整屏闪白
+                if (!reduceMotion) {
+                    pageAlpha.snapTo(0.72f)
+                    pageAlpha.animateTo(1f, tween(durationMillis = 180, easing = com.aibox.ui.theme.MotionSpec.enterEasing))
+                }
+            } else if (reduceMotion) {
+                pageAlpha.snapTo(1f)
             }
-            pageAlpha.snapTo(0f)
-            pageAlpha.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
         }
         LazyColumn(
             modifier = Modifier
