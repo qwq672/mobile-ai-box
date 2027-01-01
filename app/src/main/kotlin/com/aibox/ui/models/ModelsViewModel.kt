@@ -59,7 +59,11 @@ class ModelsViewModel : ViewModel() {
     init {
         viewModelScope.launch {
             repo.observeAll().collectLatest { list ->
-                _ui.value = _ui.value.copy(models = list)
+                // mmproj 是视觉组件，不是可加载的 LLM，不应出现在模型列表里
+                val visible = list.filterNot { m ->
+                    com.aibox.domain.inference.MmprojStore.looksLikeMmproj(File(m.filePath).name)
+                }
+                _ui.value = _ui.value.copy(models = visible)
             }
         }
         viewModelScope.launch {

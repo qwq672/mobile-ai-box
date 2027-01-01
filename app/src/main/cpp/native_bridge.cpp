@@ -1777,6 +1777,198 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
     call_string_cb(env, stopCb, stop_reason);
 }
 
+#if defined(AIBOX_MTMD)
+// 多模态 chat：清 KV 后由 libmtmd 全量评估文本 + 图片 chunks，再进入与文本路径一致的 decode 循环。
+// 前置条件：调用方已持有 g_mutex。
+static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
+                                       const std::vector<std::string>& image_paths,
+                                       bool add_special, jobject tokenCb, jobject stopCb) {
+    if (!g_ctx || !g_model || !g_vocab || !g_mtmd) {
+        call_string_cb(env, stopCb, "no_model");
+        return;
+    }
+    if (g_unloading.load()) {
+        call_string_cb(env, stopCb, "no_model");
+        return;
+    }
+    g_interrupt.store(false);
+
+    const int maxCtx = (int)llama_n_ctx(g_ctx);
+    llama_memory_t mem = llama_get_memory(g_ctx);
+    if (mem) llama_memory_clear(mem, true);
+    g_kv_tokens.clear();
+    g_ctx_used.store(0);
+    llama_perf_context_reset(g_ctx);
+
+    // 图片解码由 libmtmd 内的 Wuffs 完成；失败直接报专属 stop reason，避免把图片当纯文本糊弄过去。
+    std::vector<mtmd_bitmap*> bitmaps;
+    bitmaps.reserve(image_paths.size());
+    mtmd_helper_init_opt hopt = mtmd_helper_init_opt_default();
+    for (const auto& raw : image_paths) {
+        std::string p = raw;
+        if (p.rfind("file://", 0) == 0) p = p.substr(7);
+        struct mtmd_helper_bitmap_wrapper w =
+            mtmd_helper_bitmap_init_from_file(g_mtmd, p.c_str(), false, hopt);
+        if (!w.bitmap) {
+            LOGE("multimodal: 图片解码失败: %s", p.c_str());
+            for (auto* b : bitmaps) mtmd_bitmap_free(b);
+            set_last_error("multimodal: 图片解码失败: " + p);
+            call_string_cb(env, stopCb, "image_decode_failed");
+            return;
+        }
+        bitmaps.push_back(w.bitmap);
+    }
+
+    mtmd_input_chunks* chunks = mtmd_input_chunks_init();
+    int32_t tok_rc = 1;
+    if (chunks) {
+        mtmd_input_text in_txt{ sp.c_str(), sp.size(), add_special, true };
+        const mtmd_bitmap* const* bp = const_cast<const mtmd_bitmap* const*>(bitmaps.data());
+        tok_rc = mtmd_tokenize(g_mtmd, chunks, &in_txt, bp, bitmaps.size());
+    }
+    for (auto* b : bitmaps) mtmd_bitmap_free(b);
+    if (!chunks || tok_rc != 0) {
+        LOGE("multimodal: mtmd_tokenize 失败 rc=%d", (int)tok_rc);
+        if (chunks) mtmd_input_chunks_free(chunks);
+        set_last_error("multimodal: mtmd_tokenize 失败 rc=" + std::to_string(tok_rc));
+        call_string_cb(env, stopCb, "vision_tokenize_failed");
+        return;
+    }
+
+    const size_t n_prompt_tokens = mtmd_helper_get_n_tokens(chunks);
+    const int n_batch = g_n_ubatch_cfg > 0
+        ? std::max(64, std::min(g_n_ubatch_cfg, 2048)) : 512;
+    llama_pos n_past = 0;
+    const auto prefill_t0 = std::chrono::steady_clock::now();
+    const int32_t eval_rc = mtmd_helper_eval_chunks(
+        g_mtmd, g_ctx, chunks, 0, 0, n_batch, true, &n_past);
+    const double prefill_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - prefill_t0).count();
+    mtmd_input_chunks_free(chunks);
+    if (eval_rc != 0) {
+        LOGE("multimodal: eval chunks 失败 rc=%d", eval_rc);
+        set_last_error("multimodal: eval chunks 失败 rc=" + std::to_string(eval_rc));
+        call_string_cb(env, stopCb, "vision_eval_failed");
+        return;
+    }
+    const float prefill_tps = (prefill_ms > 1.0 && n_prompt_tokens > 0)
+        ? (float)((double)n_prompt_tokens * 1000.0 / prefill_ms) : 0.0f;
+    g_prefill_tps.store(prefill_tps);
+
+    int gen_count = 0;
+    std::string stop_reason = "stop";
+    llama_pos pos = n_past;
+    const auto decode_t0 = std::chrono::steady_clock::now();
+    if ((int)pos >= maxCtx - 1) {
+        stop_reason = "length";
+    } else {
+        llama_sampler* s = bridge_build_sampler();
+        std::string utf8_pending;
+        utf8_pending.reserve(128);
+        std::vector<llama_token> recent;
+        recent.reserve(24);
+        ExplicitBatch db;
+        int max_gen = std::min((int)g_max_gen_tokens.load(), std::max(1, maxCtx - (int)pos - 1));
+        for (int i = 0; i < max_gen; ++i) {
+            if (g_interrupt.load() || g_unloading.load()) { stop_reason = "interrupted"; break; }
+            llama_token id = llama_sampler_sample(s, g_ctx, -1);
+            if (llama_vocab_is_eog(g_vocab, id)) { stop_reason = "stop"; break; }
+            recent.push_back(id);
+            if (recent.size() > 24) recent.erase(recent.begin());
+            if (recent.size() == 24) {
+                bool repeated = true;
+                for (int k = 0; k < 8; ++k) {
+                    if (recent[8 + k] != recent[k] || recent[16 + k] != recent[k]) { repeated = false; break; }
+                }
+                if (repeated) { stop_reason = "repetition"; break; }
+            }
+            char piece_buf[256];
+            int r = llama_token_to_piece(g_vocab, id, piece_buf, sizeof(piece_buf), 0, true);
+            if (r > (int)sizeof(piece_buf)) {
+                std::vector<char> big((size_t)r + 1);
+                int r2 = llama_token_to_piece(g_vocab, id, big.data(), r, 0, true);
+                if (r2 > 0) utf8_pending.append(big.data(), (size_t)r2);
+            } else if (r > 0) {
+                utf8_pending.append(piece_buf, (size_t)r);
+            }
+            size_t cut = 0;
+            if (detect_text_eog_cut(utf8_pending, cut)) {
+                std::string head = utf8_pending.substr(0, cut);
+                size_t hlen = utf8_complete_prefix_len(head);
+                if (hlen > 0) call_string_cb(env, tokenCb, head.substr(0, hlen));
+                stop_reason = "stop";
+                break;
+            }
+            llama_batch dbatch = db.make(&id, 1, pos, true);
+            int rc = 0;
+            try {
+                rc = llama_decode(g_ctx, dbatch);
+            } catch (const std::exception& e) {
+                set_last_error(std::string("gen decode: ") + e.what());
+                rc = -99;
+            } catch (...) {
+                set_last_error("gen decode: unknown exception");
+                rc = -99;
+            }
+            if (rc != 0) {
+                stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted" : "decode_failed";
+                break;
+            }
+            ++pos;
+            ++gen_count;
+            const size_t clen = utf8_complete_prefix_len(utf8_pending);
+            if (clen > 0) {
+                std::string out = utf8_pending.substr(0, clen);
+                utf8_pending.erase(0, clen);
+                if (!call_string_cb(env, tokenCb, out)) { stop_reason = "callback_error"; break; }
+            }
+            if ((int)pos >= maxCtx - 1) { stop_reason = "length"; break; }
+        }
+        const size_t clen_tail = utf8_complete_prefix_len(utf8_pending);
+        if (clen_tail > 0 && stop_reason != "callback_error") {
+            call_string_cb(env, tokenCb, utf8_pending.substr(0, clen_tail));
+        }
+        llama_sampler_free(s);
+    }
+    const double decode_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - decode_t0).count();
+    const float decode_tps = (decode_ms > 1.0 && gen_count > 0)
+        ? (float)((double)gen_count * 1000.0 / decode_ms) : 0.0f;
+
+    // 多模态轮次不做文本 LCP 续接：清掉文本镜像，下一轮文本走全量 prefill（安全优先）。
+    g_kv_tokens.clear();
+    g_ctx_used.store(0);
+
+    LOGI("multimodal summary: prompt=%zu prefill_tps=%.1f gen=%d decode_tps=%.2f reason=%s",
+         n_prompt_tokens, prefill_tps, gen_count, decode_tps, stop_reason.c_str());
+    {
+        CompletionStats st;
+        st.prompt_tokens = n_prompt_tokens;
+        st.reused_tokens = 0;
+        st.prefill_new = (int)n_prompt_tokens;
+        st.prefill_ms = prefill_ms;
+        st.prefill_tps = prefill_tps;
+        st.gen_tokens = gen_count;
+        st.decode_ms = decode_ms;
+        st.decode_tps = decode_tps;
+        st.stop_reason = stop_reason;
+        st.backend = g_backend_str;
+        st.fa = g_effective_fa.load();
+        st.n_ubatch = g_n_ubatch_cfg;
+        st.n_ctx = maxCtx;
+        st.finished_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        {
+            std::lock_guard<std::mutex> effLk(g_effective_mtx);
+            st.kv = g_effective_kv;
+        }
+        std::lock_guard<std::mutex> lk(g_stats_mtx);
+        g_last_stats = st;
+    }
+    call_string_cb(env, stopCb, stop_reason);
+}
+#endif
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaCompletion(
     JNIEnv* env, jclass, jstring jprompt,
@@ -1819,9 +2011,13 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
         call_string_cb(env, stopCb, "no_chatmsg_fields");
         return;
     }
+    jfieldID imagesFid = env->GetFieldID(msgCls, "images", "Ljava/util/List;");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); imagesFid = nullptr; }
 
     std::vector<std::pair<std::string, std::string>> strings;
+    std::vector<std::vector<std::string>> msg_images;
     strings.reserve(n_msg);
+    msg_images.reserve(n_msg);
     for (jsize i = 0; i < n_msg; i++) {
         jobject msg = env->GetObjectArrayElement(jMessages, i);
         if (!msg) continue;
@@ -1830,7 +2026,40 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
         std::string role = "user", content;
         if (jrole) { const char* r = env->GetStringUTFChars(jrole, nullptr); if (r) { role = r; env->ReleaseStringUTFChars(jrole, r); } }
         if (jcontent) { const char* c = env->GetStringUTFChars(jcontent, nullptr); if (c) { content = c; env->ReleaseStringUTFChars(jcontent, c); } }
+        std::vector<std::string> imgs;
+        if (imagesFid) {
+            jobject jlist = env->GetObjectField(msg, imagesFid);
+            if (jlist) {
+                jclass listCls = env->GetObjectClass(jlist);
+                jmethodID sizeMid = env->GetMethodID(listCls, "size", "()I");
+                jmethodID getMid = env->GetMethodID(listCls, "get", "(I)Ljava/lang/Object;");
+                if (sizeMid && getMid) {
+                    jint nimg = env->CallIntMethod(jlist, sizeMid);
+                    for (jint k = 0; k < nimg; ++k) {
+                        jobject js = env->CallObjectMethod(jlist, getMid, k);
+                        if (!js) continue;
+                        const char* p = env->GetStringUTFChars((jstring)js, nullptr);
+                        if (p) { imgs.emplace_back(p); env->ReleaseStringUTFChars((jstring)js, p); }
+                        env->DeleteLocalRef(js);
+                    }
+                }
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                env->DeleteLocalRef(listCls);
+                env->DeleteLocalRef(jlist);
+            }
+        }
+#if defined(AIBOX_MTMD)
+        // 有视觉组件时，把每张图对应的 media marker 放在该消息文本最前面；
+        // mtmd_tokenize 按 marker 数量切分并生成模型专属的图片 token。
+        if (!imgs.empty() && g_mtmd && mtmd_support_vision(g_mtmd)) {
+            std::string markers;
+            const char* mk = mtmd_default_marker();
+            if (mk) for (size_t k = 0; k < imgs.size(); ++k) markers += mk;
+            content = markers + content;
+        }
+#endif
         strings.emplace_back(std::move(role), std::move(content));
+        msg_images.push_back(std::move(imgs));
         if (jrole) env->DeleteLocalRef(jrole);
         if (jcontent) env->DeleteLocalRef(jcontent);
         env->DeleteLocalRef(msg);
@@ -1874,6 +2103,20 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
         sp.rfind("<|begin_of_text|>", 0) == 0 || sp.rfind("<|startoftext|>", 0) == 0 ||
         sp.rfind("<|im_start|>", 0) == 0 || sp.rfind("<|start_header_id|>", 0) == 0 ||
         sp.rfind("<|start|>", 0) == 0;
+
+#if defined(AIBOX_MTMD)
+    {
+        std::vector<std::string> flat_images;
+        for (auto& v : msg_images) {
+            flat_images.insert(flat_images.end(), v.begin(), v.end());
+        }
+        if (!flat_images.empty() && g_mtmd && mtmd_support_vision(g_mtmd)) {
+            std::lock_guard<std::mutex> lk(g_mutex);
+            run_multimodal_chat_locked(env, sp, flat_images, !prompt_has_bos, tokenCb, stopCb);
+            return;
+        }
+    }
+#endif
 
     std::lock_guard<std::mutex> lk(g_mutex);
     run_completion_locked(env, sp, !prompt_has_bos, tokenCb, stopCb);
