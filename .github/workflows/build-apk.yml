@@ -343,7 +343,8 @@ jobs:
     env:
       ANDROID_HOME: /opt/android-sdk
       ANDROID_SDK_ROOT: /opt/android-sdk
-      NDK_VERSION: 26.1.10909125
+      # v1.3.0 的 ggml-hexagon toolchain.json 要求 NDK major=29（26.x 会被 toolchain.py 拒绝）
+      NDK_VERSION: 29.0.14206865
       CMAKE_VERSION: 3.31.6
       LLAMA_REF: v1.3.0
       HTP_ARCHS: v73 v75 v79 v81 v85
