@@ -35,6 +35,10 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "gguf.h"
+#if defined(AIBOX_MTMD)
+#include "mtmd.h"
+#include "mtmd-helper.h"
+#endif
 #if defined(POCKET_NPU)
 #include "ggml-hexagon.h"
 #endif
@@ -397,7 +401,21 @@ static void release_threadpools() {
     }
 }
 
+#if defined(AIBOX_MTMD)
+// libmtmd 视觉/音频投影器上下文。依赖 g_model，必须在释放模型前释放。
+static mtmd_context* g_mtmd = nullptr;
+static void release_mtmd() {
+    if (g_mtmd) {
+        mtmd_free(g_mtmd);
+        g_mtmd = nullptr;
+    }
+}
+#endif
+
 static void cleanup_context_threadpools_and_model() {
+#if defined(AIBOX_MTMD)
+    release_mtmd();
+#endif
     if (g_ctx) {
         llama_detach_threadpool(g_ctx);
         llama_free(g_ctx);
@@ -1284,6 +1302,94 @@ Java_com_aibox_infra_jni_NativeBridge_llamaUnload(JNIEnv*, jclass) {
     g_unloading.store(false);
     g_interrupt.store(false);
     LOGI("unloaded");
+}
+
+// ---------- 多模态投影器（mmproj / libmtmd）----------
+// 视觉编码器首选 Vulkan（GPU），失败回退 CPU：
+// 1) HTP 上 CLIP/mmproj 在 v75 有已知数值错误（llama.cpp #31104，图像形状相关乱码）；
+// 2) mmproj 与 LLM 共用 HTP 会话会互相抢会话（GenieX #1548）；
+// 3) CPU 单图编码可达数十秒，Vulkan 可降到秒级。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_aibox_infra_jni_NativeBridge_mmprojLoad(JNIEnv* env, jclass, jstring jpath, jboolean jpreferGpu) {
+#if defined(AIBOX_MTMD)
+    if (!g_model) {
+        set_last_error("mmprojLoad: 模型未加载，无法初始化视觉组件");
+        return JNI_FALSE;
+    }
+    if (!jpath) return JNI_FALSE;
+    const char* cp = env->GetStringUTFChars(jpath, nullptr);
+    std::string path = cp ? cp : "";
+    if (cp) env->ReleaseStringUTFChars(jpath, cp);
+    if (path.empty()) {
+        set_last_error("mmprojLoad: 空路径");
+        return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> lk(g_mutex);
+    release_mtmd();
+
+    auto try_init = [&](bool prefer_gpu) -> mtmd_context* {
+        mtmd_context_params p = mtmd_context_params_default();
+        p.n_threads = 4;
+        p.use_gpu = false;
+        p.device = nullptr;
+        if (prefer_gpu) {
+#if defined(POCKET_VULKAN)
+            if (!device_present("Vulkan")) load_backend_lib("vulkan");
+            ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+            if (gpu) {
+                p.use_gpu = true;
+                p.device = gpu;
+            }
+#endif
+        }
+        return mtmd_init_from_file(path.c_str(), g_model, p);
+    };
+
+    const bool preferGpu = (jpreferGpu == JNI_TRUE);
+    g_mtmd = try_init(preferGpu);
+    if (!g_mtmd && preferGpu) {
+        LOGI("mmprojLoad: Vulkan 视觉编码初始化失败，回退 CPU");
+        g_mtmd = try_init(false);
+    }
+    if (!g_mtmd) {
+        set_last_error("mmprojLoad: 无法加载 mmproj: " + path);
+        return JNI_FALSE;
+    }
+    LOGI("mmprojLoad: ready vision=%d audio=%d preferGpu=%d path=%s",
+         mtmd_support_vision(g_mtmd) ? 1 : 0, mtmd_support_audio(g_mtmd) ? 1 : 0,
+         preferGpu ? 1 : 0, path.c_str());
+    return JNI_TRUE;
+#else
+    (void)env; (void)jpath; (void)jpreferGpu;
+    set_last_error("mmprojLoad: 此构建未启用 libmtmd");
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_mmprojUnload(JNIEnv*, jclass) {
+#if defined(AIBOX_MTMD)
+    std::lock_guard<std::mutex> lk(g_mutex);
+    release_mtmd();
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_aibox_infra_jni_NativeBridge_mmprojReady(JNIEnv*, jclass) {
+#if defined(AIBOX_MTMD)
+    return g_mtmd ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_aibox_infra_jni_NativeBridge_mmprojSupportsVision(JNIEnv*, jclass) {
+#if defined(AIBOX_MTMD)
+    return (g_mtmd && mtmd_support_vision(g_mtmd)) ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
 }
 
 extern "C" JNIEXPORT void JNICALL

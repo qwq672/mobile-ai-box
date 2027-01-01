@@ -63,6 +63,9 @@ if(EXISTS ${LLAMA_DIR}/CMakeLists.txt)
     set(LLAMA_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
     set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
+    # libmtmd：多模态（视觉/音频）投影器支持。开启后 llama.cpp 顶层会 add_subdirectory(tools/mtmd)，
+    # 产出 mtmd 库目标（不构建 CLI）；aibox 链接它用于 mmproj 视觉编码（见 native_bridge.cpp）。
+    set(LLAMA_BUILD_MTMD     ON  CACHE BOOL "" FORCE)
     add_subdirectory(${LLAMA_DIR} llama_build EXCLUDE_FROM_ALL)
 else()
     message(FATAL_ERROR "llama.cpp not found at ${LLAMA_DIR}")
@@ -80,9 +83,14 @@ target_include_directories(aibox PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${LLAMA_DIR}/include
     ${LLAMA_DIR}/ggml/include
+    ${LLAMA_DIR}/tools/mtmd
 )
 
 target_link_libraries(aibox PRIVATE llama ggml)
+if(TARGET mtmd)
+    target_link_libraries(aibox PRIVATE mtmd)
+    target_compile_definitions(aibox PRIVATE AIBOX_MTMD=1)
+endif()
 
 if(AIBOX_NPU)
     target_compile_definitions(aibox PRIVATE POCKET_NPU=1)

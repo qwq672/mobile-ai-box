@@ -61,6 +61,17 @@ class NativeBridge {
     ): Boolean
 
     external fun llamaUnload()
+
+    // ---- 多模态投影器（mmproj / libmtmd）----
+    /**
+     * 加载视觉组件（mmproj）。必须在模型加载成功之后调用。
+     * preferGpu=true 优先 Vulkan 视觉编码，失败自动回退 CPU。
+     */
+    external fun mmprojLoad(path: String, preferGpu: Boolean): Boolean
+    external fun mmprojUnload()
+    external fun mmprojReady(): Boolean
+    external fun mmprojSupportsVision(): Boolean
+
     external fun llamaSetSampler(
         temperature: Float,
         topK: Int,
