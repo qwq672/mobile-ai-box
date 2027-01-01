@@ -48,6 +48,7 @@ object BrandIconResolver {
         "cerebras" to "Cerebras",
         "fireworks" to "Fireworks AI",
         "internlm" to "书生·浦语 InternLM",
+        "opencode" to "OpenCode",
         "moonshot" to "Moonshot 圆球标（Kimi 备选）",
         "xai" to "xAI 公司标（Grok 备选）",
         "zhipu" to "智谱星点球标（GLM 备选）"
@@ -129,7 +130,8 @@ object BrandIconResolver {
         "lmstudio" to "lmstudio",
         "cerebras" to "cerebras",
         "fireworks" to "fireworks",
-        "internlm" to "internlm"
+        "internlm" to "internlm",
+        "opencode" to "opencode"
     )
 
     private val hostMap = listOf(
@@ -210,6 +212,7 @@ object BrandIconResolver {
         "exa" to "exa",
         "brave" to "brave",
         "internlm" to "internlm",
+        "opencode" to "opencode",
         "internvl" to "internlm",
         "intern-s" to "internlm",
         "intern-latest" to "internlm",
@@ -248,6 +251,7 @@ object BrandIconResolver {
         "exa" -> R.drawable.ic_brand_exa
         "brave" -> R.drawable.ic_brand_brave
         "internlm" -> R.drawable.ic_brand_internlm
+        "opencode" -> R.drawable.ic_brand_opencode
         "moonshot" -> R.drawable.ic_brand_moonshot
         "xai" -> R.drawable.ic_brand_xai
         "zhipu" -> R.drawable.ic_brand_zhipu
