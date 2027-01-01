@@ -403,6 +403,16 @@ private fun ResultCard(result: BenchmarkResult) {
                         color = Colors.onSurface
                     )
                     Text(
+                        text = if (result.nativeMeasured) {
+                            "实测 ${result.promptTokens} prompt tok · prefill ${result.prefillNewTokens} tok/${result.prefillMs}ms · reused ${result.reusedTokens}\n" +
+                                "${result.effectiveBackend ?: "?"} · FA=${result.effectiveFa} · KV=${result.effectiveKv ?: "?"} · ubatch=${result.nUbatch}"
+                        } else {
+                            "估算口径（非 native 实测，仅供参考）"
+                        },
+                        style = Type.labelSmall,
+                        color = Colors.onSurfaceVariant
+                    )
+                    Text(
                         text = "峰值内存 ${result.peakMemoryBytes / 1024 / 1024}MB · 热档 ${result.environment.thermalState} · 电量 ${result.environment.batteryLevel}%",
                         style = Type.labelSmall,
                         color = Colors.onSurfaceVariant

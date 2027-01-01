@@ -135,7 +135,8 @@ class AppContainer(context: Context) {
                 if (v1Backend != null && v1Backend.isAvailable()) {
                     val adapter = com.aibox.domain.inference.V1BackendAdapter(
                         backend = v1Backend,
-                        displayName = type.displayNameZh
+                        displayName = type.displayNameZh,
+                        settingsRepository = settingsRepository
                     )
                     val descriptor = com.aibox.domain.inference.V1BackendDescriptor(type)
                     bm.registerBackend(adapter, descriptor)

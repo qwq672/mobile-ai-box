@@ -6,37 +6,29 @@ import com.aibox.domain.inference.LoadedModel
 import com.aibox.domain.inference.ModalityInput
 import com.aibox.domain.inference.ModalityOutput
 import com.aibox.domain.inference.TaskType
+import com.aibox.domain.inference.V1BackendAdapter
+import com.aibox.infra.jni.NativeBridge
 import com.aibox.util.log.LogSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Layer 1 基础基准测试执行器。
+ * Layer 1 基础基准测试执行器（native 实测版）。
  *
- * 按 [BenchmarkSpec] 跑 `warmup + repCount` 次推理，取中位数得到 [BenchmarkResult]。
+ * 与原实现的差别：
+ * - **PP / TG 全部取自 native 精确统计**（`llamaLastCompletionStatsJson`）：真实 tokenize 后的
+ *   prompt_tokens、prefill_new、prefill_ms、gen_tokens、decode_ms，不再用「字符数 / 4」和
+ *   「每个文本 chunk 算 1 token」估算，也不再用 TTFT 冒充 PP。
+ * - **每次 rep 前清 KV**（`llamaClearKv`）：禁用 native 的 LCP 前缀复用，保证每轮都是全量
+ *   prefill，与 llama-bench / 第三方离线软件口径一致；否则 warmup 后 TTFT 会趋近 0、PP 爆表。
+ * - **失败显式带原因**（native stop_reason / adapter 错误 / lastError），不再静默返回 0.00。
  *
- * 每次推理：
- * 1. 生成约 [BenchmarkSpec.ppSize] 个 token 的 prompt（用占位文本拼装）。
- * 2. 调 [InferenceBackendV2.streamInfer]，逐 chunk 计时。
- *    - TTFT = 首个非空 chunk 的时间 - 开始时间
- *    - 总时间 = done chunk 的时间 - 开始时间
- *    - PP t/s = ppSize / (TTFT 秒)（近似：TTFT 主要是 prompt 处理 + KV 分配 + 首 decode）
- *    - TG t/s = 生成 token 数 / (总时间 - TTFT) 秒
- * 3. 跑完后读峰值内存、能耗。
- *
- * 中位数算法：对 [BenchmarkSpec.repCount] 次的每个指标分别排序，取中间元素（repCount 通常为 3，取 sorted[1]）。
- *
- * 日志：用 [LogSystem.startSession] 创建 sessionId，每次推理写一行原始数据到 benchmark 独立日志，
- * 最后写一份 summary（中位数结果）。
- *
+ * 中位数算法：对 [BenchmarkSpec.repCount] 次的每个指标分别排序取中间值。
  * 异常时返回 [BenchmarkResult.failed]，不抛出（零异常约定）。
- *
- * @param environmentMonitor 用于前后环境快照
- * @param energyProfiler 用于前后能耗采样
- * @param peakMemoryProvider 可选的自定义峰值内存读取；null 时用 [defaultPeakMemoryBytes]
  */
 class BasicBenchmark(
     private val environmentMonitor: EnvironmentMonitor,
@@ -45,14 +37,8 @@ class BasicBenchmark(
 ) {
 
     private val tag = "aibox.benchmark.basic"
+    private val native: NativeBridge? by lazy { runCatching { NativeBridge() }.getOrNull() }
 
-    /**
-     * 执行一次 [spec]。
-     *
-     * @param backend 已加载该模型的后端实例（调用方负责 [InferenceBackendV2.loadModel] 成功后再调本方法）。
-     * @param loadedModel [backend.loadModel] 返回的 [LoadedModel] 句柄。
-     * @param spec 测试规格。
-     */
     suspend fun run(
         backend: InferenceBackendV2,
         loadedModel: LoadedModel,
@@ -64,7 +50,6 @@ class BasicBenchmark(
         )
         LogSystem.info(tag, "=== BasicBenchmark start: backend=${backend.getName()} model=${loadedModel.modelPath} ppSize=${spec.ppSize} tgSize=${spec.tgSize} repCount=${spec.repCount} warmup=${spec.warmup} sessionId=$sessionId")
 
-        // 失败兜底：任何阶段抛异常都返回 failed result，不让上层崩
         return try {
             doRun(backend, loadedModel, spec, sessionId)
         } catch (t: Throwable) {
@@ -85,22 +70,23 @@ class BasicBenchmark(
         LogSystem.info(tag, "EnvBefore: ${envBefore.deviceSoC} thermal=${envBefore.thermalState} bgCpu=${envBefore.backgroundCpuUsage}% battery=${envBefore.batteryLevel}%", sessionId = sessionId)
 
         val promptText = generatePrompt(spec.ppSize)
-
-        // 推理配置:覆盖 maxTokens = tgSize,启用 streaming
         val runConfig = spec.config.copy(maxTokens = spec.tgSize)
+        val repTimeoutMs = repTimeoutFor(spec)
 
-        // ---- 预热(不计入统计) ----
+        // ---- 预热(不计入统计)；预热失败直接报原因，不浪费后续 rep ----
         repeat(spec.warmup.coerceAtLeast(0)) { idx ->
             LogSystem.debug(tag, "warmup #${idx + 1}/${spec.warmup}", sessionId = sessionId)
-            runOnce(backend, loadedModel, spec, promptText, runConfig, sessionId, isWarmup = true)
+            val r = runOnce(backend, loadedModel, spec, promptText, runConfig, sessionId, isWarmup = true, timeoutMs = repTimeoutMs)
+            if (r.error != null) {
+                val reason = "预热失败（${r.error}）。请检查模型加载后端与推理参数。"
+                LogSystem.error(tag, reason, sessionId = sessionId)
+                return BenchmarkResult.failed(spec, reason)
+            }
         }
 
-        // 能耗快照只覆盖「正式测试窗口」（不含 warmup），与累计 token 数严格对应
         val energyBefore = energyProfiler.before()
 
-        // ---- 正式重复 ----
         val reps = mutableListOf<RepResult>()
-        // 测试期间采样 CPU/GPU/内存,记录最大值(峰值)与平均值
         val cpuSamples = mutableListOf<Int>()
         val gpuSamples = mutableListOf<Int>()
         val memSamples = mutableListOf<Int>()
@@ -108,66 +94,61 @@ class BasicBenchmark(
         val appNativeSamples = mutableListOf<Long>()
 
         repeat(spec.repCount.coerceAtLeast(1)) { idx ->
-            val r = runOnce(backend, loadedModel, spec, promptText, runConfig, sessionId, isWarmup = false)
-            // 每次推理后采样一次(若想高频,可在 runOnce 内部采样,但开销大)
+            val r = runOnce(backend, loadedModel, spec, promptText, runConfig, sessionId, isWarmup = false, timeoutMs = repTimeoutMs)
             sampleDeviceUsage(cpuSamples, gpuSamples, memSamples, appPssSamples, appNativeSamples)
             LogSystem.info(
                 tag,
-                "rep #${idx + 1}/${spec.repCount}: ppTps=${"%.2f".format(r.ppTps)} tgTps=${"%.2f".format(r.tgTps)} ttft=${r.ttftMs}ms total=${r.totalTimeMs}ms peakMem=${r.peakMem}",
+                "rep #${idx + 1}/${spec.repCount}: ppTps=${"%.2f".format(r.ppTps)} tgTps=${"%.2f".format(r.tgTps)} " +
+                    "ttft=${r.ttftMs}ms total=${r.totalTimeMs}ms promptTok=${r.promptTokens} " +
+                    "prefillNew=${r.prefillNew} reused=${r.reusedTokens} prefillMs=${r.prefillMs} " +
+                    "genTok=${r.tokens} decodeMs=${r.decodeMs} native=${r.nativeMeasured} " +
+                    "backend=${r.effectiveBackend} fa=${r.effectiveFa} kv=${r.effectiveKv} ubatch=${r.ubatch} " +
+                    (r.error?.let { "error=$it" } ?: ""),
                 sessionId = sessionId
             )
             reps.add(r)
         }
 
-        // ---- 取中位数 ----
-        // 过滤无效 rep (0 token EOG 立即返回的), 只要有至少 1 个有效 rep 就用有效的算
-        val validReps = reps.filter { it.tgTps > 0 || it.ppTps > 0 }.ifEmpty { reps }
+        val validReps = reps.filter { it.error == null && (it.ppTps > 0 || it.tgTps > 0) }
+        if (validReps.isEmpty()) {
+            val reason = "全部 ${reps.size} 次推理均失败：" + reps.mapNotNull { it.error }.distinct().joinToString(" | ")
+            LogSystem.error(tag, reason, sessionId = sessionId)
+            return BenchmarkResult.failed(spec, reason)
+        }
+
         val medianPpTps = medianDouble(validReps.map { it.ppTps })
         val medianTgTps = medianDouble(validReps.map { it.tgTps })
         val medianTtft = medianLong(validReps.map { it.ttftMs })
         val medianTotal = medianLong(validReps.map { it.totalTimeMs })
         val peakMem = reps.map { it.peakMem }.maxOrNull() ?: 0L
+        val meta = validReps.first()
 
-        // 所有 rep 都没有产生 token：这不是「很快」，而是根本没跑推理。
-        // 明确标成 failed，避免把 0.00 当成有效测速结果存进历史 / 参与自动调优。
-        if (medianTgTps <= 0.0 && medianPpTps <= 0.0) {
-            val reason = "本次没有产生任何 token（模型/后端未真正推理）。" +
-                "请检查模型是否加载成功，以及 streamInfer 是否收到 token。"
-            LogSystem.error(tag, reason, sessionId = sessionId)
-            return BenchmarkResult.failed(spec, reason)
-        }
-
-        // ---- 能耗 / 环境快照后 ----
         val energyAfter = energyProfiler.after()
         val energyMj = energyProfiler.computeMilliJoules(energyBefore, energyAfter)
         val envAfter = environmentMonitor.snapshot()
         LogSystem.info(tag, "EnvAfter: thermal=${envAfter.thermalState} bgCpu=${envAfter.backgroundCpuUsage}% battery=${envAfter.batteryLevel}% energyMj=$energyMj", sessionId = sessionId)
 
-        // ---- 设备状态聚合 ----
         val avgCpu = if (cpuSamples.isNotEmpty()) cpuSamples.filter { it in 0..100 }.average().toInt() else -1
         val avgGpu = if (gpuSamples.isNotEmpty()) gpuSamples.filter { it in 0..100 }.average().toInt() else -1
         val avgMem = if (memSamples.isNotEmpty()) memSamples.filter { it in 0..100 }.average().toInt() else -1
         val peakPss = appPssSamples.filter { it > 0 }.maxOrNull() ?: -1L
         val peakNative = appNativeSamples.filter { it > 0 }.maxOrNull() ?: -1L
 
-        // ---- 能耗比 ----
-        // 用测试窗口内真实累计的 token 数 / 同一窗口能耗，避免"单次时长 × 速率"反推带来的量级错配
         val totalGeneratedTokens = validReps.sumOf { it.tokens }.toLong()
         val energyEff = BenchmarkResult.energyEfficiencyFromTokens(totalGeneratedTokens, energyMj)
             ?: BenchmarkResult.computeEnergyEfficiency(medianTgTps, energyMj, medianTotal)
 
-        // 后置环境用 "before"(保持与 spec 一致;详细变化已写在日志)
-        val envSnapshot = envBefore
-
         val summary = """
-            === BasicBenchmark Summary ===
-            Backend: ${backend.getName()}
+            === BasicBenchmark Summary (${if (meta.nativeMeasured) "native 实测" else "chunk 估算"}) ===
+            Backend: ${meta.effectiveBackend ?: backend.getName()}
             Model: ${loadedModel.modelPath}
-            Spec: pp=${spec.ppSize} tg=${spec.tgSize} rep=${spec.repCount}
-            PP t/s (median): ${"%.2f".format(medianPpTps)}
-            TG t/s (median): ${"%.2f".format(medianTgTps)}
+            Spec: pp=${spec.ppSize} tg=${spec.tgSize} rep=${spec.repCount} (每次清 KV，全量 prefill)
+            Prompt tokens (actual): ${meta.promptTokens}  prefill_new=${meta.prefillNew}  reused=${meta.reusedTokens}
+            PP t/s (median): ${"%.2f".format(medianPpTps)}   prefill_ms=${meta.prefillMs}
+            TG t/s (median): ${"%.2f".format(medianTgTps)}   gen_tokens=${meta.tokens}  decode_ms=${meta.decodeMs}
             TTFT (median): ${medianTtft}ms
             Total time (median): ${medianTotal}ms
+            Effective: backend=${meta.effectiveBackend ?: "?"} fa=${meta.effectiveFa} kv=${meta.effectiveKv ?: "?"} ubatch=${meta.ubatch}
             Peak memory: ${peakMem / 1024 / 1024}MB
             App PSS peak: ${peakPss}MB
             App Native peak: ${peakNative}MB
@@ -196,13 +177,23 @@ class BasicBenchmark(
             energyEfficiencyTokensPerJoule = energyEff,
             avgCpuUsage = avgCpu,
             avgGpuUsage = avgGpu,
-            environment = envSnapshot,
-            logFilePath = null, // 由 BenchmarkStorage / 上层补 path
-            timestamp = System.currentTimeMillis()
+            environment = envBefore,
+            logFilePath = null,
+            timestamp = System.currentTimeMillis(),
+            promptTokens = meta.promptTokens,
+            prefillNewTokens = meta.prefillNew,
+            reusedTokens = meta.reusedTokens,
+            prefillMs = medianLong(validReps.map { it.prefillMs }),
+            decodeTokens = medianLong(validReps.map { it.tokens.toLong() }).toInt(),
+            decodeMs = medianLong(validReps.map { it.decodeMs }),
+            effectiveBackend = meta.effectiveBackend,
+            effectiveFa = meta.effectiveFa,
+            effectiveKv = meta.effectiveKv,
+            nUbatch = meta.ubatch,
+            nativeMeasured = meta.nativeMeasured
         )
     }
 
-    /** 采样 CPU/GPU/内存利用率,追加到对应 list。读不到的项追加 -1,统计时过滤。 */
     private fun sampleDeviceUsage(
         cpu: MutableList<Int>,
         gpu: MutableList<Int>,
@@ -210,48 +201,34 @@ class BasicBenchmark(
         appPss: MutableList<Long>,
         appNative: MutableList<Long>
     ) {
-        // CPU 利用率:从 EnvironmentMonitor 读 backgroundCpuUsage 近似
         try {
             val env = environmentMonitor.snapshot()
             cpu.add(env.backgroundCpuUsage.coerceAtLeast(-1))
         } catch (_: Throwable) { cpu.add(-1) }
 
-        // GPU 利用率:本类无法直接读(需要 ThermalMonitor 路径),先填 -1,后续可注入
         gpu.add(-1)
 
-        // 系统内存使用率:用 EnvironmentMonitor 读
         try {
             val env = environmentMonitor.snapshot()
             val total = env.totalRamMb
             val free = env.freeRamMb
             if (total > 0) {
                 val used = total - free
-                val pct = (used * 100 / total).toInt().coerceIn(0, 100)
-                mem.add(pct)
-            } else {
-                mem.add(-1)
-            }
+                mem.add((used * 100 / total).toInt().coerceIn(0, 100))
+            } else mem.add(-1)
         } catch (_: Throwable) { mem.add(-1) }
 
-        // app PSS / Native
         try {
             val dm = android.os.Debug.MemoryInfo()
             android.os.Debug.getMemoryInfo(dm)
-            val pss = dm.totalPss / 1024L
-            val native = dm.nativePss / 1024L
-            appPss.add(pss)
-            appNative.add(native)
+            appPss.add(dm.totalPss / 1024L)
+            appNative.add(dm.nativePss / 1024L)
         } catch (_: Throwable) {
             appPss.add(-1L)
             appNative.add(-1L)
         }
     }
 
-    /**
-     * 跑一次推理，返回单次的 [RepResult]。
-     *
-     * @param isWarmup true 时只跑不记录详细日志（仍记录关键事件）
-     */
     private suspend fun runOnce(
         backend: InferenceBackendV2,
         loadedModel: LoadedModel,
@@ -259,8 +236,16 @@ class BasicBenchmark(
         promptText: String,
         runConfig: com.aibox.domain.inference.InferenceConfigV2,
         sessionId: String,
-        isWarmup: Boolean
+        isWarmup: Boolean,
+        timeoutMs: Long
     ): RepResult {
+        val adapter = backend as? V1BackendAdapter
+        adapter?.consumeLastStreamError()
+        adapter?.consumeLastStopReason()
+        // 关键：清 KV，禁用 LCP 前缀复用，保证每次 rep 都是全量 prefill。
+        // 否则 warmup 命中后 TTFT ≈ 0，PP 会算出上万的假数字。
+        runCatching { native?.llamaClearKv() }
+
         val request = InferenceRequest(
             taskId = UUID.randomUUID().toString(),
             taskType = TaskType.TEXT_GENERATION,
@@ -273,87 +258,133 @@ class BasicBenchmark(
 
         val start = System.currentTimeMillis()
         var firstTokenTime = 0L
-        var generatedTokens = 0
+        var fallbackTokens = 0
 
         try {
-            // 硬超时：native 不发 done chunk 时 flow.collect 会永久挂住，
-            // 外圈看门狗太远，这里给每次推理一个独立上限，确保能落到终态。
-            withTimeout(INFER_TIMEOUT_MS) {
+            withTimeout(timeoutMs) {
                 val flow = backend.streamInfer(request, loadedModel)
                 flow.collect { chunk ->
                     val text = (chunk.partial as? ModalityOutput.Text)?.content.orEmpty()
                     if (text.isNotEmpty()) {
                         if (firstTokenTime == 0L) firstTokenTime = System.currentTimeMillis()
-                        // 简化：每个非空 chunk 视为 1 个 token（多数后端的实现）
-                        generatedTokens++
-                    }
-                    if (chunk.done) {
-                        // 流结束
+                        fallbackTokens++
                     }
                 }
             }
         } catch (t: TimeoutCancellationException) {
-            // 单次推理超时：记为失败 rep，让整轮能继续推进并落终态
-            LogSystem.error(
-                tag,
-                "runOnce ${if (isWarmup) "warmup" else "rep"} timeout after ${INFER_TIMEOUT_MS}ms (native 未发 done)",
-                t, sessionId = sessionId
-            )
-            return RepResult(0.0, 0.0, 0L, INFER_TIMEOUT_MS, readPeakMemory(), 0)
+            val msg = "推理超时 ${timeoutMs}ms（native 未发 done）"
+            LogSystem.error(tag, "runOnce ${if (isWarmup) "warmup" else "rep"} $msg", t, sessionId = sessionId)
+            return RepResult(error = msg, totalTimeMs = timeoutMs, peakMem = readPeakMemory())
         } catch (t: CancellationException) {
-            // 用户停止 / 看门狗取消整个 job：向上抛，交给上层统一收尾
             throw t
         } catch (t: Throwable) {
-            // 任意一次推理异常都视为本 rep 失败，记 0
-            LogSystem.error(tag, "runOnce ${if (isWarmup) "warmup" else "rep"} threw: ${t.message}", t, sessionId = sessionId)
-            return RepResult(0.0, 0.0, 0L, 0L, readPeakMemory(), 0)
+            val msg = t.message ?: t.javaClass.simpleName
+            LogSystem.error(tag, "runOnce ${if (isWarmup) "warmup" else "rep"} threw: $msg", t, sessionId = sessionId)
+            return RepResult(error = msg, peakMem = readPeakMemory())
         }
 
         val end = System.currentTimeMillis()
         val totalMs = (end - start).coerceAtLeast(1L)
         val ttft = (firstTokenTime - start).coerceAtLeast(0L).let { if (it == 0L) totalMs else it }
+        val stats = readNativeStats()
 
-        // 保护: 生成 0 token (EOG at i=0) 时本次 rep 无效, 直接返回 0 避免指标爆表
-        if (generatedTokens <= 0) {
-            LogSystem.warn(tag, "runOnce generated 0 tokens (model EOG immediately), rep invalid", sessionId = sessionId)
-            return RepResult(0.0, 0.0, 0L, totalMs, readPeakMemory(), 0)
+        // 只接受本次 completion 刚产生的统计（finished_ms >= start - 100ms 容差）
+        val fresh = stats?.takeIf { it.finishedMs >= start - 100L && it.promptTokens > 0 }
+        val adapterError = adapter?.consumeLastStreamError()
+        val stopReason = adapter?.consumeLastStopReason() ?: fresh?.stopReason.orEmpty()
+        val badStop = stopReason.takeIf { it.isNotBlank() && it != "stop" && it != "length" }
+
+        if (adapterError != null || badStop != null) {
+            val detail = listOfNotNull(
+                adapterError?.let { "adapter=$it" },
+                badStop?.let { "stop=$it" },
+                runCatching { native?.nativeLastError() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { "native=$it" }
+            ).joinToString("; ")
+            LogSystem.error(tag, "runOnce failed: $detail", sessionId = sessionId)
+            return RepResult(error = detail, ttftMs = ttft, totalTimeMs = totalMs, peakMem = readPeakMemory())
         }
 
-        // PP t/s = ppSize / TTFT 秒（近似）
-        val ppTps = if (ttft > 0) spec.ppSize.toDouble() * 1000.0 / ttft else 0.0
-        // TG t/s = generatedTokens / (total - TTFT) 秒
-        val tgMs = (totalMs - ttft).coerceAtLeast(1L)
-        val tgTps = if (generatedTokens > 0) generatedTokens.toDouble() * 1000.0 / tgMs else 0.0
-
-        return RepResult(
-            ppTps = ppTps,
-            tgTps = tgTps,
-            ttftMs = ttft,
-            totalTimeMs = totalMs,
-            peakMem = readPeakMemory(),
-            tokens = generatedTokens
-        )
+        return if (fresh != null && fresh.prefillNew > 0 && fresh.genTokens > 0 && fresh.prefillMs > 0 && fresh.decodeMs > 0) {
+            RepResult(
+                ppTps = fresh.prefillNew * 1000.0 / fresh.prefillMs,
+                tgTps = fresh.genTokens * 1000.0 / fresh.decodeMs,
+                ttftMs = ttft,
+                totalTimeMs = totalMs,
+                peakMem = readPeakMemory(),
+                tokens = fresh.genTokens,
+                promptTokens = fresh.promptTokens,
+                prefillNew = fresh.prefillNew,
+                reusedTokens = fresh.reusedTokens,
+                prefillMs = fresh.prefillMs.toLong(),
+                decodeMs = fresh.decodeMs.toLong(),
+                nativeMeasured = true,
+                stopReason = fresh.stopReason,
+                effectiveBackend = fresh.backend,
+                effectiveFa = fresh.fa,
+                effectiveKv = fresh.kv,
+                ubatch = fresh.nUbatch
+            )
+        } else if (fallbackTokens > 0) {
+            // 非 native 后端（第三方插件）兜底：保留旧估算，但明确标注非实测。
+            LogSystem.warn(tag, "native stats 不可用，回退 chunk 估算（结果仅供参考）", sessionId = sessionId)
+            val ppTps = spec.ppSize.toDouble() * 1000.0 / ttft.coerceAtLeast(1L)
+            val tgMs = (totalMs - ttft).coerceAtLeast(1L)
+            RepResult(
+                ppTps = ppTps,
+                tgTps = fallbackTokens.toDouble() * 1000.0 / tgMs,
+                ttftMs = ttft,
+                totalTimeMs = totalMs,
+                peakMem = readPeakMemory(),
+                tokens = fallbackTokens,
+                nativeMeasured = false
+            )
+        } else {
+            RepResult(
+                error = "本次没有产生任何 token（model/back-end 未真正推理）",
+                ttftMs = ttft,
+                totalTimeMs = totalMs,
+                peakMem = readPeakMemory()
+            )
+        }
     }
 
-    /**
-     * 生成约 [approxTokens] 个 token 长度的 prompt 文本。
-     *
-     * 简化估算：英文约 4 字符 = 1 token；中文约 2-3 字符 = 1 token。这里用英文占位文本拼装，
-     * 每段单元约 12 个 token。后端的实际 token 数由 tokenizer 决定，可能与本估算有 5-15% 偏差，
-     * 但对"同 spec 跨后端对比"足够（误差均匀）。
-     */
+    private fun readNativeStats(): NativeStats? = runCatching {
+        val json = native?.llamaLastCompletionStatsJson().orEmpty()
+        if (json.isBlank()) return null
+        val o = JSONObject(json)
+        NativeStats(
+            promptTokens = o.optInt("prompt_tokens"),
+            reusedTokens = o.optInt("reused_tokens"),
+            prefillNew = o.optInt("prefill_new"),
+            prefillMs = o.optDouble("prefill_ms", 0.0),
+            prefillTps = o.optDouble("prefill_tps", 0.0),
+            genTokens = o.optInt("gen_tokens"),
+            decodeMs = o.optDouble("decode_ms", 0.0),
+            decodeTps = o.optDouble("decode_tps", 0.0),
+            stopReason = o.optString("stop_reason", ""),
+            backend = o.optString("backend", ""),
+            kv = o.optString("kv", ""),
+            fa = o.optBoolean("fa", false),
+            nUbatch = o.optInt("n_ubatch"),
+            nCtx = o.optInt("n_ctx"),
+            finishedMs = o.optLong("finished_ms")
+        )
+    }.getOrNull()
+
+    /** 单次推理超时：按 prompt / 生成规模给足预算，但绝不"半天没结果"。 */
+    private fun repTimeoutFor(spec: BenchmarkSpec): Long =
+        maxOf(30_000L, minOf(120_000L, spec.ppSize.toLong() / 50L * 1000L + spec.tgSize.toLong() * 800L))
+
     private fun generatePrompt(approxTokens: Int): String {
         val unit = "The quick brown fox jumps over the lazy dog. "
         val targetChars = (approxTokens * 4).coerceAtLeast(20)
         val sb = StringBuilder(targetChars + unit.length + 32)
         while (sb.length < targetChars) sb.append(unit)
-        // 关键: 末尾加续写引导句, 否则裸重复文本会让小模型立即输出 EOG
-        // (实测 LFM2.5-350M 对裸重复文本 EOG at i=0, tgTps=0, ppTps 爆表 64000)
+        // 末尾加续写引导句，避免裸重复文本让小模型立即输出 EOG
         sb.append("\nOnce upon a time, the fox")
         return sb.toString()
     }
 
-    /** 读当前进程峰值内存：JVM 堆使用 + native 堆分配（如 SDK 支持）。 */
     private fun readPeakMemory(): Long {
         peakMemoryProvider?.let { return it() }
         return defaultPeakMemoryBytes()
@@ -363,7 +394,6 @@ class BasicBenchmark(
         val rt = Runtime.getRuntime()
         val jvmUsed = rt.totalMemory() - rt.freeMemory()
         val nativeUsed = try {
-            // Debug.getNativeHeapAllocatedSize() 返回 native 堆已分配字节
             android.os.Debug.getNativeHeapAllocatedSize()
         } catch (_: Throwable) { 0L }
         return (jvmUsed + nativeUsed).coerceAtLeast(0L)
@@ -384,20 +414,41 @@ class BasicBenchmark(
     }
 
     private data class RepResult(
-        val ppTps: Double,
-        val tgTps: Double,
-        val ttftMs: Long,
-        val totalTimeMs: Long,
-        val peakMem: Long,
-        val tokens: Int = 0
+        val ppTps: Double = 0.0,
+        val tgTps: Double = 0.0,
+        val ttftMs: Long = 0L,
+        val totalTimeMs: Long = 0L,
+        val peakMem: Long = 0L,
+        val tokens: Int = 0,
+        val promptTokens: Int = 0,
+        val prefillNew: Int = 0,
+        val reusedTokens: Int = 0,
+        val prefillMs: Long = 0L,
+        val decodeMs: Long = 0L,
+        val nativeMeasured: Boolean = false,
+        val stopReason: String = "",
+        val effectiveBackend: String? = null,
+        val effectiveFa: Boolean? = null,
+        val effectiveKv: String? = null,
+        val ubatch: Int = 0,
+        val error: String? = null
     )
 
-    companion object {
-        /**
-         * 单次推理硬超时。native 层不发 done chunk 时 flow.collect 永久挂住，
-         * 靠外圈看门狗（分钟级）太远；这里给每次 rep 一个 60s 上限，
-         * 超过即记为失败 rep 并继续，保证整轮能落到终态而不是永远"测试中"。
-         */
-        private const val INFER_TIMEOUT_MS = 60_000L
-    }
+    private data class NativeStats(
+        val promptTokens: Int,
+        val reusedTokens: Int,
+        val prefillNew: Int,
+        val prefillMs: Double,
+        val prefillTps: Double,
+        val genTokens: Int,
+        val decodeMs: Double,
+        val decodeTps: Double,
+        val stopReason: String,
+        val backend: String,
+        val kv: String,
+        val fa: Boolean,
+        val nUbatch: Int,
+        val nCtx: Int,
+        val finishedMs: Long
+    )
 }

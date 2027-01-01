@@ -51,7 +51,19 @@ data class BenchmarkResult(
     val logFilePath: String?,
     val timestamp: Long = System.currentTimeMillis(),
     val failed: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /** 以下为 native 实测元数据（来自 llamaLastCompletionStatsJson，非估算）。 */
+    val promptTokens: Int = 0,
+    val prefillNewTokens: Int = 0,
+    val reusedTokens: Int = 0,
+    val prefillMs: Long = 0L,
+    val decodeTokens: Int = 0,
+    val decodeMs: Long = 0L,
+    val effectiveBackend: String? = null,
+    val effectiveFa: Boolean? = null,
+    val effectiveKv: String? = null,
+    val nUbatch: Int = 0,
+    val nativeMeasured: Boolean = false
 ) {
 
     companion object {

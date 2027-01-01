@@ -127,6 +127,28 @@ static std::atomic<int> g_max_gen_tokens{8192};
 static std::atomic<float> g_prefill_tps{0.0f};
 static std::string g_effective_moe_mode = "none";
 
+// 精确完成统计（基准测试专用）：全部来自 native 实际 token 数与计时，
+// 不依赖上层按文本 chunk 估算。每次 completion 结束时原子替换。
+struct CompletionStats {
+    size_t prompt_tokens = 0;
+    size_t reused_tokens = 0;
+    int prefill_new = 0;
+    double prefill_ms = 0.0;
+    float prefill_tps = 0.0f;
+    int gen_tokens = 0;
+    double decode_ms = 0.0;
+    float decode_tps = 0.0f;
+    std::string stop_reason = "none";
+    std::string backend = "unknown";
+    std::string kv = "unknown";
+    bool fa = false;
+    int n_ubatch = 0;
+    int n_ctx = 0;
+    int64_t finished_ms = 0;
+};
+static CompletionStats g_last_stats;
+static std::mutex g_stats_mtx;
+
 // 自建大核线程池（非 OpenMP）。g_tp_fns 通过已加载 CPU 后端 reg 的 get_proc_address 取得，
 // 避免 GGML_BACKEND_DL 模式下直接链接 MODULE 库里的符号。
 using TpNewFn = struct ggml_threadpool * (*)(struct ggml_threadpool_params *);
@@ -1441,7 +1463,9 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
     // 3. Prefill：按 n_ubatch 分块，显式 pos + 仅末 token 计算 logits（省掉全 prompt 词表 LM head 投影）
     std::string stop_reason = "stop";
     bool stopped = false;
-    const size_t chunk_size = (size_t)std::max(64, std::min(g_n_ubatch_cfg, 512));
+    // 上游 ggml-hexagon HMX/head-split FA 在 n_ubatch=1024 下 prefill 吞吐显著提升，
+    // 不应再硬钳在 512；上限交给 n_ubatch(<=n_batch<=n_ctx) 与 2048 保护。
+    const size_t chunk_size = (size_t)std::max(64, std::min(g_n_ubatch_cfg, 2048));
     const size_t total_prompt = tokens.size();
     const size_t reused_tokens = (size_t)n_past;
     const size_t eval_start = (size_t)n_past;
@@ -1595,6 +1619,32 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
     LOGI("completion summary: backend=%s prompt=%zu reused=%zu prefill_new=%d prefill_tps=%.1f gen=%d decode_tps=%.2f reason=%s moe=%s",
          g_backend_str.c_str(), total_prompt, reused_tokens, eval_tokens, prefill_tps,
          gen_count, decode_tps, stop_reason.c_str(), g_effective_moe_mode.c_str());
+
+    {
+        CompletionStats st;
+        st.prompt_tokens = total_prompt;
+        st.reused_tokens = reused_tokens;
+        st.prefill_new = eval_tokens;
+        st.prefill_ms = prefill_ms;
+        st.prefill_tps = prefill_tps;
+        st.gen_tokens = gen_count;
+        st.decode_ms = (gen_count > 0 && decode_tps > 0.0f)
+                       ? (gen_count * 1000.0 / decode_tps) : 0.0;
+        st.decode_tps = decode_tps;
+        st.stop_reason = stop_reason;
+        st.backend = g_backend_str;
+        st.fa = g_effective_fa.load();
+        st.n_ubatch = g_n_ubatch_cfg;
+        st.n_ctx = maxCtx;
+        st.finished_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        {
+            std::lock_guard<std::mutex> effLk(g_effective_mtx);
+            st.kv = g_effective_kv;
+        }
+        std::lock_guard<std::mutex> lk(g_stats_mtx);
+        g_last_stats = st;
+    }
     call_string_cb(env, stopCb, stop_reason);
 }
 
@@ -1739,6 +1789,54 @@ Java_com_aibox_infra_jni_NativeBridge_llamaEffectiveMoeMode(JNIEnv* env, jclass)
 extern "C" JNIEXPORT jfloat JNICALL
 Java_com_aibox_infra_jni_NativeBridge_llamaPrefillTokensPerSecond(JNIEnv*, jclass) {
     return (jfloat)g_prefill_tps.load();
+}
+
+/** 最近一次 completion 的精确统计（JSON），供基准测试读取真实 token 数/分项耗时。 */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaLastCompletionStatsJson(JNIEnv* env, jclass) {
+    CompletionStats s;
+    {
+        std::lock_guard<std::mutex> lk(g_stats_mtx);
+        s = g_last_stats;
+    }
+    auto esc = [](const std::string& in) -> std::string {
+        std::string out;
+        out.reserve(in.size() + 8);
+        for (char c : in) {
+            if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(c); }
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else out.push_back(c);
+        }
+        return out;
+    };
+    char buf[1024];
+    snprintf(buf, sizeof(buf),
+        "{\"prompt_tokens\":%zu,\"reused_tokens\":%zu,\"prefill_new\":%d,"
+        "\"prefill_ms\":%.3f,\"prefill_tps\":%.3f,\"gen_tokens\":%d,"
+        "\"decode_ms\":%.3f,\"decode_tps\":%.3f,\"stop_reason\":\"%s\","
+        "\"backend\":\"%s\",\"kv\":\"%s\",\"fa\":%s,\"n_ubatch\":%d,"
+        "\"n_ctx\":%d,\"finished_ms\":%lld}",
+        s.prompt_tokens, s.reused_tokens, s.prefill_new,
+        s.prefill_ms, (double)s.prefill_tps, s.gen_tokens,
+        s.decode_ms, (double)s.decode_tps, esc(s.stop_reason).c_str(),
+        esc(s.backend).c_str(), esc(s.kv).c_str(), s.fa ? "true" : "false",
+        s.n_ubatch, s.n_ctx, (long long)s.finished_ms);
+    return env->NewStringUTF(buf);
+}
+
+/** 清空 KV / recurrent 状态，用于基准测试每次 rep 的全量 prefill（禁用 LCP 复用污染）。 */
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaClearKv(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_ctx) {
+        llama_memory_t mem = llama_get_memory(g_ctx);
+        if (mem) llama_memory_clear(mem, true);
+        llama_perf_context_reset(g_ctx);
+    }
+    g_kv_tokens.clear();
+    g_ctx_used.store(0);
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -140,6 +140,10 @@ class NativeBridge {
     external fun llamaEffectiveMoeMode(): String
     external fun llamaTokensPerSecond(): Float
     external fun llamaPrefillTokensPerSecond(): Float
+    /** 最近一次 completion 的精确统计 JSON（真实 token 数与分项耗时，基准测试用）。 */
+    external fun llamaLastCompletionStatsJson(): String
+    /** 清空 KV / recurrent 状态，基准测试每次 rep 前调用以保证全量 prefill。 */
+    external fun llamaClearKv()
     external fun llamaSetMaxGenTokens(n: Int)
     external fun llamaContextUsed(): Int
     external fun llamaContextMax(): Int

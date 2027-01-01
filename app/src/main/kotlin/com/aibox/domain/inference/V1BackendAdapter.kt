@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -33,8 +34,17 @@ class V1BackendAdapter(
     private val supportedFeatures: Set<BackendFeature> = setOf(
         BackendFeature.STREAMING,
         BackendFeature.KV_CACHE_QUANTIZATION
-    )
+    ),
+    private val settingsRepository: SettingsRepository? = null
 ) : InferenceBackendV2 {
+
+    /** 最近一次 streamInfer 的错误；基准测试用它给出明确失败原因，而不是返回 0.00 伪结果。 */
+    @Volatile private var lastStreamError: String? = null
+    fun consumeLastStreamError(): String? = lastStreamError?.also { lastStreamError = null }
+
+    /** 最近一次 native completion 的 stopReason（decode_failed / interrupted / stop 等）。 */
+    @Volatile private var lastStopReason: String? = null
+    fun consumeLastStopReason(): String? = lastStopReason?.also { lastStopReason = null }
 
     override fun getName(): String = backend.type.id
 
@@ -72,15 +82,23 @@ class V1BackendAdapter(
 
     override fun loadModel(modelPath: String, config: InferenceConfigV2): Outcome<LoadedModel> {
         return try {
-            // V2 InferenceConfigV2 → V1 InferenceConfig
-            // 注意 V1 InferenceConfig 字段名:cpuThreads / physicalBatch / kvQuant(无 flashAttn)
-            val v1Config = InferenceConfig(
+            // 基准测试必须使用与聊天页完全一致的生效配置（FA / nGpuLayers / htpPowerMode /
+            // npuSessionMode / moePolicy / batch 等）。旧实现从 V2 零星字段重建 V1 config，
+            // 丢了 flashAttention=true 等字段，导致 NPU 跑基准时 FA 被默认关掉、数字偏低。
+            val repo = settingsRepository ?: runCatching {
+                com.aibox.AIBoxApp.instance.container.settingsRepository
+            }.getOrNull()
+            val base = (if (repo == null) null else kotlinx.coroutines.runBlocking {
+                repo.config.firstOrNull()
+            }) ?: InferenceConfig()
+            val v1Config = base.copy(
                 contextLength = config.contextLength,
-                cpuThreads = config.threads ?: 0,  // 0 = 让 V1 自动决定
-                physicalBatch = config.batchSize,
+                cpuThreads = config.threads ?: base.cpuThreads,
+                physicalBatch = if (config.batchSize > 0) config.batchSize else base.physicalBatch,
+                batch = if (config.batchSize > 0) (config.batchSize * 4).coerceAtLeast(base.batch) else base.batch,
                 kvQuant = config.kvQuant.name.lowercase(),
-                forceFlashAttention = config.optimizations.forceFlashAttention
-                // V1 无 flashAttn 字段,优化通过 OptimizationFlags 传入
+                flashAttention = true,
+                forceFlashAttention = base.forceFlashAttention || config.optimizations.forceFlashAttention
             )
             val success = kotlinx.coroutines.runBlocking { backend.load(modelPath, v1Config) }
             if (!success) {
@@ -132,26 +150,24 @@ class V1BackendAdapter(
         request: InferenceRequest,
         loadedModel: LoadedModel
     ): Flow<InferenceResult.StreamChunk> = callbackFlow {
+        lastStreamError = null
+        lastStopReason = null
         if (request.taskType != TaskType.TEXT_GENERATION) {
-            trySend(
-                InferenceResult.StreamChunk(
-                    ModalityOutput.Text("[error] V1 adapter only supports TEXT_GENERATION"),
-                    done = true
-                )
-            )
+            lastStreamError = "V1 adapter only supports TEXT_GENERATION"
+            trySend(InferenceResult.StreamChunk(ModalityOutput.Text(""), done = true))
             close()
             return@callbackFlow
         }
         val textInput = request.inputs.filterIsInstance<ModalityInput.Text>().firstOrNull()
         if (textInput == null) {
-            trySend(InferenceResult.StreamChunk(ModalityOutput.Text("[error] Missing text input"), done = true))
+            lastStreamError = "Missing text input"
+            trySend(InferenceResult.StreamChunk(ModalityOutput.Text(""), done = true))
             close()
             return@callbackFlow
         }
 
         // 真正把 token 转成 chunk 推给收集方。
-        // 之前这里 onToken 是空的、成功路径也不 emit，导致基准测试永远数到 0 个 token，
-        // PP/TG 全显示 0.00（看起来像测速完成，实际什么都没测）。
+        // 错误文本不再作为普通 token 发出（否则会被基准测试计入 TG 吞吐）。
         val completed = AtomicBoolean(false)
         val job = launch(Dispatchers.IO) {
             try {
@@ -167,19 +183,16 @@ class V1BackendAdapter(
                             )
                         }
                     },
-                    onStopReason = { /* 终态在 completion 返回后统一发 done */ }
+                    onStopReason = { reason -> lastStopReason = reason }
                 )
                 completed.set(true)
                 trySend(InferenceResult.StreamChunk(ModalityOutput.Text(""), done = true))
                 close()
             } catch (t: Throwable) {
-                LogSystem.error(TAG, "V1 adapter streamInfer failed: ${t.message}", t)
-                trySend(
-                    InferenceResult.StreamChunk(
-                        ModalityOutput.Text("[error] ${t.message ?: t.javaClass.simpleName}"),
-                        done = true
-                    )
-                )
+                val msg = t.message ?: t.javaClass.simpleName
+                lastStreamError = msg
+                LogSystem.error(TAG, "V1 adapter streamInfer failed: $msg", t)
+                trySend(InferenceResult.StreamChunk(ModalityOutput.Text(""), done = true))
                 close()
             }
         }

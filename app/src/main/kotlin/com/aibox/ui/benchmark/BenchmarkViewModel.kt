@@ -290,9 +290,11 @@ class BenchmarkViewModel : ViewModel() {
                     )
                 }
 
+                val failedReason = results.firstOrNull { it.failed }?.errorMessage
                 _ui.value = _ui.value.copy(
                     latestResults = results.toList(),
-                    infoMessage = "完成：${results.size} 项（${results.count { !it.failed }} 成功，${results.count { it.failed }} 失败）"
+                    infoMessage = "完成：${results.size} 项（${results.count { !it.failed }} 成功，${results.count { it.failed }} 失败）",
+                    errorMessage = failedReason
                 )
             } catch (t: CancellationException) {
                 // 用户停止或看门狗取消：状态由 stop() 统一收尾，这里不覆盖为错误
@@ -307,9 +309,10 @@ class BenchmarkViewModel : ViewModel() {
             }
         }
         runJob = job
-        // 外圈看门狗只做最后兜底：单次推理内层已有 60s 硬超时（BasicBenchmark），
-        // 这里按后端数给"每后端 70s"的上限，最少 90s。不再 3 分钟起步，短测挂住也能较快落终态。
-        val budgetMs = maxOf(90_000L, backendNames.size * 70_000L)
+        // 外圈看门狗只做最后兜底：BasicBenchmark 每次 rep 已有按负载计算的独立超时。
+        // 预算按「加载 + (warmup+rep) × 单次上限」估算，避免误杀合理测试，也不再无限等待。
+        val perRepCap = maxOf(30_000L, minOf(120_000L, pp.toLong() / 50L * 1000L + tg.toLong() * 800L))
+        val budgetMs = maxOf(120_000L, backendNames.size * (30_000L + (warmup + reps) * perRepCap))
         startWatchdog(job, budgetMs)
     }
 
