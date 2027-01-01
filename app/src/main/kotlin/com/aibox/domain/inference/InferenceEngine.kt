@@ -246,7 +246,7 @@ class InferenceEngine(
                 // 视觉组件（mmproj）：模型加载成功后同目录自动挂载；视觉编码走 Vulkan，失败由 native 回退 CPU。
                 // QNN AOT 包不走 llama/mtmd，跳过。
                 if (loadedType != BackendType.QNN) {
-                    val mm = runCatching { MmprojStore.findForModel(appContext, modelPath) }.getOrNull()
+                    val mm = runCatching { MmprojStore.resolveForModel(appContext, modelPath) }.getOrNull()
                     if (mm != null) {
                         val ok = runCatching { nativeBridge.mmprojLoad(mm.absolutePath, true) }.getOrDefault(false)
                         val vision = runCatching { nativeBridge.mmprojSupportsVision() }.getOrDefault(false)

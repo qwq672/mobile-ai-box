@@ -50,7 +50,9 @@ class ModelsViewModel : ViewModel() {
         val activeId: Long? = null,
         val loading: Boolean = false,
         val error: String? = null,
-        val importing: Boolean = false
+        val importing: Boolean = false,
+        /** 检测到配套 mmproj 的本地模型：modelId -> 视觉组件字节数（仅作提示，不代表已加载） */
+        val visionCompanions: Map<Long, Long> = emptyMap()
     )
 
     private val _ui = MutableStateFlow(UiState())
@@ -63,7 +65,14 @@ class ModelsViewModel : ViewModel() {
                 val visible = list.filterNot { m ->
                     com.aibox.domain.inference.MmprojStore.looksLikeMmproj(File(m.filePath).name)
                 }
-                _ui.value = _ui.value.copy(models = visible)
+                val companions = withContext(Dispatchers.IO) {
+                    visible.mapNotNull { m ->
+                        com.aibox.domain.inference.MmprojStore
+                            .findForModel(AIBoxApp.instance, m.filePath)
+                            ?.let { m.id to it.length() }
+                    }.toMap()
+                }
+                _ui.value = _ui.value.copy(models = visible, visionCompanions = companions)
             }
         }
         viewModelScope.launch {

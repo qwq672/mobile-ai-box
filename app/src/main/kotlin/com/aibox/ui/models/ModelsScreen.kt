@@ -391,7 +391,10 @@ fun ModelsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        listOfNotNull(m.params, m.quant, formatSize(m.sizeMb)).joinToString(" · "),
+                                        buildString {
+                                            append(listOfNotNull(m.params, m.quant, formatSize(m.sizeMb)).joinToString(" · "))
+                                            if (ui.visionCompanions.containsKey(m.id)) append(" · 附带视觉组件")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -405,6 +408,11 @@ fun ModelsScreen(
                             title = m.name,
                             subtitle = buildString {
                                 append(listOfNotNull(m.params, m.quant, formatSize(m.sizeMb)).joinToString(" · "))
+                                ui.visionCompanions[m.id]?.let { bytes ->
+                                    append(" · 附带视觉组件 ")
+                                    append(formatSize(bytes / (1024L * 1024L)))
+                                    append("（GPU 编码）")
+                                }
                             },
                             icon = com.aibox.ui.components.ModelFunctionIcons.local((m.arch ?: "") + " " + m.name),
                             isActive = active,

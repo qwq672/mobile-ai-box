@@ -1332,6 +1332,10 @@ Java_com_aibox_infra_jni_NativeBridge_mmprojLoad(JNIEnv* env, jclass, jstring jp
         p.n_threads = 4;
         p.use_gpu = false;
         p.device = nullptr;
+        // 动态分辨率 VLM 一张高分辨率截图可能切出数千 vision token，
+        // 端侧会造成几十秒等待与 KV 暴涨；限制默认上限，清晰度/耗时由该值平衡。
+        p.image_max_tokens = 1536;
+        p.batch_max_tokens = 1024;
         if (prefer_gpu) {
 #if defined(POCKET_VULKAN)
             if (!device_present("Vulkan")) load_backend_lib("vulkan");

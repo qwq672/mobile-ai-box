@@ -3,13 +3,15 @@ package com.aibox.domain.inference
 import android.content.Context
 import com.aibox.util.log.LogSystem
 import java.io.File
+import java.security.MessageDigest
 
 /**
- * mmproj（多模态视觉组件 / 投影器）的识别与查找。
+ * mmproj（多模态视觉组件 / 投影器）的识别、查找与共享去重。
  *
  * 约定：主模型 GGUF 同目录下放置 `mmproj*.gguf`（文件名含 mmproj，大小写不敏感）。
- * 目前只做「同目录查找 + 就绪探测」；跨模型共享去重（files/mmproj/<sha256>.gguf）留待
- * 模型管理改造时接入，这里先保证不会把 mmproj 误当成可加载的 LLM 显示在模型列表里。
+ * 加载时按内容 SHA-256 在 `files/mmproj/<sha>.gguf` 建立共享硬链接：
+ * 同一份 mmproj 被多个量化版本/重复导入引用时只占一份空间。
+ * 同时保证 mmproj 不会误当成可加载的 LLM 出现在模型列表里。
  */
 object MmprojStore {
 
@@ -39,5 +41,42 @@ object MmprojStore {
             "mmproj 匹配: model=${model.name} -> ${matched?.name} (${matched?.length()?.div(1024 * 1024) ?: 0}MB)"
         )
         return matched
+    }
+
+    /**
+     * 返回实际用于加载的 mmproj 路径：命中内容寻址共享缓存时直接复用，
+     * 否则尝试在 `files/mmproj/<sha>.gguf` 建硬链接；不支持硬链接时退回原文件。
+     * 仅在模型加载时调用一次，避免 UI 重组期反复算 hash。
+     */
+    fun resolveForModel(context: Context?, modelPath: String): File? {
+        val source = findForModel(context, modelPath) ?: return null
+        val ctx = context ?: return source
+        val hash = runCatching { sha256Prefix(source) }.getOrNull() ?: return source
+        val dir = File(ctx.filesDir, "mmproj").apply { mkdirs() }
+        val target = File(dir, "$hash.gguf")
+        if (target.exists() && target.length() == source.length()) {
+            LogSystem.info("aibox.vision", "mmproj 复用共享缓存: ${source.name} -> ${target.name}")
+            return target
+        }
+        runCatching {
+            java.nio.file.Files.createLink(target.toPath(), source.toPath())
+            LogSystem.info("aibox.vision", "mmproj 建立共享硬链接: ${source.name} -> ${target.name}")
+        }.onFailure {
+            LogSystem.warn("aibox.vision", "mmproj 共享链接不可用，使用原路径: ${it.message}")
+        }
+        return if (target.exists()) target else source
+    }
+
+    private fun sha256Prefix(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(1 shl 20)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(24)
     }
 }
