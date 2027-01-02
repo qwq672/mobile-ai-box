@@ -37,6 +37,15 @@ object MotionSpec {
     const val emphasisMs = 320
     /** 抽屉/大容器 300ms（Emil：modals/drawers 200–500ms）。 */
     const val drawerMs = 300
+    /** 卡片/区块入场 340ms（只入一次、终点即终态）。 */
+    const val revealMs = 340
+    /** 错峰入场步进 44ms，最多 6 步（见 EnterReveal）。 */
+    const val staggerStepMs = 44
+    const val maxStaggerSteps = 6
+    /** 开关/滑块轨道颜色与圆钮位移 220ms。 */
+    const val switchMs = 220
+    /** 不确定进度的呼吸脉冲 900ms。 */
+    const val breathMs = 900
     /** 兼容旧引用。 */
     const val longMs = 360
 

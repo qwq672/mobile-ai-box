@@ -1,5 +1,7 @@
 package com.aibox.ui.models
 
+import com.aibox.ui.components.AIBoxLinearProgress
+import com.aibox.ui.components.EnterReveal
 import com.aibox.ui.ds.DsTopBar
 
 import android.net.Uri
@@ -260,29 +262,34 @@ fun ModelsScreen(
             // ===== 顶部进度条（导入 / 加载时） =====
             if (ui.importing || ui.loading) {
                 item(key = "top_progress") {
+                    EnterReveal(index = 0) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        AIBoxLinearProgress(progress = null, modifier = Modifier.fillMaxWidth())
                         Text(
                             if (ui.importing) "正在导入…" else "正在加载模型…",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    }
                 }
             }
 
             // ===== Section 0: 云端 LLM（按供应商分组，Provider 化）=====
             item(key = "header_cloud") {
+                EnterReveal(index = 1) {
                 SectionHeader(
                     icon = Icons.Outlined.Cloud,
                     title = "云端 LLM",
                     count = ui.cloudModels.filter { !it.isImage }.map { it.displayProviderName }.distinct().size
                 )
+                }
             }
             val llmByProvider = ui.cloudModels.filter { !it.isImage }
                 .groupBy { it.displayProviderName }
             if (llmByProvider.isEmpty()) {
                 item(key = "empty_cloud") {
+                    EnterReveal(index = 2) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
@@ -307,6 +314,7 @@ fun ModelsScreen(
                             }
                         }
                     }
+                    }
                 }
             } else {
                 // 一个供应商一张卡（模型页共识 §2/§3）：
@@ -314,6 +322,7 @@ fun ModelsScreen(
                 // 不再把每个模型平铺成一张卡——那会把 DeepSeek 的 flash / pro 拆成两行，
                 // 既和供应商概念重复，也让列表变长、卡片看起来"各玩各的"。
                 items(items = llmByProvider.toList(), key = { "provider_${it.first}" }) { (providerName, profiles) ->
+                    EnterReveal(index = 1) {
                     CloudProviderCard(
                         providerName = providerName,
                         profiles = profiles,
@@ -326,6 +335,7 @@ fun ModelsScreen(
                         onEdit = { profiles.firstOrNull()?.let { onEditCloudModel(it.id) } },
                         onDelete = { cloudDeleteGroup = providerName to profiles }
                     )
+                    }
                 }
             }
 
@@ -334,21 +344,23 @@ fun ModelsScreen(
 
             // ===== QNN (HTP AOT) 运行时与模型包面板 =====
             item(key = "qnn_panel") {
-                QnnPanelCard(vm = vm)
+                EnterReveal(index = 2) { QnnPanelCard(vm = vm) }
             }
 
             // ===== Section 1: 本地 LLM（已下载模型）=====
             item(key = "header_local") {
+                EnterReveal(index = 3) {
                 SectionHeader(
                     icon = Icons.Outlined.Memory,
                     title = "本地 LLM · 已下载",
                     count = ui.models.size
                 )
+                }
             }
 
             if (ui.models.isEmpty() && !ui.importing) {
                 item(key = "empty_local") {
-                    EmptyDownloadedState(onImport = launchImport)
+                    EnterReveal(index = 3) { EmptyDownloadedState(onImport = launchImport) }
                 }
             } else {
                 items(items = ui.models, key = { it.id }) { m ->
@@ -440,11 +452,13 @@ fun ModelsScreen(
 
             // ===== Section 2: 推荐一键下载 =====
             item(key = "header_prefab") {
+                EnterReveal(index = 4) {
                 SectionHeader(
                     icon = Icons.Outlined.Verified,
                     title = "推荐一键下载",
                     count = dl.prefabs.size
                 )
+                }
             }
 
             items(items = dl.prefabs, key = { it.file }) { p ->
@@ -470,6 +484,7 @@ fun ModelsScreen(
             }
 
             item(key = "dl_settings") {
+                EnterReveal(index = 5) {
                 DownloadSourceCard(
                     sources = dlUi.sources,
                     currentSourceId = dlUi.currentSourceId,
@@ -479,9 +494,11 @@ fun ModelsScreen(
                         scope.launch { settingsRepo.setHfMirrorFallback(on) }
                     }
                 )
+                }
             }
 
             item(key = "network_download") {
+                EnterReveal(index = 6) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -518,6 +535,7 @@ fun ModelsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                }
                 }
             }
 
@@ -1117,14 +1135,10 @@ internal fun RemoteFileRow(file: RemoteGgufFile, progress: Int, onDownload: () -
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LinearProgressIndicator(
-                            progress = { progress / 100f },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(6.dp)
-                                .clip(MaterialTheme.shapes.small),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        AIBoxLinearProgress(
+                            progress = progress / 100f,
+                            modifier = Modifier.weight(1f),
+                            height = 6.dp
                         )
                         Spacer(Modifier.size(10.dp))
                         Text(

@@ -1,6 +1,10 @@
 package com.aibox.ui.tool
 
+import com.aibox.ui.theme.TypeScale
+
 import com.aibox.ui.ds.DsTopBar
+import com.aibox.ui.components.AIBoxTextField
+import com.aibox.ui.components.EnterReveal
 import com.aibox.ui.theme.squircleShape
 
 import android.Manifest
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -166,7 +171,7 @@ fun ToolSettingsScreen(
                     Text(
                         "工具",
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = 19.sp,
+                        fontSize = TypeScale.headline,
                         fontWeight = FontWeight.SemiBold
                     )
                 },
@@ -187,14 +192,17 @@ fun ToolSettingsScreen(
         ) {
             // 1. 作用域分段选择器
             item(key = "scope_segment") {
+                EnterReveal(index = 0) {
                 ScopeSegmented(
                     selected = scope,
                     onSelect = { vm.setScope(it) }
                 )
+                }
             }
 
             // 2. 作用域状态与说明行
             item(key = "scope_status") {
+                EnterReveal(index = 1) {
                 Column {
                     val effectiveCount = tools.count { it.id in effectiveIds }
                     when (scope) {
@@ -202,7 +210,7 @@ fun ToolSettingsScreen(
                             Text(
                                 text = "已启用 $effectiveCount / ${tools.size} 个工具 · 作为未单独定制模型的默认配置",
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 12.sp,
+                                fontSize = TypeScale.caption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (scopeState.cloudOverride != null || scopeState.localOverride != null) {
@@ -220,16 +228,16 @@ fun ToolSettingsScreen(
                                     Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                         Text(
                                             "注意：$which 当前使用独立工具列表，在「共用」页改动开关不会直接同步给它们。",
-                                            fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 17.sp,
+                                            fontFamily = FontFamily.SansSerif, fontSize = TypeScale.caption, lineHeight = 17.sp,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Row(Modifier.padding(top = 4.dp)) {
                                             TextButton(onClick = { vm.syncSharedToOverrides() }) {
-                                                Text("把共用开关同步过去", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                                                Text("把共用开关同步过去", fontFamily = FontFamily.SansSerif, fontSize = TypeScale.caption)
                                             }
                                             Spacer(Modifier.width(8.dp))
                                             TextButton(onClick = { vm.resetAllOverrides() }) {
-                                                Text("全部恢复跟随共用", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                                                Text("全部恢复跟随共用", fontFamily = FontFamily.SansSerif, fontSize = TypeScale.caption)
                                             }
                                         }
                                     }
@@ -245,7 +253,7 @@ fun ToolSettingsScreen(
                                     "已单独定制（启用 $effectiveCount / ${tools.size} 项）"
                                 else "当前跟随共用设置",
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 12.5.sp,
+                                fontSize = TypeScale.caption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
@@ -253,7 +261,7 @@ fun ToolSettingsScreen(
                                 Text(
                                     text = "恢复跟随共用",
                                     fontFamily = FontFamily.SansSerif,
-                                    fontSize = 12.5.sp,
+                                    fontSize = TypeScale.caption,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .clickable { confirmResetScope = scope }
@@ -263,7 +271,7 @@ fun ToolSettingsScreen(
                                 Text(
                                     text = "单独定制",
                                     fontFamily = FontFamily.SansSerif,
-                                    fontSize = 12.5.sp,
+                                    fontSize = TypeScale.caption,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .clickable { vm.customizeScope(scope) }
@@ -278,37 +286,25 @@ fun ToolSettingsScreen(
                         Text(
                             text = "本地模型通过提示词模拟工具调用，建议控制在 5~8 个常用工具内，过多会占用上下文并降低准确率。",
                             fontFamily = FontFamily.SansSerif,
-                            fontSize = 12.sp,
+                            fontSize = TypeScale.caption,
                             lineHeight = 17.sp,
                             color = if (effectiveIds.size > 10) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+                }
             }
 
             // 3. 搜索框
             item(key = "search_field") {
-                OutlinedTextField(
+                EnterReveal(index = 2) {
+                AIBoxTextField(
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = {
-                        Text(
-                            "搜索工具名称或功能",
-                            fontFamily = FontFamily.SansSerif,
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Outlined.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    },
+                    placeholder = "搜索工具名称或功能",
+                    leadingIcon = Icons.Outlined.Search,
                     trailingIcon = {
                         IconButton(onClick = { showInfo = true }) {
                             Icon(
@@ -320,14 +316,9 @@ fun ToolSettingsScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        focusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
+                    textStyle = MaterialTheme.typography.bodyMedium
                 )
+                }
             }
 
             // 4. 分组开关列表
@@ -336,13 +327,14 @@ fun ToolSettingsScreen(
                     Text(
                         text = if (query.isBlank()) "暂无已注册的工具" else "没有匹配「$query」的工具",
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = 13.sp,
+                        fontSize = TypeScale.label,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 6.dp, top = 8.dp)
                     )
                 }
             }
-            items(groups, key = { "group_${it.key}" }) { group ->
+            itemsIndexed(groups, key = { _, it -> "group_${it.key}" }) { gi, group ->
+                EnterReveal(index = 3 + gi.coerceAtMost(3)) {
                 Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -353,7 +345,7 @@ fun ToolSettingsScreen(
                         Text(
                             text = group.title,
                             fontFamily = FontFamily.SansSerif,
-                            fontSize = 13.sp,
+                            fontSize = TypeScale.label,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -361,7 +353,7 @@ fun ToolSettingsScreen(
                         Text(
                             text = "${group.tools.count { it.id in effectiveIds }} / ${group.tools.size}",
                             fontFamily = FontFamily.SansSerif,
-                            fontSize = 11.5.sp,
+                            fontSize = TypeScale.caption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         )
                     }
@@ -395,14 +387,14 @@ fun ToolSettingsScreen(
                                         Text(
                                             "GitHub 读写工具",
                                             fontFamily = FontFamily.SansSerif,
-                                            fontSize = 14.sp,
+                                            fontSize = TypeScale.body,
                                             fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             "已启用 ${group.tools.count { it.id in effectiveIds }} 项 · 展开可逐项开关",
                                             fontFamily = FontFamily.SansSerif,
-                                            fontSize = 11.5.sp,
+                                            fontSize = TypeScale.caption,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -454,7 +446,7 @@ fun ToolSettingsScreen(
                                         Text(
                                             "收起 GitHub 工具",
                                             fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp,
+                                            fontSize = TypeScale.caption,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Icon(
@@ -468,6 +460,7 @@ fun ToolSettingsScreen(
                             }
                         }
                     }
+                }
                 }
             }
 
@@ -492,7 +485,7 @@ fun ToolSettingsScreen(
                 Text(
                     text = tool.description,
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = 13.5.sp,
+                    fontSize = TypeScale.body,
                     lineHeight = 20.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -570,14 +563,14 @@ fun ToolSettingsScreen(
                             "模型可调用的参数",
                             fontFamily = FontFamily.SansSerif,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp,
+                            fontSize = TypeScale.label,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         params.forEach { p ->
                             Text(
                                 "· ${p.name}（${p.type.name.lowercase()}）：${p.description}",
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 11.5.sp,
+                                fontSize = TypeScale.caption,
                                 lineHeight = 16.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -588,7 +581,7 @@ fun ToolSettingsScreen(
                 Text(
                     "ID: ${tool.id}  ·  版本 ${tool.version}  ·  ${tool.author}",
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = 11.sp,
+                    fontSize = TypeScale.meta,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )
             }
@@ -608,7 +601,7 @@ fun ToolSettingsScreen(
                 Text(
                     "「${scopeLabel(targetScope)}」当前的独立开关选择将被清除，之后与「共用」保持一致。",
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = 14.sp
+                    fontSize = TypeScale.body
                 )
             },
             confirmButton = {
@@ -653,13 +646,13 @@ private fun InfoLine(title: String, body: String) {
             title,
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 13.5.sp,
+            fontSize = TypeScale.body,
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
             body,
             fontFamily = FontFamily.SansSerif,
-            fontSize = 13.sp,
+            fontSize = TypeScale.label,
             lineHeight = 19.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -696,7 +689,7 @@ private fun ScopeSegmented(
                     Text(
                         text = label,
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = 13.5.sp,
+                        fontSize = TypeScale.body,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (active) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurfaceVariant
@@ -722,7 +715,7 @@ private fun SheetToggleRow(
             Text(
                 title,
                 fontFamily = FontFamily.SansSerif,
-                fontSize = 14.sp,
+                fontSize = TypeScale.body,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -731,7 +724,7 @@ private fun SheetToggleRow(
                 Text(
                     subtitle,
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = 12.sp,
+                    fontSize = TypeScale.caption,
                     lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -833,7 +826,7 @@ private fun ToolSwitchRow(
             Text(
                 text = tool.displayName,
                 fontFamily = FontFamily.SansSerif,
-                fontSize = 14.sp,
+                fontSize = TypeScale.body,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -842,7 +835,7 @@ private fun ToolSwitchRow(
             Text(
                 text = tool.description,
                 fontFamily = FontFamily.SansSerif,
-                fontSize = 11.5.sp,
+                fontSize = TypeScale.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -853,7 +846,7 @@ private fun ToolSwitchRow(
             Text(
                 text = statusText,
                 fontFamily = FontFamily.SansSerif,
-                fontSize = 11.5.sp,
+                fontSize = TypeScale.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -874,7 +867,7 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
             text = "工具选项",
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 13.5.sp,
+            fontSize = TypeScale.body,
             color = MaterialTheme.colorScheme.onSurface
         )
         tool.options.forEach { spec ->
@@ -885,7 +878,7 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                         Text(
                             spec.title,
                             fontFamily = FontFamily.SansSerif,
-                            fontSize = 13.sp,
+                            fontSize = TypeScale.label,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Row(
@@ -921,7 +914,7 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                                         Text(
                                             choice.label,
                                             fontFamily = FontFamily.SansSerif,
-                                            fontSize = 12.sp
+                                            fontSize = TypeScale.caption
                                         )
                                     }
                                 )
@@ -931,7 +924,7 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                             Text(
                                 spec.description,
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 11.5.sp,
+                                fontSize = TypeScale.caption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -944,14 +937,14 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                             Text(
                                 spec.title,
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 13.sp,
+                                fontSize = TypeScale.label,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
                                 "$current",
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 12.sp,
+                                fontSize = TypeScale.caption,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -965,7 +958,7 @@ private fun ToolOptionsBlock(tool: Tool, vm: ToolSettingsViewModel) {
                             Text(
                                 spec.description,
                                 fontFamily = FontFamily.SansSerif,
-                                fontSize = 11.5.sp,
+                                fontSize = TypeScale.caption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -1022,14 +1015,14 @@ private fun LocationPermissionRow() {
             Text(
                 "定位权限",
                 fontFamily = FontFamily.SansSerif,
-                fontSize = 13.5.sp,
+                fontSize = TypeScale.body,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 if (hasPermission) "已授权。精确位置选项需要「精确」权限。"
                 else "未授权，GPS 工具无法工作。仅在你使用定位时才会上报坐标。",
                 fontFamily = FontFamily.SansSerif,
-                fontSize = 12.sp,
+                fontSize = TypeScale.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

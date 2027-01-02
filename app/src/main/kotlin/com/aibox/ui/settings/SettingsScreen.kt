@@ -283,7 +283,7 @@ fun SettingsScreen(
                 SectionHeader(title = "对话与仪器")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = com.aibox.ui.theme.DesignTokens.shapeCard,
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
@@ -356,7 +356,7 @@ fun SettingsScreen(
             /* ============== 外观（二级页=内联控件） ============== */
             if (subPage == 1) {
                 item(key = "sec_appearance") {
-                    Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         // 01 配色方案：四档互斥单选，替代旧「动态取色 + 中性配色 + 主色」三键互斥短路
                         Column {
                             DsSectionLabel("配色方案", "01")
@@ -679,7 +679,7 @@ fun SettingsScreen(
                 SectionHeader(title = "数据与权限")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = com.aibox.ui.theme.DesignTokens.shapeCard,
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
@@ -708,7 +708,7 @@ fun SettingsScreen(
                 SectionHeader(title = "系统与开发者")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = com.aibox.ui.theme.DesignTokens.shapeCard,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -885,11 +885,11 @@ fun SettingsScreen(
                                 "后端可用",
                                 buildString {
                                     append("Vulkan ")
-                                    append(if (ui.vulkanAvailable) "✓" else "✗")
+                                    append(if (ui.vulkanAvailable) "支持" else "不支持")
                                     append(" · NPU ")
-                                    append(if (ui.npuAvailable) "✓" else "✗")
+                                    append(if (ui.npuAvailable) "支持" else "不支持")
                                     append(" · OpenCL ")
-                                    append(if (ui.openclAvailable) "✓" else "✗")
+                                    append(if (ui.openclAvailable) "支持" else "不支持")
                                 }
                             )
                             HorizontalDivider()
@@ -1084,7 +1084,7 @@ fun SettingsScreen(
                 SectionHeader(icon = com.aibox.ui.components.AIBoxIcons.Sliders, title = "文本选择菜单")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = com.aibox.ui.theme.DesignTokens.shapeCard,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -1112,7 +1112,7 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = com.aibox.ui.theme.DesignTokens.shapeCard,
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),

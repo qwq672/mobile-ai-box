@@ -97,7 +97,7 @@ class ToolInvocationViewModel(
             invocationId = "cloud-${System.currentTimeMillis()}",
             toolId = toolId,
             toolDisplayName = tool?.displayName ?: toolId,
-            toolIcon = tool?.icon ?: "🔧",
+            toolIcon = tool?.icon ?: "",
             params = params
         )
     }

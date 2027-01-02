@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -80,10 +81,12 @@ fun ToolConfirmDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
                 ) {
-                    Text(
-                        text = pending.toolIcon,
-                        style = Type.titleMedium
-                    )
+                    if (pending.toolIcon.isNotBlank()) {
+                        Text(
+                            text = pending.toolIcon,
+                            style = Type.titleMedium
+                        )
+                    }
                     Text(
                         text = pending.toolDisplayName,
                         style = Type.titleSmall,
@@ -146,9 +149,11 @@ fun ToolConfirmDialog(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)
                 ) {
-                    Text(
-                        text = "⚠️",
-                        style = Type.bodySmall
+                    Icon(
+                        Icons.Outlined.Warning,
+                        contentDescription = null,
+                        tint = Colors.error,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "此工具可能影响设备状态或数据,请确认。",

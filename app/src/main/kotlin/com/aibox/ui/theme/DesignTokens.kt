@@ -10,7 +10,9 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * AIBox 宿主唯一的 Design Token 资产。
@@ -104,6 +106,11 @@ object DesignTokens {
     val radiusCard: Dp = 18.dp
     val shapeCard: androidx.compose.ui.graphics.Shape =
         SquircleShape(radiusCard, squircleExponentFor(radiusCard, 1f))
+    /** v2 规范 5 档阶梯的语义别名：chip 10 / 控件·输入 14 / 分组卡 18 / 弹层 24 / 胶囊 999。 */
+    val radiusChip: Dp = 10.dp
+    val radiusButton: Dp = 14.dp
+    val radiusInput: Dp = 14.dp
+    val radiusGroup: Dp = radiusCard
 
     // ---------- 缓动函数 ----------
     /** Material 标准缓动。多数场景默认使用。 */
@@ -245,4 +252,30 @@ object Type {
         @Composable @ReadOnlyComposable get() = MaterialTheme.typography.labelMedium
     val labelSmall: TextStyle
         @Composable @ReadOnlyComposable get() = MaterialTheme.typography.labelSmall
+}
+
+/**
+ * v2 字阶（9 档）：页面层禁止再写 `fontSize = 13.5.sp` 这类即兴值。
+ * 详见 docs/UI_DESIGN_SYSTEM.md §3；层级靠 weight / color / 间距区分，而不是靠 0.5sp 的漂移。
+ */
+object TypeScale {
+    /** 11sp｜仪表注脚、角标 */
+    val meta: TextUnit = 11.sp
+    /** 12sp｜辅助说明、分区小标题 */
+    val caption: TextUnit = 12.sp
+    /** 13sp｜行副标题、标签 */
+    val label: TextUnit = 13.sp
+    /** 14sp｜正文、列表行标题 */
+    val body: TextUnit = 14.sp
+    /** 15sp｜强调行标题、主按钮文案 */
+    val bodyLarge: TextUnit = 15.sp
+    /** 16sp｜卡片标题 */
+    val title: TextUnit = 16.sp
+    /** 18sp｜页面 / 弹层标题 */
+    val titleLarge: TextUnit = 18.sp
+    /** 20sp｜一级页大标题 */
+    val headline: TextUnit = 20.sp
+    /** 24sp｜刊头、空态主视觉（hero 可到 32sp） */
+    val display: TextUnit = 24.sp
+    val hero: TextUnit = 32.sp
 }

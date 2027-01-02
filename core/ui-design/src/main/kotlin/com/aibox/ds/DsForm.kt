@@ -1,7 +1,9 @@
 package com.aibox.ds
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -65,24 +67,31 @@ import kotlinx.coroutines.launch
  *
  * 设计目标：
  * - 默认即纸感：二级页调用方不需要懂配色/圆角/动效，套骨架写出来就一致；
- * - 动效焊在组件内部：按压缩放统一 0.97/120ms，调用方传不了自己的 tween；
+ * - 动效焊在组件内部：按压缩放统一 0.97/160ms，调用方传不了自己的 tween；
  * - 不接收任意 Color/Shape：圆角、配色由组件角色决定，杜绝裸 M3 风格漂移。
  */
 
+/**
+ * 与 app 的 DesignTokens / MotionSpec 对齐的本地常量（:ui-design 独立模块，不反向依赖 app）。
+ * 卡片 18 / 按钮 14 / Chip 10，与 docs/UI_DESIGN_SYSTEM.md §2 的五档圆角一致；
+ * 按压 160ms + 同一条 ease-out 曲线（cubic-bezier(0.22, 1, 0.36, 1)），与 AIBoxControls 同一手感。
+ */
 private object DsSpec {
-    val cardRadius = 14.dp
-    val btnRadius = 10.dp
+    val cardRadius = 18.dp
+    val btnRadius = 14.dp
     val chipRadius = 10.dp
     val pageHorizontal = 16.dp
+    const val pressMs = 160
+    val pressEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 }
 
-/** 统一的按压缩放修饰符：所有可点组件共用，120ms / 0.97。 */
+/** 统一的按压缩放修饰符：所有可点组件共用，160ms / 0.97。 */
 @Composable
 private fun pressScale(interaction: MutableInteractionSource, enabled: Boolean): Modifier {
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.97f else 1f,
-        animationSpec = tween(120),
+        animationSpec = tween(DsSpec.pressMs, easing = DsSpec.pressEasing),
         label = "dsPressScale"
     )
     return Modifier.graphicsLayer {
@@ -118,22 +127,30 @@ fun DsFormPage(
                     if (navigationIcon != null) {
                         navigationIcon()
                     } else if (onBack != null) {
+                        // 视觉保持 38dp 细圆钮，但命中区外扩到 48dp（规范 §4 触控目标）
                         Box(
                             Modifier
-                                .padding(start = 8.dp)
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .padding(start = 4.dp)
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(onClick = onBack),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Outlined.ArrowBack,
-                                contentDescription = "返回",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ArrowBack,
+                                    contentDescription = "返回",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 },
@@ -236,11 +253,21 @@ fun DsSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val trackColor = if (checked) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.surfaceVariant
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(DsSpec.pressMs, easing = DsSpec.pressEasing),
+        label = "dsSwitchTrack"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.outline,
+        animationSpec = tween(DsSpec.pressMs, easing = DsSpec.pressEasing),
+        label = "dsSwitchThumb"
+    )
     val thumbX by animateDpAsState(
         targetValue = if (checked) 20.dp else 4.dp,
-        animationSpec = tween(150),
+        animationSpec = tween(DsSpec.pressMs, easing = DsSpec.pressEasing),
         label = "dsSwitchThumb"
     )
     Box(
@@ -261,10 +288,7 @@ fun DsSwitch(
                 .offset(x = thumbX)
                 .size(16.dp)
                 .clip(CircleShape)
-                .background(
-                    if (checked) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.outline
-                )
+                .background(if (enabled) thumbColor else thumbColor.copy(alpha = 0.5f))
         )
     }
 }

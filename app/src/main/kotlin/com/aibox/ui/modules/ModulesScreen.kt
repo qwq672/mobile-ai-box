@@ -337,7 +337,7 @@ private fun DependencyPlanCard(
                 }
                 plan.groups.forEachIndexed { idx, group ->
                     Text(
-                        "${idx + 1}. " + (if (group.cyclic) "🔁 " else "") +
+                        "${idx + 1}. " + (if (group.cyclic) "（循环） " else "") +
                             group.moduleIds.joinToString(" → "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface

@@ -95,15 +95,18 @@ fun WelcomeScreen(onDone: (String?) -> Unit) {
                 ) {
                     repeat(totalSteps) { i ->
                         val active = i <= step
+                        val segColor by androidx.compose.animation.animateColorAsState(
+                            targetValue = if (active) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            animationSpec = tween(MotionSpec.shortMs, easing = MotionSpec.enterEasing),
+                            label = "welcomeSeg$i"
+                        )
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(3.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (active) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                )
+                                .background(segColor)
                         )
                     }
                 }

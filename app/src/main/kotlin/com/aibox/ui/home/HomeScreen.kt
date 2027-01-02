@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.luminance
 
+import com.aibox.ui.components.EnterReveal
 import com.aibox.ui.ds.DsTopBar
 
 import androidx.compose.foundation.background
@@ -273,6 +274,7 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing24)
             ) {
                 item(key = "greeting") {
+                    EnterReveal(index = 0) {
                     GreetingHeader(
                         plan = greetingPlan,
                         onTipClick = { tip ->
@@ -293,23 +295,29 @@ fun HomeScreen(
                         },
                         modifier = Modifier.padding(top = DesignTokens.spacing12, bottom = DesignTokens.spacing4)
                     )
+                    }
                 }
 
                 item(key = "engine_plate") {
+                    EnterReveal(index = 1) {
                     EnginePlateCard(
                         modelLabel = currentModelLabel,
                         fallbackModel = recentModels.firstOrNull(),
                         onClick = onOpenModels
                     )
+                    }
                 }
 
                 item(key = "quick_ask") {
+                    EnterReveal(index = 2) {
                     HomeQuickAskBar(
                         onSubmit = { text -> onOpenChatWithPrompt(text) }
                     )
+                    }
                 }
 
                 item(key = "section_shortcuts") {
+                    EnterReveal(index = 3) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing8)) {
                         SectionHeaderWithAction(title = "场景预设", actionText = "编辑 +", onAction = { onOpenShortcutEditor(null) })
                         if (shortcuts.isEmpty()) {
@@ -338,6 +346,7 @@ fun HomeScreen(
                             )
                         }
                     }
+                    }
                 }
 
                 val functionTiles = buildList {
@@ -351,6 +360,7 @@ fun HomeScreen(
                     add(FunctionTileData("模块", com.aibox.ui.components.AIBoxIcons.Grid, onOpenModuleManager))
                 }
                 item(key = "section_functions") {
+                    EnterReveal(index = 4) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
                         SectionHeader(title = "全部工具")
                         functionTiles.chunked(4).forEach { group ->
@@ -370,9 +380,11 @@ fun HomeScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 item(key = "section_recent_models") {
+                    EnterReveal(index = 5) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
                         SectionHeaderWithAction(title = "最近模型", actionText = "全部 ›", onAction = onOpenModels)
                         if (recentModels.isEmpty()) {
@@ -394,12 +406,15 @@ fun HomeScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 item(key = "section_thermal") {
+                    EnterReveal(index = 6) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)) {
                         SectionHeader(title = "设备状态")
                         ThermalMonitorCard()
+                    }
                     }
                 }
             }
@@ -439,7 +454,12 @@ private fun EmptyShortcutsHint(onAdd: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.spacing12)
         ) {
-            Text("✨", style = Type.headingMedium)
+            Icon(
+                com.aibox.ui.components.AIBoxIcons.Sparkle,
+                contentDescription = null,
+                tint = Colors.primary,
+                modifier = Modifier.size(22.dp)
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     "还没有快捷方式",

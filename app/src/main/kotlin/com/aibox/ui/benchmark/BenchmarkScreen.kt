@@ -1,5 +1,6 @@
 package com.aibox.ui.benchmark
 
+import com.aibox.ui.components.AIBoxLinearProgress
 import com.aibox.ui.ds.DsTopBar
 
 import androidx.compose.foundation.layout.Arrangement
@@ -248,14 +249,10 @@ fun BenchmarkScreen(
                         val pct = ui.progress?.let { p ->
                             if (p.total > 0) p.completed.toFloat() / p.total else null
                         }
-                        if (pct != null) {
-                            LinearProgressIndicator(
-                                progress = { pct },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
+                        AIBoxLinearProgress(
+                            progress = pct,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         ui.progress?.let { p ->
                             Text(
                                 text = "完成 ${p.completed}/${p.total} · 当前 ${p.current ?: "—"}",

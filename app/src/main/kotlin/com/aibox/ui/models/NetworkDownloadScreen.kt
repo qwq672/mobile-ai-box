@@ -422,7 +422,7 @@ private fun SearchResultRow(summary: RemoteModelSummary, onClick: () -> Unit) {
                 if (summary.downloads > 0) append("↓ ${formatCount(summary.downloads)}")
                 if (summary.likes > 0) {
                     if (isNotEmpty()) append(" · ")
-                    append("♥ ${formatCount(summary.likes)}")
+                    append("赞 ${formatCount(summary.likes)}")
                 }
                 if (summary.note.isNotBlank()) {
                     if (isNotEmpty()) append(" · ")

@@ -2,8 +2,12 @@
 package com.aibox.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -24,7 +29,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -202,7 +211,7 @@ fun AIBoxSwitch(
     enabled: Boolean = true
 ) {
     val reduce = LocalReduceMotion.current
-    val spec = if (reduce) tween<Float>(0) else tween<Float>(220, easing = MotionSpec.enterEasing)
+    val spec = if (reduce) tween<Float>(0) else tween<Float>(MotionSpec.switchMs, easing = MotionSpec.enterEasing)
     val trackColor by animateColorAsState(
         targetValue = if (checked) MaterialTheme.colorScheme.primary
                       else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.24f),
@@ -211,7 +220,7 @@ fun AIBoxSwitch(
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 18.dp else 0.dp,
-        animationSpec = tween(220, easing = MotionSpec.enterEasing),
+        animationSpec = tween(MotionSpec.switchMs, easing = MotionSpec.enterEasing),
         label = "aiboxSwitchThumb"
     )
     Box(
@@ -385,5 +394,116 @@ fun AIBoxIconButton(
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(iconSize))
+    }
+}
+
+/**
+ * 统一圆形进度：细描边 + 圆头 + 主色淡轨，替代散落的 M3 默认菊花。
+ * 减少动态效果开启时改为静态圆环（仍保留"正在进行"的语义外观）。
+ */
+@Composable
+fun AIBoxCircularProgress(
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+    stroke: Dp = 2.2.dp,
+    color: Color = MaterialTheme.colorScheme.primary
+) {
+    if (LocalReduceMotion.current) {
+        Box(
+            modifier
+                .size(size)
+                .clip(CircleShape)
+                .border(stroke, color.copy(alpha = 0.35f), CircleShape)
+        )
+        return
+    }
+    CircularProgressIndicator(
+        modifier = modifier.size(size),
+        color = color,
+        strokeWidth = stroke,
+        trackColor = color.copy(alpha = 0.12f),
+        strokeCap = StrokeCap.Round
+    )
+}
+
+/**
+ * 统一线性进度：4dp 圆角轨道 + 主色填充。
+ * [progress] 为 null 时进入不确定态：40% 宽的色条做 0.35↔1 的呼吸，不做横向位移抖动；
+ * 减少动态效果开启时改为静止半透明色条。
+ */
+@Composable
+fun AIBoxLinearProgress(
+    progress: Float?,
+    modifier: Modifier = Modifier,
+    height: Dp = 4.dp,
+    color: Color = MaterialTheme.colorScheme.primary
+) {
+    val shape = RoundedCornerShape(50)
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    if (progress != null) {
+        val animated by animateFloatAsState(
+            targetValue = progress.coerceIn(0f, 1f),
+            animationSpec = tween(MotionSpec.mediumMs, easing = MotionSpec.enterEasing),
+            label = "aiboxLinearProgress"
+        )
+        Box(
+            modifier
+                .fillMaxWidth()
+                .height(height)
+                .clip(shape)
+                .background(track)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(animated)
+                    .fillMaxHeight()
+                    .clip(shape)
+                    .background(color)
+            )
+        }
+        return
+    }
+    if (LocalReduceMotion.current) {
+        Box(
+            modifier
+                .fillMaxWidth()
+                .height(height)
+                .clip(shape)
+                .background(track)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(0.4f)
+                    .fillMaxHeight()
+                    .clip(shape)
+                    .background(color.copy(alpha = 0.55f))
+            )
+        }
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "aiboxLinearBusy")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(MotionSpec.breathMs, easing = MotionSpec.enterEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "aiboxLinearPulse"
+    )
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(shape)
+            .background(track)
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(0.4f)
+                .fillMaxHeight()
+                .clip(shape)
+                .background(color.copy(alpha = pulse))
+        )
     }
 }
