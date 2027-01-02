@@ -2633,14 +2633,17 @@ static void runChatCompletionImpl(
         jm.toolCallId = readJStringField(msg, tcIdFid);
         jmsgs.push_back(std::move(jm));
         msg_images[jmsgs.size() - 1] = std::move(imgs);
-        if (!msg_images.back().empty()) {
-            anyImages = true;
-            msg_images_flat_all.insert(msg_images_flat_all.end(), msg_images.back().begin(), msg_images.back().end());
-        }
         env->DeleteLocalRef(msg);
     }
     env->DeleteLocalRef(msgCls);
     if (jmsgs.empty()) { call_string_cb(env, stopCb, "empty_messages"); return; }
+    // 按 jmsgs 实际长度统一汇总全部图片路径（保持消息先后顺序，供 mtmd 按 marker 顺序切分）
+    for (size_t i = 0; i < jmsgs.size() && i < msg_images.size(); ++i) {
+        if (!msg_images[i].empty()) {
+            anyImages = true;
+            msg_images_flat_all.insert(msg_images_flat_all.end(), msg_images[i].begin(), msg_images[i].end());
+        }
+    }
     if (lastUserIdx != SIZE_MAX && lastUserIdx < msg_images.size()) {
         lastUserHasImages = !msg_images[lastUserIdx].empty();
     }
@@ -2707,7 +2710,13 @@ static void runChatCompletionImpl(
         // 内置 C++ 模板兜底（非 Jinja 的极简 GGUF 或 minja 执行失败）
         std::vector<std::pair<std::string, std::string>> strings;
         strings.reserve(jmsgs.size());
-        for (auto& m : jmsgs) strings.emplace_back(m.role, m.content);
+        for (auto& m : jmsgs) {
+            if (m.role == "tool") {
+                strings.emplace_back("user", "<tool_response>\n" + m.content + "\n</tool_response>");
+            } else {
+                strings.emplace_back(m.role, m.content);
+            }
+        }
         auto buildPromptBuiltin = [&](const std::string& extraSysSuffix, std::string& outSp) -> bool {
             std::vector<std::pair<std::string, std::string>> st = strings;
             if (!extraSysSuffix.empty()) {
