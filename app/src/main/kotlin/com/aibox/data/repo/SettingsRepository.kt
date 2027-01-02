@@ -111,6 +111,8 @@ class SettingsRepository(private val context: Context) {
         val RICH_ANSWER = booleanPreferencesKey("rich_answer")
         // 减弱动态效果：关掉打字机缓冲/呼吸光标/高度过渡/平滑滚动/跳跳点，默认关闭
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val TEXT_SELECT_ASK = booleanPreferencesKey("text_select_ask")
+        val TEXT_SELECT_TRANSLATE = booleanPreferencesKey("text_select_translate")
         // 云端模型首次建会话时自动生成标题（默认开启，失败降级，不覆盖用户已命名标题）
         val AI_AUTO_TITLE = booleanPreferencesKey("ai_auto_title")
         // 节日与个性化问候/建议（默认开启；关闭后主页与聊天空态退回基础时段问候 + 通用建议）
@@ -190,6 +192,10 @@ class SettingsRepository(private val context: Context) {
 
     /** 减弱动态效果：关闭打字机缓冲/光标/过渡动画，token 直出。默认关闭。 */
     val reduceMotion: Flow<Boolean> = context.dataStore.data.map { it[Keys.REDUCE_MOTION] ?: false }
+    /** 文本选择菜单：是否显示「通过 AIBox 提问」（AIBox 内选取文字面板与系统选择菜单同步）。 */
+    val textSelectAsk: Flow<Boolean> = context.dataStore.data.map { it[Keys.TEXT_SELECT_ASK] ?: true }
+    /** 文本选择菜单：是否显示「通过 AIBox 翻译」。 */
+    val textSelectTranslate: Flow<Boolean> = context.dataStore.data.map { it[Keys.TEXT_SELECT_TRANSLATE] ?: true }
 
     /** 云端模型首次建会话时自动生成标题。默认开启；失败降级，不覆盖用户已命名标题。 */
     val aiAutoTitle: Flow<Boolean> = context.dataStore.data.map { it[Keys.AI_AUTO_TITLE] ?: true }
@@ -418,6 +424,12 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setReduceMotion(on: Boolean) =
         context.dataStore.edit { it[Keys.REDUCE_MOTION] = on }
+
+    suspend fun setTextSelectAsk(on: Boolean) =
+        context.dataStore.edit { it[Keys.TEXT_SELECT_ASK] = on }
+
+    suspend fun setTextSelectTranslate(on: Boolean) =
+        context.dataStore.edit { it[Keys.TEXT_SELECT_TRANSLATE] = on }
 
     suspend fun setAiAutoTitle(on: Boolean) =
         context.dataStore.edit { it[Keys.AI_AUTO_TITLE] = on }

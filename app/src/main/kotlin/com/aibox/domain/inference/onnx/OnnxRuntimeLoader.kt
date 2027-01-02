@@ -61,7 +61,16 @@ class OnnxRuntimeLoader private constructor(
         }
     }
 
-    private inner class LoaderRefs {
+    /**
+     * 进程级唯一的 DEX ClassLoader（修复 Shared library already opened by ClassLoader 报错）：
+     * 原来每次 cache key 变化（如 manifest lastModified 变化）就新建 DexClassLoader，
+     * 导致同一个 libonnxruntime4j_jni.so 被第二个 ClassLoader 加载而被 Android 拒绝。
+     * 现在整个进程只创建一次 ClassLoader，所有 OnnxRuntimeLoader 实例共享同一份 refs。
+     */
+    private class LoaderRefs(
+        private val appContext: Context,
+        private val runtimeDir: File
+    ) {
         val dexJar: File = materializeReadOnlyDexJar()
         val loader: DexClassLoader = DexClassLoader(
             dexJar.absolutePath,
@@ -83,34 +92,30 @@ class OnnxRuntimeLoader private constructor(
             } ?: throw NoSuchMethodException("OnnxTensor.$name(${sig.joinToString { it.simpleName }}) not found")
             return m
         }
+
+        private fun materializeReadOnlyDexJar(): File {
+            val bytes = appContext.assets.open(CLASSES_ASSET).use { it.readBytes() }
+            val dest = File(runtimeDir, DEX_JAR_NAME)
+            val needWrite = !dest.isFile || dest.length() != bytes.size.toLong() || dest.canWrite()
+            if (needWrite) {
+                if (dest.exists() && !dest.delete()) {
+                    throw IllegalStateException("无法更新 ONNX 类容器（删除旧文件失败）：${dest.absolutePath}")
+                }
+                dest.outputStream().use { it.write(bytes) }
+            }
+            runCatching { android.system.Os.chmod(dest.absolutePath, 0x124) }
+                .onFailure { dest.setReadOnly() }
+            if (dest.canWrite()) {
+                throw IllegalStateException("无法把 ONNX DEX 容器设为只读：${dest.absolutePath}")
+            }
+            return dest
+        }
     }
 
-    private val refs: LoaderRefs by lazy { LoaderRefs() }
+    private val refs: LoaderRefs by lazy { sharedRefs(appContext, runtimeDir) }
 
     val isReady: Boolean
         get() = File(runtimeDir, MAIN_SO).isFile && File(runtimeDir, JNI_SO).isFile
-
-    /** 把内置 DEX 容器释放到运行库私有目录并强制只读（Android 14+ 的硬性要求）。 */
-    private fun materializeReadOnlyDexJar(): File {
-        val bytes = appContext.assets.open(CLASSES_ASSET).use { it.readBytes() }
-        val dest = File(runtimeDir, DEX_JAR_NAME)
-        val needWrite = !dest.isFile || dest.length() != bytes.size.toLong() || dest.canWrite()
-        if (needWrite) {
-            // 只读文件不能直接覆盖写：先删掉再重新落盘（目录可写时允许删除只读文件）
-            if (dest.exists() && !dest.delete()) {
-                throw IllegalStateException("无法更新 ONNX 类容器（删除旧文件失败）：${dest.absolutePath}")
-            }
-            dest.outputStream().use { it.write(bytes) }
-        }
-        // 无论新旧都确保只读：Android 14+ DexClassLoader 遇到可写 dex 会抛 SecurityException
-        runCatching { android.system.Os.chmod(dest.absolutePath, 0x124) } // 0444
-            .onFailure { dest.setReadOnly() }
-        if (dest.canWrite()) {
-            // 某些异常文件系统 chmod 不生效，明确报错而不是让 DexClassLoader 抛晦涩异常
-            throw IllegalStateException("无法把 ONNX DEX 容器设为只读：${dest.absolutePath}")
-        }
-        return dest
-    }
 
     fun runtimeInfo(): String {
         ensureReady()
@@ -287,6 +292,19 @@ class OnnxRuntimeLoader private constructor(
 
         private val cacheLock = Any()
         private val cache = HashMap<String, OnnxRuntimeLoader>()
+
+        @Volatile private var processRefs: LoaderRefs? = null
+        private fun sharedRefs(context: Context, dir: File): LoaderRefs {
+            return synchronized(cacheLock) {
+                val existing = processRefs
+                if (existing != null) {
+                    android.util.Log.w("AIBoxOnnx", "reusing process-wide ONNX ClassLoader (requested dir=${dir.name})")
+                    existing
+                } else {
+                    LoaderRefs(context.applicationContext, dir).also { processRefs = it }
+                }
+            }
+        }
 
         fun installedRuntimeDir(context: Context): File? {
             val d = com.aibox.domain.inference.runtime.RuntimePackageManager(context.applicationContext)

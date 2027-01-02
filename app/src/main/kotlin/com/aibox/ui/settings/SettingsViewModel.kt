@@ -51,6 +51,8 @@ class SettingsViewModel : ViewModel() {
         val enterToSend: Boolean = false,
         /** 减弱动态效果：关掉打字机/光标/过渡动画（默认关闭）。 */
         val reduceMotion: Boolean = false,
+        val textSelectAsk: Boolean = true,
+        val textSelectTranslate: Boolean = true,
         /** 云端模型首次建会话时 AI 自动生成标题（默认开启）。 */
         val aiAutoTitle: Boolean = true,
         /** 节日与个性化问候/建议（默认开启；关闭后主页与聊天空态退回基础时段问候 + 通用建议）。 */
@@ -181,6 +183,12 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch {
             container.settingsRepository.reduceMotion.collectLatest {
                 _ui.value = _ui.value.copy(reduceMotion = it)
+            }
+            container.settingsRepository.textSelectAsk.collectLatest {
+                _ui.value = _ui.value.copy(textSelectAsk = it)
+            }
+            container.settingsRepository.textSelectTranslate.collectLatest {
+                _ui.value = _ui.value.copy(textSelectTranslate = it)
             }
         }
         viewModelScope.launch {
@@ -417,6 +425,14 @@ class SettingsViewModel : ViewModel() {
     /** 重新播放新手欢迎页（置 onboarding_done=false，AppNav 会立即切回欢迎页）。 */
     fun replayOnboarding() {
         viewModelScope.launch { container.settingsRepository.setOnboardingDone(false) }
+    }
+
+    fun onTextSelectAskChange(on: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setTextSelectAsk(on) }
+    }
+
+    fun onTextSelectTranslateChange(on: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setTextSelectTranslate(on) }
     }
 
     fun onCornerScaleChange(scale: Float) {

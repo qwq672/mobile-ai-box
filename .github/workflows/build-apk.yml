@@ -149,7 +149,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           # pocket-llm 的 build-apk.sh 风格: 直接 assembleRelease, 无任何后处理
-          ./gradlew :app:assembleRelease --stacktrace --no-daemon
+          ./gradlew :app:assembleRelease -Paibox.asr.sherpa=true --stacktrace --no-daemon
 
       - name: Rename and collect APK
         run: |
@@ -267,7 +267,7 @@ jobs:
       # 第一遍：编译 host 端 libggml-hexagon / libllama 等。
       # AGP 只构建主工程目标，ExternalProject 的 htp-vXX 不会自动编译，下面单独编译 skel。
       - name: Build native (host)
-        run: ./gradlew :app:assembleRelease -Paibox.npu=true --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease -Paibox.npu=true -Paibox.asr.sherpa=true --no-daemon --stacktrace
 
       - name: Build HTP skels
         run: |
@@ -297,7 +297,7 @@ jobs:
 
       # 第二遍：assets 变了，mergeAssets 会重新打包；native 部分命中缓存。
       - name: Repackage APK with skels
-        run: ./gradlew :app:assembleRelease -Paibox.npu=true --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease -Paibox.npu=true -Paibox.asr.sherpa=true --no-daemon --stacktrace
 
       - name: Verify APK contents
         run: |
@@ -439,7 +439,7 @@ jobs:
       - name: Build native (host)
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleRelease -Paibox.npu=true --no-daemon --stacktrace
+          ./gradlew :app:assembleRelease -Paibox.npu=true -Paibox.asr.sherpa=true --no-daemon --stacktrace
 
       - name: Build HTP skels
         run: |
@@ -462,7 +462,7 @@ jobs:
           ls -lh app/src/main/assets/hexagon/
 
       - name: Repackage APK with skels
-        run: ./gradlew :app:assembleRelease -Paibox.npu=true --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease -Paibox.npu=true -Paibox.asr.sherpa=true --no-daemon --stacktrace
 
       - name: Verify + collect APK
         run: |

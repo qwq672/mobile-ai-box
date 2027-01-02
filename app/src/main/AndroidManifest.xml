@@ -102,6 +102,40 @@
             </intent-filter>
         </activity>
 
+        <!-- 文本选择菜单：通过 AIBox 提问 / 翻译（由开关动态启停两个 alias） -->
+        <activity
+            android:name=".ui.textaction.ProcessTextActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity-alias
+            android:name=".ui.textaction.ProcessTextAskAlias"
+            android:targetActivity=".ui.textaction.ProcessTextActivity"
+            android:label="通过 AIBox 提问"
+            android:exported="true"
+            android:enabled="true">
+            <meta-data android:name="aibox_text_action" android:value="ask" />
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <data android:mimeType="text/plain" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".ui.textaction.ProcessTextTranslateAlias"
+            android:targetActivity=".ui.textaction.ProcessTextActivity"
+            android:label="通过 AIBox 翻译"
+            android:exported="true"
+            android:enabled="true">
+            <meta-data android:name="aibox_text_action" android:value="translate" />
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <data android:mimeType="text/plain" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- 本地推理前台服务：切后台/息屏时保活，避免流式生成中途停止。 -->
         <service
             android:name="com.aibox.infra.inference.InferenceForegroundService"

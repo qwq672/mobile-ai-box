@@ -30,6 +30,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -192,6 +194,53 @@ fun AsrScreen(
                     )
                 }
             }
+            if (ui.providerId == "onnx") {
+                item {
+                    val modelPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                    ) { uri -> if (uri != null) vm.importOnnxModel(uri) }
+                    UnifiedSection(title = "离线 ONNX 模型") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.spacing12),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                if (ui.modelReadyFlag) "状态：已安装模型（流式中英文识别）" else "状态：尚未安装模型（点击下方下载或导入即可使用）",
+                                style = Type.bodyMedium,
+                                color = if (ui.modelReadyFlag) MaterialTheme.colorScheme.primary else Colors.error
+                            )
+                            Text(
+                                "位置：内部存储 files/sherpa-asr",
+                                style = Type.labelSmall,
+                                color = Colors.onSurfaceVariant
+                            )
+                            androidx.compose.material3.Button(
+                                onClick = { vm.downloadOnnxModel() },
+                                enabled = !ui.modelBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (ui.modelBusy) "正在处理模型…" else "一键下载离线中文模型（约 52MB）")
+                            }
+                            OutlinedButton(
+                                onClick = { modelPicker.launch(arrayOf("*/*")) },
+                                enabled = !ui.modelBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("导入本地模型包（.tar.bz2 / .zip）") }
+                            if (ui.modelBusy) {
+                                Text(
+                                    if (ui.modelProgress > 0) "正在下载… ${ui.modelProgress}%（解压与安装会自动完成）" else "正在解压并安装模型文件…",
+                                    style = Type.bodySmall,
+                                    color = Colors.onSurfaceVariant
+                                )
+                            }
+                            ui.modelNotice?.let {
+                                Text(it, style = Type.bodySmall, color = Colors.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 UnifiedSection(title = "录音") {
                     Column(

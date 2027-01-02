@@ -76,20 +76,13 @@ class OnnxAsrProvider(
         return recognizerCtor != null
     }
 
-    /** 模型四件套是否齐全。 */
+    /** 模型四件套是否齐全（兼容原名 encoder-...onnx 或标准名 encoder.onnx）。 */
+    private fun resolvedModel(): OnnxAsrModelInstaller.ModelFiles? = OnnxAsrModelInstaller.resolveFiles(modelDir)
+
     private fun modelReady(): Boolean {
-        val encoder = File(modelDir, "encoder.onnx")
-        val decoder = File(modelDir, "decoder.onnx")
-        val joiner = File(modelDir, "joiner.onnx")
-        val tokens = File(modelDir, "tokens.txt")
-        val ok = encoder.exists() && decoder.exists() && joiner.exists() && tokens.exists()
+        val ok = resolvedModel() != null
         if (!ok) {
-            LogSystem.warn(
-                TAG,
-                "model files incomplete in ${modelDir.absolutePath}: " +
-                    "encoder=${encoder.exists()} decoder=${decoder.exists()} " +
-                    "joiner=${joiner.exists()} tokens=${tokens.exists()}"
-            )
+            LogSystem.warn(TAG, "model files incomplete in ${modelDir.absolutePath}")
         }
         return ok
     }
@@ -121,14 +114,16 @@ class OnnxAsrProvider(
 
                 val transducerClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig")
                 val transducer = transducerClass.getConstructor().newInstance()
-                setField(transducer, "setEncoder", String::class.java, File(modelDir, "encoder.onnx").absolutePath)
-                setField(transducer, "setDecoder", String::class.java, File(modelDir, "decoder.onnx").absolutePath)
-                setField(transducer, "setJoiner", String::class.java, File(modelDir, "joiner.onnx").absolutePath)
+                val mf = resolvedModel()
+                    ?: return@withContext Outcome.failure("ONNX 模型缺失：请在本页下方点击「下载离线中文模型」")
+                setField(transducer, "setEncoder", String::class.java, mf.encoder.absolutePath)
+                setField(transducer, "setDecoder", String::class.java, mf.decoder.absolutePath)
+                setField(transducer, "setJoiner", String::class.java, mf.joiner.absolutePath)
 
                 val modelClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineModelConfig")
                 val modelCfg = modelClass.getConstructor().newInstance()
                 setField(modelCfg, "setTransducer", transducerClass, transducer)
-                setField(modelCfg, "setTokens", String::class.java, File(modelDir, "tokens.txt").absolutePath)
+                setField(modelCfg, "setTokens", String::class.java, mf.tokens.absolutePath)
                 setField(modelCfg, "setNumThreads", java.lang.Integer.TYPE, 2)
                 setField(modelCfg, "setProvider", String::class.java, "cpu")
 

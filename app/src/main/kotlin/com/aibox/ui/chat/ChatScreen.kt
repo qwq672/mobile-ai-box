@@ -109,6 +109,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -120,6 +121,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
@@ -934,6 +936,11 @@ fun ChatScreen(
                                     animate = false,
                                     choicesEnabled = ui.choicesBeta && !ui.streaming && index == lastAssistantIndex,
                                     htmlPreview = ui.htmlPreview,
+                                    onAskSelected = { text -> vm.send(text) },
+                                    onTranslateSelected = { text ->
+                                        com.aibox.ui.translate.TranslatePresetBridge.setText(text)
+                                        onOpenTranslate()
+                                    },
                                     onCopy = {
                                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                                                 as android.content.ClipboardManager
@@ -2511,6 +2518,8 @@ private fun MessageItem(
     htmlPreview: Boolean = false,
     highlight: Boolean = false,
     onCopy: () -> Unit = {},
+    onAskSelected: (String) -> Unit = {},
+    onTranslateSelected: (String) -> Unit = {},
     onRegenerate: (() -> Unit)? = null,
     onRegenerateAt: (() -> Unit)? = null,
     onDelete: () -> Unit = {},
@@ -2528,6 +2537,7 @@ private fun MessageItem(
 ) {
     val isUser = m.role == "user"
     var menuOpen by remember { mutableStateOf(false) }
+    var selectTextOpen by remember { mutableStateOf(false) }
 
     val ttsScope = androidx.compose.runtime.rememberCoroutineScope()
     val ttsContext = LocalContext.current
@@ -2738,11 +2748,19 @@ private fun MessageItem(
         DropdownMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false }
-        ) {
+        )
+
+
+ {
             DropdownMenuItem(
                 text = { Text("复制") },
                 leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = { menuOpen = false; onCopy() }
+            )
+            DropdownMenuItem(
+                text = { Text("选取文字") },
+                leadingIcon = { Icon(com.aibox.ui.components.AIBoxIcons.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { menuOpen = false; selectTextOpen = true }
             )
             if (onEdit != null) {
                 DropdownMenuItem(
@@ -2780,6 +2798,87 @@ private fun MessageItem(
                 onClick = { menuOpen = false; onDelete() }
             )
         }
+        if (selectTextOpen) {
+            val ctx = LocalContext.current
+            val fullText = remember(m.id, m.content, m.parts) { selectableMessageText(m) }
+            var tfv by remember(fullText) { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(fullText)) }
+            val askEnabled by AIBoxApp.instance.container.settingsRepository.textSelectAsk.collectAsState(initial = true)
+            val translateEnabled by AIBoxApp.instance.container.settingsRepository.textSelectTranslate.collectAsState(initial = true)
+            val sel = tfv.selection
+            val hasSel = !sel.collapsed && sel.end <= fullText.length && sel.start >= 0
+            val effectiveText = if (hasSel) tfv.text.substring(sel.min, sel.max) else tfv.text
+
+            fun copyStr(s: String) {
+                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("AIBox", s))
+                Toast.makeText(ctx, if (hasSel) "已复制所选文字" else "已复制全文", Toast.LENGTH_SHORT).show()
+            }
+
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { selectTextOpen = false },
+                title = { Text("选取文字") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            if (hasSel) "已选中 ${effectiveText.length} 字（下方按钮作用于所选片段）" else "长按文字拖动选片段；未选择时下方操作默认作用于全文。",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                tfv = tfv.copy(selection = androidx.compose.ui.text.TextRange(0, tfv.text.length))
+                            }) { Text("全选", fontSize = 12.sp) }
+                            TextButton(onClick = { copyStr(effectiveText) }) { Text("复制", fontSize = 12.sp) }
+                            TextButton(onClick = { tfv = tfv.copy(selection = androidx.compose.ui.text.TextRange(0)) }) {
+                                Text("取消选择", fontSize = 12.sp)
+                            }
+                        }
+                        if (askEnabled || translateEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (askEnabled) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectTextOpen = false
+                                            onAskSelected(effectiveText)
+                                        }
+                                    ) { Text("提问", fontSize = 12.sp) }
+                                }
+                                if (translateEnabled) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectTextOpen = false
+                                            onTranslateSelected(effectiveText)
+                                        }
+                                    ) { Text("翻译", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = tfv,
+                            onValueChange = { tfv = it },
+                            readOnly = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 22.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { selectTextOpen = false }) { Text("完成") }
+                }
+            )
+        }
+
     }
 
     // 版本切换器：重新生成 / 编辑前的历史版本（1/3、2/3 …）

@@ -251,4 +251,34 @@ class LocalToolProtocolTest {
         assertFalse(shouldExposeToolsForLocalTurn("晚安"))
     }
 
+
+    @Test
+    fun missingToolNudgeTriggersOnDateAndMathOnly() {
+        val ids = setOf("datetime", "calculator")
+        assertEquals(ToolNudgeKind.TIME, missingToolNudge("今天多少号", ids))
+        assertEquals(ToolNudgeKind.TIME, missingToolNudge("现在几点了？", ids))
+        assertEquals(ToolNudgeKind.TIME, missingToolNudge("今天星期几", ids))
+        assertEquals(ToolNudgeKind.CALC, missingToolNudge("128*46=", ids))
+        assertEquals(ToolNudgeKind.CALC, missingToolNudge("12+34", ids))
+        // 不误伤闲聊
+        assertNull(missingToolNudge("你好", ids))
+        assertNull(missingToolNudge("帮我写一首关于秋天的诗", ids))
+        assertNull(missingToolNudge("为什么天空是蓝色的", ids))
+        // 用户明确不要工具时不触发
+        assertNull(missingToolNudge("不要调用工具，直接告诉我今天几号", ids))
+        // 未提供工具时不触发
+        assertNull(missingToolNudge("今天多少号", setOf("calculator")))
+        assertNull(missingToolNudge("12+34", setOf("datetime")))
+    }
+
+    @Test
+    fun datetimeFewShotGeneratedAndStylesRespected() {
+        val fs = toolFewShotMessages(ToolProtocolStyle.QWEN, hasCalculator = true, hasDateTime = true)
+        assertEquals(8, fs.size)
+        assertTrue(fs[1].second.contains("\"name\":\"datetime\""))
+        assertTrue(fs[5].second.contains("\"name\":\"calculator\""))
+        val nudgeMsg = toolNudgeMessage(ToolNudgeKind.TIME, ToolProtocolStyle.QWEN)
+        assertTrue(nudgeMsg.contains("<tool_call>") && nudgeMsg.contains("datetime"))
+    }
+
 }

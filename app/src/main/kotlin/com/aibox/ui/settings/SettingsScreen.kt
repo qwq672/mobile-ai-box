@@ -1077,6 +1077,33 @@ fun SettingsScreen(
 
             }
             if (subPage == 0) {
+            item(key = "sec_text_select_menu") {
+                SectionHeader(icon = com.aibox.ui.components.AIBoxIcons.Sliders, title = "文本选择菜单")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                ) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        ListItem(
+                            headlineContent = { Text("通过 AIBox 提问", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium) },
+                            supportingContent = { Text("选中文字时出现（含系统文本选择菜单与消息「选取文字」工具条）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            trailingContent = { Switch(checked = ui.textSelectAsk, onCheckedChange = vm::onTextSelectAskChange) },
+                            colors = cardListItemColors()
+                        )
+                        CardDivider(startIndent = 20.dp)
+                        ListItem(
+                            headlineContent = { Text("通过 AIBox 翻译", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium) },
+                            supportingContent = { Text("选中文字后一键跳转翻译页并自动翻译；关闭后系统选词菜单不再显示", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            trailingContent = { Switch(checked = ui.textSelectTranslate, onCheckedChange = vm::onTextSelectTranslateChange) },
+                            colors = cardListItemColors()
+                        )
+                    }
+                }
+            }
+
             /* ============== 关于（只放干净版本/平台信息；超长编译参数归开发者·诊断页） ============== */
             item(key = "sec_about") {
                 SectionHeader(icon = Icons.Outlined.Info, title = "关于")

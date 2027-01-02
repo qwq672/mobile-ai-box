@@ -194,6 +194,32 @@ private fun MainNav(initialRoute: String? = null, onInitialRouteConsumed: () -> 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
+    // 系统文本选择菜单「通过 AIBox 提问 / 翻译」跳回处理
+    val extTextReq by com.aibox.ui.textaction.ExternalTextBridge.pending.collectAsState()
+    LaunchedEffect(extTextReq) {
+        val req = extTextReq ?: return@LaunchedEffect
+        com.aibox.ui.textaction.ExternalTextBridge.consume()
+        when (req.action) {
+            "translate" -> {
+                com.aibox.ui.translate.TranslatePresetBridge.setText(req.text)
+                nav.navigate(Dest.Translate.route) { launchSingleTop = true }
+            }
+            else -> {
+                com.aibox.ui.roleplay.RoleplayLauncher.setPending(0L, 0L)
+                com.aibox.ui.chat.ChatPromptLauncher.setPendingPrompt(req.text)
+                nav.navigate(Dest.Chat.route) {
+                    popUpTo(Dest.Home.route) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+                nav.currentBackStackEntry?.savedStateHandle?.let {
+                    it.set("sessionId", 0L)
+                    it.set("sessionTick", System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
     // 欢迎页「去模型页 / 去工具设置」完成后落地到对应页面。
     LaunchedEffect(initialRoute) {
         if (!initialRoute.isNullOrBlank()) {

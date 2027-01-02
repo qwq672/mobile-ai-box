@@ -44,7 +44,11 @@ class AsrViewModel(
         val cloudProfileId: Long = 0L,
         val cloudModel: String = "",
         val cloudSources: List<VoiceSourceOption> = emptyList(),
-        val suggestedModels: List<String> = listOf("whisper-1", "gpt-4o-mini-transcribe")
+        val suggestedModels: List<String> = listOf("whisper-1", "gpt-4o-mini-transcribe"),
+        val modelBusy: Boolean = false,
+        val modelProgress: Int = 0,
+        val modelNotice: String? = null,
+        val modelReadyFlag: Boolean = false
     )
 
     data class ProviderOption(val id: String, val displayName: String, val available: Boolean)
@@ -59,6 +63,7 @@ class AsrViewModel(
 
     init {
         refreshProviders()
+        refreshOnnxStatus()
         viewModelScope.launch {
             val st = voiceSettings.snapshot()
             val sources = voiceSettings.candidateSources(modelRepo)
@@ -84,6 +89,75 @@ class AsrViewModel(
             _ui.value = _ui.value.copy(
                 providerId = def?.id ?: "",
                 available = def?.isAvailable() ?: false
+            )
+        } else {
+            // 修复：已选中的 provider 在下载/导入模型后可用状态也要同步刷新
+            val avail = list.firstOrNull { it.id == current }?.available ?: false
+            _ui.value = _ui.value.copy(
+                available = avail,
+                error = if (avail) null else _ui.value.error
+            )
+        }
+    }
+
+    fun refreshOnnxStatus() {
+        val ready = com.aibox.domain.audio.OnnxAsrModelInstaller.isReady(
+            java.io.File(AIBoxApp.instance.filesDir, "sherpa-asr")
+        )
+        _ui.value = _ui.value.copy(modelReadyFlag = ready)
+        refreshProviders()
+    }
+
+    fun downloadOnnxModel() {
+        if (_ui.value.modelBusy) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _ui.value = _ui.value.copy(modelBusy = true, modelProgress = 0, modelNotice = null, error = null)
+            val res = com.aibox.domain.audio.OnnxAsrModelInstaller.downloadDefault(
+                AIBoxApp.instance.applicationContext
+            ) { pct -> _ui.value = _ui.value.copy(modelProgress = pct) }
+            res.fold(
+                onSuccess = {
+                    _ui.value = _ui.value.copy(
+                        modelBusy = false, modelProgress = 100, modelReadyFlag = true,
+                        modelNotice = "模型下载并安装成功，现在可以直接点击录音试试离线识别。"
+                    )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { refreshOnnxStatus() }
+                },
+                onFailure = { e ->
+                    _ui.value = _ui.value.copy(
+                        modelBusy = false,
+                        modelNotice = "下载失败：${e.message.orEmpty()}（可检查网络后重试，或用「导入模型包」）"
+                    )
+                }
+            )
+        }
+    }
+
+    fun importOnnxModel(uri: android.net.Uri) {
+        if (_ui.value.modelBusy) return
+        val ctx = AIBoxApp.instance.applicationContext
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _ui.value = _ui.value.copy(modelBusy = true, modelNotice = null, error = null)
+            val name = runCatching {
+                ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+            val res = com.aibox.domain.audio.OnnxAsrModelInstaller.importFromUri(ctx, uri, name)
+            res.fold(
+                onSuccess = {
+                    _ui.value = _ui.value.copy(
+                        modelBusy = false, modelReadyFlag = true,
+                        modelNotice = "模型包导入成功，现在可以点击录音进行离线识别。"
+                    )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { refreshOnnxStatus() }
+                },
+                onFailure = { e ->
+                    _ui.value = _ui.value.copy(
+                        modelBusy = false,
+                        modelNotice = "导入失败：${e.message.orEmpty()}"
+                    )
+                }
             )
         }
     }
@@ -135,7 +209,7 @@ class AsrViewModel(
     }
 
     private fun providerUnavailableHint(id: String): String = when (id) {
-        "onnx" -> "离线 ONNX ASR 未就绪：需 -Paibox.asr.sherpa=true 构建并把模型放到 App 内部 files/sherpa-asr"
+        "onnx" -> "离线 ONNX 模型尚未就绪：请在本页下方点击「下载离线中文模型」（约 52MB），或「导入模型包」选择已下载的 .tar.bz2 模型包。"
         CloudVoiceSettings.CLOUD_ASR_ID -> "云端 ASR 暂不可用"
         else -> "该语音识别后端在当前设备不可用"
     }

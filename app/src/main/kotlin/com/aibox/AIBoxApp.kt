@@ -79,6 +79,7 @@ class AIBoxApp : Application(), Configuration.Provider {
         // ===================================================
         runCatching { container.optimizationManager.onAppStart(StartupGuard.safeMode) }
             .onFailure { LogSystem.error(TAG, "OptimizationManager onAppStart failed", it) }
+        runCatching { com.aibox.ui.textaction.TextActionSync.startObserving(this) }
         StartupGuard.phase("optimization-started")
 
         // ===================================================

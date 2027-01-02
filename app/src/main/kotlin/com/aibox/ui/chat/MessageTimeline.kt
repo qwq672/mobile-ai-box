@@ -320,6 +320,7 @@ fun buildToolPrompt(tools: List<ToolFunctionSchema>, style: ToolProtocolStyle = 
     val schemas = sorted.joinToString("\n") { t -> compactToolSchema(t) }
     val genericBoundary = """
 【调用规则】
+- 【必须先调用工具、严禁凭记忆猜测】用户问到当前日期/几号/星期几/几点（日期或时间工具在上方列表里时）、需要做精确计算的算式（计算工具在列表里时）、或需要联网获取的最新消息时：必须先调用对应工具，绝不要凭训练记忆直接编造日期、时间或数字。
 - 用户明确要求执行动作、查实时信息、获取设备当前状态（时间/日期/电量等）或做精确计算，且上方列表有对应工具时：调用对应工具。
 - 纯寒暄、常识问答、概念解释、翻译、写作：不调用工具，直接用文字回答。
 - 每次最多输出一个工具调用块；要调用时整条回复只包含这一个块（直接输出工具块不算思考过程），输出完立即停止，不要编造工具结果。
@@ -372,14 +373,66 @@ $genericBoundary"""
  * Qwen 系小模型（如 1.5B）在无思考下更依赖真实多轮样例而非纯规则说明：
  * 给一组固定 4 段工具对话作为前缀样例（内容恒定 → 位置恒定 → 不破坏 KV 前缀复用）。
  */
-fun toolFewShotMessages(style: ToolProtocolStyle, hasCalculator: Boolean): List<Pair<String, String>> {
-    if (style != ToolProtocolStyle.QWEN || !hasCalculator) return emptyList()
-    return listOf(
-        "user" to "帮我算一下 128*46",
-        "assistant" to "<tool_call>\n{\"name\":\"calculator\",\"arguments\":{\"expression\":\"128*46\"}}\n</tool_call>",
-        "user" to "<tool_response>\n5888\n</tool_response>",
-        "assistant" to "128×46 等于 5888。"
-    )
+fun toolFewShotMessages(
+    style: ToolProtocolStyle,
+    hasCalculator: Boolean,
+    hasDateTime: Boolean = false
+): List<Pair<String, String>> {
+    if (style != ToolProtocolStyle.QWEN) return emptyList()
+    val out = mutableListOf<Pair<String, String>>()
+    // 优先放与「今天几号」对应的日期时间示例，其次放计算示例；内容固定，位置固定，不破坏 KV 前缀复用。
+    if (hasDateTime) {
+        out += listOf(
+            "user" to "今天多少号",
+            "assistant" to "<tool_call>\n{\"name\":\"datetime\",\"arguments\":{}}\n</tool_call>",
+            "user" to "<tool_response>\n2026-12-01 10:30 星期二\n</tool_response>",
+            "assistant" to "今天是 2026 年 12 月 1 日，星期二。"
+        )
+    }
+    if (hasCalculator) {
+        out += listOf(
+            "user" to "帮我算一下 128*46",
+            "assistant" to "<tool_call>\n{\"name\":\"calculator\",\"arguments\":{\"expression\":\"128*46\"}}\n</tool_call>",
+            "user" to "<tool_response>\n5888\n</tool_response>",
+            "assistant" to "128×46 等于 5888。"
+        )
+    }
+    return out
+}
+
+enum class ToolNudgeKind { TIME, CALC }
+
+/**
+ * 确定性兜底：仅在「高确定性该用工具、模型却直接给了文字回答」的极窄场景触发一次 nudge。
+ * 绝不覆盖闲聊；用户明确说「不要调用工具」时不触发；对应工具未在可用列表中时不触发。
+ */
+fun missingToolNudge(userText: String, availableToolIds: Set<String>): ToolNudgeKind? {
+    val t = userText.trim()
+    if (t.isEmpty() || t.startsWith("[") || t.startsWith("<")) return null
+    if (Regex("不要.*工具|别用.*工具|不要查|不用查|直接告诉我").containsMatchIn(t)) return null
+    // 时间/日期类：极难靠记忆答对，最容易幻觉（如「今天多少号」答成 2024 年）
+    val timeHit = Regex("几号|多少号|星期几|周几|礼拜几|几点了?|现在时间|当前时间|今天.{0,3}日期|现在几点|今天日期").containsMatchIn(t) ||
+        Regex("^(今天|现在|当前)?(几号|多少号|时间|日期)$").matches(t)
+    if (timeHit && "datetime" in availableToolIds) return ToolNudgeKind.TIME
+    // 纯算式：整条就是数学表达式或算式+等号
+    val calcCore = t.trimEnd('=', '＝', '?', '？', '。').replace(" ", "")
+    if (Regex("^[0-9]+([0-9.\\+\\-*/^%()]*[\\+\\-*/^%()])[0-9.+\\-*/^%()]*$").matches(calcCore) && "calculator" in availableToolIds) {
+        return ToolNudgeKind.CALC
+    }
+    return null
+}
+
+fun toolNudgeMessage(kind: ToolNudgeKind, style: ToolProtocolStyle): String {
+    val toolName = if (kind == ToolNudgeKind.TIME) "datetime" else "calculator"
+    val argsDesc = if (kind == ToolNudgeKind.TIME) "{}" else "{\"expression\":\"算式\"}"
+    return if (style == ToolProtocolStyle.QWEN) {
+        "[系统工具提醒（非用户新话题）] 你上一条回复没有调用工具、而是凭记忆直接给出了答案，这在时间/计算问题上是错误的。" +
+            "请现在重新回答：整条回复只输出一个 <tool_call> 工具块调用 $toolName（例如 arguments 为 $argsDesc），" +
+            "格式为 <tool_call>{\"name\":\"$toolName\",\"arguments\":$argsDesc}</tool_call>，不要直接写日期或算式结果文字。"
+    } else {
+        "[System tool reminder] Your previous answer guessed without calling a tool. Now call the tool `$toolName` " +
+            "using the required <tool_call>{\"name\":\"$toolName\",\"arguments\":$argsDesc}</tool_call> format only, then answer after receiving the result."
+    }
 }
 
 /** 工具结果回填文本（纯文本包装，绝不向非 Qwen 模型塞未特殊编码的 <|...|> 特殊 token 字符串）。 */
@@ -440,7 +493,7 @@ private val LOCAL_ACTION_SINGLE_CHARS = charArrayOf(
 private val LOCAL_ACTION_KEYWORDS = listOf(
     "运行", "执行", "生成", "文件", "邮件", "短信", "电话", "地图", "定位", "天气",
     "时间", "日期", "电量", "设备", "网页", "链接", "截图", "安装", "删除", "保存",
-    "搜索", "计算", "帮我", "请帮"
+    "搜索", "计算", "帮我", "请帮", "今天", "几号", "星期", "几点", "日期"
 )
 
 fun shouldExposeToolsForLocalTurn(lastUserText: String): Boolean {
@@ -690,4 +743,12 @@ fun detectGroupSilentCall(raw: String): Boolean {
         if (norm == GROUP_STAY_SILENT_TOOL) return true
     }
     return false
+}
+
+
+/** 消息正文纯文本（用于「选取文字」面板：优先拼 parts 正文，回退 m.content）。 */
+fun selectableMessageText(m: com.aibox.data.model.ChatMessage): String {
+    val fromParts = m.parts.filter { it.kind == MsgPart.KIND_TEXT && it.text.isNotBlank() }
+        .joinToString("\n\n") { it.text.trim() }.trim()
+    return fromParts.ifBlank { m.content.trim() }
 }

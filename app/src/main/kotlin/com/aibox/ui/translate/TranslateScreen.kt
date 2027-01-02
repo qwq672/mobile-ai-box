@@ -112,18 +112,28 @@ object TranslateLanguages {
 object TranslatePresetBridge {
     @Volatile private var source: String? = null
     @Volatile private var target: String? = null
+    @Volatile private var text: String? = null
 
     fun set(source: String?, target: String?) {
         this.source = source
         this.target = target
+        this.text = null
     }
 
-    fun consume(): Pair<String?, String?> {
+    fun setText(value: String) {
+        this.source = null
+        this.target = null
+        this.text = value
+    }
+
+    fun consume(): Triple<String?, String?, String?> {
         val s = source
         val t = target
+        val x = text
         source = null
         target = null
-        return s to t
+        text = null
+        return Triple(s, t, x)
     }
 }
 
@@ -149,7 +159,7 @@ fun TranslateScreen(onBack: () -> Unit) {
 
     var fromCode by remember { mutableStateOf(initialFrom) }
     var toCode by remember { mutableStateOf(initialTo) }
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(preset.third.orEmpty()) }
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -209,6 +219,8 @@ fun TranslateScreen(onBack: () -> Unit) {
         t.language = loc
         t.speak(output, TextToSpeech.QUEUE_FLUSH, null, "translate-${System.currentTimeMillis()}")
     }
+
+    var presetAutoStarted by remember { mutableStateOf(false) }
 
     fun doTranslate() {
         val text = input.trim()
@@ -306,6 +318,13 @@ fun TranslateScreen(onBack: () -> Unit) {
             } finally {
                 busy = false
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!presetAutoStarted && preset.third?.isNotBlank() == true) {
+            presetAutoStarted = true
+            doTranslate()
         }
     }
 

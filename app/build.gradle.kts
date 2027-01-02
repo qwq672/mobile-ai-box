@@ -23,14 +23,14 @@ val aiboxNpu = providers.gradleProperty("aibox.npu")
 /**
  * 离线 ONNX ASR（sherpa-onnx）构建开关。
  *
- * 默认关闭：不打 sherpa-onnx AAR（~47MB），默认 CI / 出包零风险、体积不变。
+ * 默认开启（v270102-3 起）：自动打包 sherpa-onnx arm64 原生库，让离线语音识别开箱可用；仍可用 -Paibox.asr.sherpa=false 关闭。
  * 开启方式：`./gradlew assembleRelease -Paibox.asr.sherpa=true`。
  * OnnxAsrProvider 用反射访问，无编译期依赖，故默认关闭也能编译通过；
  * 仅 isAvailable() 在类不存在时返回 false，自动回退 system provider。
  */
 val aiboxAsrSherpa = providers.gradleProperty("aibox.asr.sherpa")
     .map { it.equals("true", ignoreCase = true) }
-    .getOrElse(false)
+    .getOrElse(true)
 
 android {
     namespace = "com.aibox"
@@ -45,8 +45,8 @@ android {
         targetSdk = 34
         // 版本规范：测试版 vYYMMDD-N（当日第 N 个测试版），正式版 vYYMMDD。
         // versionCode 用 YYMMDDNN，保证随每次交付递增，避免覆盖安装仍显示旧版本。
-        versionCode = 27010202
-        versionName = "v270102-2"
+        versionCode = 27010203
+        versionName = "v270102-3"
 
         // 离线 ONNX ASR 开关传给代码（用于设置页展示能力状态）
         buildConfigField("boolean", "AIBOX_ASR_SHERPA", aiboxAsrSherpa.toString())

@@ -1751,6 +1751,7 @@ class ChatViewModel : ViewModel() {
         var consecutiveToolOnlyRounds = 0
         var toolExecutedInPrevRound = false
         var toolEmptyNudges = 0
+        var toolNudgeDone = false
         // 工具预算耗尽后不直接硬停：下一轮撤掉工具协议，追加一条系统提示让模型用文字收尾。
         var toolBudgetExhausted = false
         // 轮次硬护栏同上：上限调大时不能被旧护栏提前截断。
@@ -1853,7 +1854,8 @@ class ChatViewModel : ViewModel() {
                         inFlightToolStartIndex = inFlightToolStartIdx,
                         hasActiveTools = tools.isNotEmpty() && !toolBudgetExhausted,
                         toolStyle = toolStyle,
-                        fewShotCalculatorExposed = tools.any { it.name == "calculator" }
+                        fewShotCalculatorExposed = tools.any { it.name == "calculator" },
+                        fewShotDateTimeExposed = tools.any { it.name == "datetime" }
                     ),
                     thinkingMode = thinkingEnabled,
                     toolMode = tools.isNotEmpty() && !toolBudgetExhausted,
@@ -1931,6 +1933,33 @@ class ChatViewModel : ViewModel() {
                 }
 
                 if (call == null) {
+                    // 确定性工具兜底（只针对时间/日期与纯算式，整轮最多一次）：
+                    // 本地非思考模式下小模型容易凭记忆直接编日期/算式结果，丢弃这段幻觉正文并明确要求调用工具。
+                    if (!isCloud && !roleplay && !toolBudgetExhausted && !toolNudgeDone &&
+                        !toolExecutedInPrevRound && failure == null && !run.cancelRequested && rounds < hardRoundCap
+                    ) {
+                        val lastRealUser = conv.lastOrNull {
+                            it.role == "user" && !it.content.startsWith("<tool_response>") &&
+                                !it.content.startsWith("[工具 ") && !it.content.startsWith("[系统工具提醒") &&
+                                !it.content.startsWith("[Tool result") && !it.content.startsWith("[工具 ")
+                        }?.content.orEmpty()
+                        val nudgeKind = missingToolNudge(lastRealUser, tools.map { it.name }.toSet())
+                        if (nudgeKind != null) {
+                            toolNudgeDone = true
+                            rawAll.setLength(roundBase.length)
+                            typewriter?.reset(roundBase.length, roundBase)
+                            publishStream(run, rawAll.toString(), parts.toList())
+                            conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
+                            conv += ChatMessage(
+                                role = "user",
+                                content = toolNudgeMessage(nudgeKind, toolStyle),
+                                sessionId = sid
+                            )
+                            rounds++
+                            LogSystem.info("aibox.ui.chat", "本地工具兜底 nudge 触发 kind=$nudgeKind round=$rounds")
+                            continue
+                        }
+                    }
                     // 刚执行完工具但模型空回复（小模型在 user/tool 角色后偶发立即吐 EOS）：自动补一条明确指令重试一轮，
                     // 最多重试 1 次；仍为空则由后面的兜底文案接住，不弹错误卡。
                     if (!isCloud && !toolBudgetExhausted && toolExecutedInPrevRound && toolEmptyNudges < 1 &&
@@ -3246,7 +3275,8 @@ class ChatViewModel : ViewModel() {
         inFlightToolStartIndex: Int = -1,
         hasActiveTools: Boolean = false,
         toolStyle: ToolProtocolStyle = ToolProtocolStyle.QWEN,
-        fewShotCalculatorExposed: Boolean = false
+        fewShotCalculatorExposed: Boolean = false,
+        fewShotDateTimeExposed: Boolean = false
     ): List<NativeBridge.ChatMsg> {
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val list = mutableListOf<NativeBridge.ChatMsg>()
@@ -3260,16 +3290,18 @@ class ChatViewModel : ViewModel() {
         val sys = if (roleplay) {
             listOf(buildRoleplayPrompt(), extraSystem.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
         } else {
+            // 顺序要点：记忆/角色补充放在工具提示之前，让工具规则成为 system 的最后一段（近因效应）。
+            // 开启工具暴露时暂不注入富回答的 {{?术语}} 等额外标记语法，避免与工具块争夺输出格式。
             listOf(
                 systemPrompt.trim(),
                 levelHint,
                 UI_CAPABILITY_HINT,
-                if (_ui.value.choicesBeta) CHOICES_BETA_HINT else "",
-                if (_ui.value.richAnswer) RICH_ANSWER_HINT else "",
-                IMAGE_AWARE_HINT_LOCAL,
+                if (_ui.value.choicesBeta && !hasActiveTools) CHOICES_BETA_HINT else "",
+                if (_ui.value.richAnswer && !hasActiveTools) RICH_ANSWER_HINT else "",
+                if (hasActiveTools) "" else IMAGE_AWARE_HINT_LOCAL,
                 com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance).buildContextHint(_ui.value.sessionId),
-                toolPrompt,
-                extraSystem.trim()
+                extraSystem.trim(),
+                toolPrompt
             ).filter { it.isNotBlank() }.joinToString("\n\n")
         }
         if (sys.isNotBlank()) {
@@ -3278,7 +3310,7 @@ class ChatViewModel : ViewModel() {
         if (hasActiveTools && !roleplay && toolPrompt.isNotBlank()) {
             // 必须与本轮真实暴露给模型的 tools 一致：若用户禁用 calculator，不能演示调用它（会被白名单拦截空转）
             val hasCalc = fewShotCalculatorExposed
-            for ((r, c) in toolFewShotMessages(toolStyle, hasCalc)) {
+            for ((r, c) in toolFewShotMessages(toolStyle, hasCalc, hasDateTime = fewShotDateTimeExposed)) {
                 list.add(NativeBridge.ChatMsg(role = r, content = c))
             }
         }
