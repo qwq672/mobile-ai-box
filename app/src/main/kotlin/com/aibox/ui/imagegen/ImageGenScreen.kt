@@ -88,7 +88,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ImageGenScreen(
     onBack: () -> Unit,
-    vm: ImageGenViewModel = viewModel()
+    vm: ImageGenViewModel = viewModel(),
+    embedded: Boolean = false
 ) {
     val cloud by vm.cloud.collectAsStateWithLifecycle()
     val local by vm.localUi.collectAsStateWithLifecycle()
@@ -103,16 +104,18 @@ fun ImageGenScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            DsTopBar(
-                title = { Text("图像生成", fontFamily = FontFamily.SansSerif, fontSize = 19.sp, fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface
+            if (!embedded) {
+                DsTopBar(
+                    title = { Text("图像生成", fontFamily = FontFamily.SansSerif, fontSize = 19.sp, fontWeight = FontWeight.SemiBold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回") }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
-            )
+            }
         }
     ) { padding ->
         LazyColumn(

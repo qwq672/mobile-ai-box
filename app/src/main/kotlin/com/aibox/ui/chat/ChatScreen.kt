@@ -387,6 +387,7 @@ fun ChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var clearOpen by remember { mutableStateOf(false) }
     var sheetOpen by remember { mutableStateOf(false) }
+    var toolHubOpen by remember { mutableStateOf(false) }
     // 加号菜单/思考档位/联网模式全部走统一 AIBoxSheet（动画与容器由组件自己负责）
     var thinkingDialog by remember { mutableStateOf(false) }
     var processDialog by remember { mutableStateOf(false) }
@@ -1278,69 +1279,32 @@ fun ChatScreen(
         )
     }
 
-    // ===== 加号菜单：统一 AIBoxSheet 底部面板（squircle 顶部 + 统一头部/边距） =====
+    // ===== 加号菜单：附件三宫格 + 4 行本轮设置（原过程显示/角色/MCP/工具开关收进「工具」二级面板） =====
     if (sheetOpen) {
+        val mountedSkillCount = remember(sheetOpen, skillSheetOpen) {
+            runCatching { vm.getMountedSkills().size }.getOrDefault(0)
+        }
         AIBoxSheet(
             onDismiss = { sheetOpen = false },
-            title = "本轮设置"
+            title = "添加到对话"
         ) {
-                SheetSettingRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Bulb,
-                    title = "思考",
-                    value = when (ui.thinkingLevel) {
-                        "off" -> "关闭"
-                        "low" -> "低"
-                        "high" -> "高"
-                        else -> "中"
-                    },
-                    onClick = { thinkingDialog = true }
-                )
-                SheetSettingRow(
-                    icon = if (networkMode == com.aibox.domain.tool.NetworkMode.SEARCH) {
-                        com.aibox.ui.components.AIBoxIcons.Globe
-                    } else {
-                        com.aibox.ui.components.AIBoxIcons.Translate
-                    },
-                    title = "联网",
-                    value = networkMode.label,
-                    onClick = { networkDialog = true }
-                )
-                SheetSettingRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Wrench,
-                    title = "工具",
-                    value = "已启用 ${enabledTools.size} 个",
-                    onClick = {
-                        sheetOpen = false
-                        onOpenToolSettings()
-                    }
-                )
-                SheetSettingRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Chip,
-                    title = "过程显示",
-                    value = when (ui.processMode) {
-                        "expanded" -> "保持展开"
-                        "minimal" -> "仅显示结果"
-                        else -> "完成后收起"
-                    },
-                    onClick = { processDialog = true }
-                )
-                HorizontalDivider(
-                    Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                )
-                SheetActionRow(
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SheetAttachTile(
                     icon = com.aibox.ui.components.AIBoxIcons.Camera,
-                    title = "拍照",
-                    subtitle = "调用相机，拍完直接发送",
+                    label = "拍照",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         sheetOpen = false
                         launchCamera()
                     }
                 )
-                SheetActionRow(
+                SheetAttachTile(
                     icon = com.aibox.ui.components.AIBoxIcons.Image,
-                    title = "照片",
-                    subtitle = "从相册选择图片",
+                    label = "照片",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         sheetOpen = false
                         photoPicker.launch(
@@ -1348,64 +1312,106 @@ fun ChatScreen(
                         )
                     }
                 )
-                SheetActionRow(
+                SheetAttachTile(
                     icon = com.aibox.ui.components.AIBoxIcons.Attach,
-                    title = "文件",
-                    subtitle = "任意文档 / PDF / 压缩包（同时存入工作区）",
+                    label = "文件",
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         sheetOpen = false
                         filePicker.launch(arrayOf("*/*"))
                     }
                 )
-                HorizontalDivider(
-                    Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                )
-                SheetActionRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Bulb,
-                    title = "角色扮演与我的身份",
-                    subtitle = if (ui.mode == "ROLEPLAY") "当前角色：${ui.characterName} · 当前身份：${ui.personaName.ifBlank { "未设置" }} · 点击切换" else "选择角色、编辑我的人设与设定",
-                    onClick = {
-                        sheetOpen = false
-                        if (ui.mode == "ROLEPLAY") roleplaySheetOpen = true else onOpenRoleplay()
-                    }
-                )
-                SheetActionRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Wrench,
-                    title = "Linux 沙盒与工作区",
-                    subtitle = "终端、已上传文件与生成文件",
-                    onClick = {
-                        sheetOpen = false
-                        onOpenWorkspace()
-                    }
-                )
-                SheetActionRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Translate,
-                    title = "翻译",
-                    subtitle = "内置多语种互译，无需安装插件",
-                    onClick = {
-                        sheetOpen = false
-                        onOpenTranslate()
-                    }
-                )
-                SheetActionRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Book,
-                    title = "技能挂载与 Skill 管理",
-                    subtitle = if (ui.mode == "ROLEPLAY") "角色扮演会话不注入技能（保持人设纯粹）" else "手动挂载技能正文到本次对话，或导入/编辑 SKILL.md",
-                    onClick = {
-                        sheetOpen = false
-                        skillSheetOpen = true
-                    }
-                )
-                SheetActionRow(
-                    icon = com.aibox.ui.components.AIBoxIcons.Hub,
-                    title = "MCP 服务器",
-                    subtitle = "连接远程 MCP 工具服务器（Streamable HTTP / SSE）",
-                    onClick = {
-                        sheetOpen = false
-                        onOpenMcp()
-                    }
-                )
+            }
+            Spacer(Modifier.height(8.dp))
+            SheetSettingRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Globe,
+                title = "联网",
+                value = networkMode.label,
+                onClick = { networkDialog = true }
+            )
+            SheetSettingRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Bulb,
+                title = "思考",
+                value = when (ui.thinkingLevel) {
+                    "off" -> "关闭"
+                    "low" -> "低"
+                    "high" -> "高"
+                    else -> "中"
+                },
+                onClick = { thinkingDialog = true }
+            )
+            SheetSettingRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Wrench,
+                title = "工具",
+                value = "已启用 ${enabledTools.size} 个",
+                onClick = {
+                    sheetOpen = false
+                    toolHubOpen = true
+                }
+            )
+            SheetSettingRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Book,
+                title = "技能",
+                value = when {
+                    ui.mode == "ROLEPLAY" -> "角色会话不注入"
+                    mountedSkillCount > 0 -> "已挂 $mountedSkillCount 个"
+                    else -> "未挂载"
+                },
+                onClick = {
+                    sheetOpen = false
+                    skillSheetOpen = true
+                }
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    // 工具二级面板：收纳加号主面板移出的工具开关、过程显示、角色与身份、MCP，原有功能一个不丢
+    if (toolHubOpen) {
+        AIBoxSheet(
+            onDismiss = { toolHubOpen = false },
+            title = "工具与对话过程"
+        ) {
+            SheetActionRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Wrench,
+                title = "工具开关与调用设置",
+                subtitle = "已启用 ${enabledTools.size} 个工具，管理工具权限与参数",
+                onClick = {
+                    toolHubOpen = false
+                    onOpenToolSettings()
+                }
+            )
+            SheetActionRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Chip,
+                title = "过程显示",
+                subtitle = "当前：" + when (ui.processMode) {
+                    "expanded" -> "保持展开"
+                    "minimal" -> "仅显示结果"
+                    else -> "完成后收起"
+                },
+                onClick = {
+                    toolHubOpen = false
+                    processDialog = true
+                }
+            )
+            SheetActionRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Bulb,
+                title = "角色扮演与我的身份",
+                subtitle = if (ui.mode == "ROLEPLAY") "当前角色：${ui.characterName} · 当前身份：${ui.personaName.ifBlank { "未设置" }} · 点击切换" else "选择角色、编辑我的人设与设定",
+                onClick = {
+                    toolHubOpen = false
+                    if (ui.mode == "ROLEPLAY") roleplaySheetOpen = true else onOpenRoleplay()
+                }
+            )
+            SheetActionRow(
+                icon = com.aibox.ui.components.AIBoxIcons.Hub,
+                title = "MCP 服务器",
+                subtitle = "连接远程 MCP 工具服务器（Streamable HTTP / SSE）",
+                onClick = {
+                    toolHubOpen = false
+                    onOpenMcp()
+                }
+            )
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -1771,6 +1777,38 @@ private fun SheetSettingRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
         )
+    }
+}
+
+/** 加号面板顶部附件三宫格：圆角纸感小方块 + 单色线性图标 + 短标签。 */
+@Composable
+private fun SheetAttachTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(label, fontFamily = FontFamily.SansSerif, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+        }
     }
 }
 

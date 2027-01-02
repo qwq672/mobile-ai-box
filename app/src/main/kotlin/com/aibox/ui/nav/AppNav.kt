@@ -134,6 +134,8 @@ sealed class Dest(val route: String, val label: Int, val icon: ImageVector) {
     data object Skills : Dest("skills", R.string.nav_skills, com.aibox.ui.components.AIBoxIcons.Book)
     data object Mcp : Dest("mcp_servers", R.string.nav_mcp, com.aibox.ui.components.AIBoxIcons.Hub)
     data object ImageGen : Dest("image_gen", R.string.nav_image_gen, com.aibox.ui.components.AIBoxIcons.ImageGen)
+    data object MediaStudio : Dest("media_studio", R.string.nav_image_gen, com.aibox.ui.components.AIBoxIcons.ImageGen)
+    data object ModelLab : Dest("model_lab", R.string.nav_benchmark, com.aibox.ui.components.AIBoxIcons.Chart)
     data object Roleplay : Dest("roleplay", R.string.nav_roleplay, com.aibox.ui.components.AIBoxIcons.Mask)
     data object DebugChat : Dest("debug_chat", R.string.nav_debug_chat, com.aibox.ui.components.AIBoxIcons.Sliders)
     data object Logs : Dest("logs", R.string.nav_logs, com.aibox.ui.components.AIBoxIcons.ListDoc)
@@ -625,7 +627,8 @@ private fun MainNav(initialRoute: String? = null, onInitialRouteConsumed: () -> 
                         onOpenReset = { nav.navigate(Dest.ResetSettings.route) },
                         onOpenDataManagement = { nav.navigate(Dest.DataManagement.route) },
                         onOpenSearch = { nav.navigate(Dest.Search.route) },
-                        onOpenFrameworks = { nav.navigate(Dest.Frameworks.route) }
+                        onOpenFrameworks = { nav.navigate(Dest.Frameworks.route) },
+                        onOpenWorkspace = { nav.navigate(Dest.Workspace.route) }
                     )
                 }
                 composable(Dest.DataManagement.route) {
@@ -736,6 +739,18 @@ private fun MainNav(initialRoute: String? = null, onInitialRouteConsumed: () -> 
                     // 图像生成页框架（参数表单 / 模块发现 / 队列占位；推理后端待接入）
                     ImageGenScreen(onBack = { nav.popBackStack() })
                 }
+                composable(Dest.MediaStudio.route) {
+                    com.aibox.ui.studio.MediaStudioScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenModules = { nav.navigate(Dest.Modules.route) }
+                    )
+                }
+                composable(Dest.ModelLab.route) {
+                    com.aibox.ui.lab.ModelLabScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenAutoTune = { nav.navigate(Dest.AutoTune.route) { launchSingleTop = true } }
+                    )
+                }
                 composable("roleplay_identity") {
                     SettingsScreen(
                         onOpenThermal = { nav.navigate(Dest.Thermal.route) },
@@ -754,6 +769,7 @@ private fun MainNav(initialRoute: String? = null, onInitialRouteConsumed: () -> 
                         onOpenDataManagement = { nav.navigate(Dest.DataManagement.route) },
                         onOpenSearch = { nav.navigate(Dest.Search.route) },
                         onOpenFrameworks = { nav.navigate(Dest.Frameworks.route) },
+                        onOpenWorkspace = { nav.navigate(Dest.Workspace.route) },
                         initialSubPage = 4,
                         onExitSubPage = { nav.popBackStack() }
                     )

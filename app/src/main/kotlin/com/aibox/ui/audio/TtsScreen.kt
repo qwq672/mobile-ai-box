@@ -66,7 +66,8 @@ fun TtsScreen(
     onBack: () -> Unit,
     vm: TtsViewModel = viewModel(
         factory = TtsViewModelFactory(AIBoxApp.instance.container.audioProviderRegistry)
-    )
+    ),
+    embedded: Boolean = false
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val providers by vm.providers.collectAsStateWithLifecycle()
@@ -78,14 +79,16 @@ fun TtsScreen(
 
     Scaffold(
         topBar = {
-            DsTopBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = { Text("语音合成", style = Type.titleLarge) }
-            )
+            if (!embedded) {
+                DsTopBar(
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    title = { Text("语音合成", style = Type.titleLarge) }
+                )
+            }
         }
     ) { inner ->
         LazyColumn(

@@ -190,9 +190,10 @@ fun AppDrawerSheet(
             val navEntries = listOf(
                 DrawerNavEntry(Dest.Home.route, "工作台", com.aibox.ui.components.AIBoxIcons.Home),
                 DrawerNavEntry(Dest.Models.route, "模型", com.aibox.ui.components.AIBoxIcons.Chip),
-                DrawerNavEntry(Dest.Benchmark.route, "实验室", com.aibox.ui.components.AIBoxIcons.Chart),
+                DrawerNavEntry(Dest.MediaStudio.route, "媒体工作室", com.aibox.ui.components.AIBoxIcons.ImageGen),
+                DrawerNavEntry(Dest.Translate.route, "翻译", com.aibox.ui.components.AIBoxIcons.Translate),
+                DrawerNavEntry(Dest.ModelLab.route, "模型实验室", com.aibox.ui.components.AIBoxIcons.Chart),
                 DrawerNavEntry(Dest.History.route, "历史话题", com.aibox.ui.components.AIBoxIcons.History),
-                DrawerNavEntry(Dest.Workspace.route, "Linux 工作区", com.aibox.ui.components.AIBoxIcons.Terminal),
                 DrawerNavEntry(Dest.Skills.route, "技能（Skills）", com.aibox.ui.components.AIBoxIcons.Book),
                 DrawerNavEntry(Dest.Mcp.route, "MCP 服务器", com.aibox.ui.components.AIBoxIcons.Hub)
             )

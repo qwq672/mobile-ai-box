@@ -95,7 +95,8 @@ import kotlinx.coroutines.launch
 fun BenchmarkScreen(
     onBack: (() -> Unit)? = null,
     onOpenAutoTune: (() -> Unit)? = null,
-    vm: BenchmarkViewModel = viewModel()
+    vm: BenchmarkViewModel = viewModel(),
+    embedded: Boolean = false
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val drawerState = com.aibox.ui.nav.LocalDrawerState.current
@@ -115,31 +116,33 @@ fun BenchmarkScreen(
 
     Scaffold(
         topBar = {
-            DsTopBar(
-                modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
-                navigationIcon = {
-                    if (onBack != null) {
-                        // 从 Home 进入时显示返回按钮
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
+            if (!embedded) {
+                DsTopBar(
+                    modifier = Modifier.dsProgressiveGlass(hazeState, MaterialTheme.colorScheme.background, glassMode, isTop = true),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
+                    navigationIcon = {
+                        if (onBack != null) {
+                            // 从 Home 进入时显示返回按钮
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
+                            }
+                        } else {
+                            // 直接启动时显示汉堡菜单
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                            }
                         }
-                    } else {
-                        // 直接启动时显示汉堡菜单
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                    },
+                    title = { Text("基准测试", style = Type.titleLarge, fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+                    actions = {
+                        if (onOpenAutoTune != null) {
+                            IconButton(onClick = onOpenAutoTune) {
+                                Icon(Icons.Outlined.Tune, contentDescription = "自动调优")
+                            }
                         }
                     }
-                },
-                title = { Text("基准测试", style = Type.titleLarge, fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
-                actions = {
-                    if (onOpenAutoTune != null) {
-                        IconButton(onClick = onOpenAutoTune) {
-                            Icon(Icons.Outlined.Tune, contentDescription = "自动调优")
-                        }
-                    }
-                }
-            )
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { inner ->

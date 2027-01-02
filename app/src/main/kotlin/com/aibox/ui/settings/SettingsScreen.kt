@@ -162,6 +162,7 @@ fun SettingsScreen(
     onOpenSearch: () -> Unit = {},
     // 推理框架与按需运行库（.so 下载与安装）独立管理页
     onOpenFrameworks: () -> Unit = {},
+    onOpenWorkspace: () -> Unit = {},
     initialSubPage: Int = 0,
     onExitSubPage: (() -> Unit)? = null
 ) {
@@ -691,6 +692,13 @@ fun SettingsScreen(
                             title = "数据导入与导出",
                             icon = Icons.Outlined.SettingsBackupRestore,
                             onClick = onOpenDataManagement
+                        )
+                        CardDivider(startIndent = 48.dp)
+                        QuickEntryRow(
+                            title = "Linux 工作区",
+                            subtitle = "终端、上传文件与任务产物",
+                            icon = com.aibox.ui.components.AIBoxIcons.Terminal,
+                            onClick = onOpenWorkspace
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
