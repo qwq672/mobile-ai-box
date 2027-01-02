@@ -3,6 +3,7 @@ package com.aibox.ui.home
 import com.aibox.ui.theme.squircleShape
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.tween
@@ -57,6 +58,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -172,6 +174,7 @@ fun HomeScreen(
 
     // 动态问候与可点击轻建议：节日 / 周末 / 最近会话 / 本地使用情况
     val greetingPlan = rememberGreetingPlan(hasModel = currentModelLabel != "选择模型")
+    val homeBgPath by container.settingsRepository.homeBackgroundPath.collectAsState(initial = "")
 
     val hazeState = rememberAIBoxHazeState()
     val glassMode = LocalGlassMode.current
@@ -253,6 +256,9 @@ fun HomeScreen(
                     .fillMaxSize()
                     .homeBackdrop()
             )
+            if (homeBgPath.isNotBlank()) {
+                CustomHomeWallpaper(imagePath = homeBgPath)
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = listState,

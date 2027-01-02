@@ -2,11 +2,17 @@ package com.aibox.ui.home
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -138,4 +144,60 @@ fun Modifier.homeBackdrop(): Modifier = composed {
 
         drawContent()
     }
+}
+
+/** 用户自定义主页背景图层：叠在程序化纸感壁纸上，带纸色柔纱保证前景卡片与文字清晰可读。 */
+@Composable
+fun CustomHomeWallpaper(imagePath: String, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val paper = MaterialTheme.colorScheme.background
+    val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null, key1 = imagePath
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val f = java.io.File(imagePath)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(f.absolutePath, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 2160) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)?.let {
+                    it.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    val image = bmp ?: return
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .drawWithContent {
+                // 裁满屏幕（ContentScale.Crop 等价计算）
+                val scale = maxOf(size.width / image.width, size.height / image.height)
+                val dw = image.width * scale
+                val dh = image.height * scale
+                drawImage(
+                    image = image,
+                    srcOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                    srcSize = androidx.compose.ui.unit.IntSize(image.width, image.height),
+                    dstOffset = androidx.compose.ui.unit.IntOffset(((size.width - dw) / 2f).toInt(), ((size.height - dh) / 2f).toInt()),
+                    dstSize = androidx.compose.ui.unit.IntSize(dw.toInt(), dh.toInt()),
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High
+                )
+                // 纸色柔纱：上半部更通透展示壁纸，底部渐浓与纸卡融为一体
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            paper.copy(alpha = if (isDark) 0.72f else 0.58f),
+                            paper.copy(alpha = if (isDark) 0.78f else 0.66f),
+                            paper.copy(alpha = 0.94f)
+                        )
+                    ),
+                    size = size
+                )
+            }
+    )
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -120,20 +122,22 @@ fun DsSignalDot(
 
 enum class SignalKind { Ready, Busy, Error, Idle }
 
-/** 纸感单卡容器：统一 surfaceContainerLow + 1dp hairline + 0 阴影，告别层层投影。 */
+/** 纸感统一卡片容器：微阴影（2dp）+ 柔和 hairline，跟随全局 squircle 与圆角倍率，全站 Ds 页面自动绑定。 */
 @Composable
 fun DsGroupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), MaterialTheme.shapes.large),
-        content = content
-    )
+    androidx.compose.material3.Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = 2.dp,
+        tonalElevation = 0.dp,
+        border = androidx.compose.foundation.BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
 }
 
 /**
@@ -147,7 +151,7 @@ fun DsDivider(indented: Boolean = true) {
             .fillMaxWidth()
             .padding(start = if (indented) 54.dp else 16.dp, end = 16.dp)
             .height(0.5.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
     )
 }
 
@@ -173,8 +177,8 @@ fun DsSectionLabel(title: String, index: String? = null) {
         }
         Text(
             text = title,
-            fontFamily = FontFamily.SansSerif,
-            fontSize = 13.sp,
+            fontFamily = com.aibox.ui.theme.NotoSerifScFamily,
+            fontSize = 13.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Medium
         )
@@ -193,12 +197,23 @@ fun DsRow(
     showArrow: Boolean = onClick != null,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val rowAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isPressed) 0.68f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(
+            com.aibox.ui.theme.MotionSpec.pressMs,
+            easing = com.aibox.ui.theme.MotionSpec.enterEasing
+        ),
+        label = "dsRowPressAlpha"
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = if (subtitle != null) 56.dp else 52.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 12.dp else 9.dp),
+            .then(if (onClick != null) Modifier.clickable(interactionSource = interactionSource, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick) else Modifier)
+            .graphicsLayer { alpha = rowAlpha }
+            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 12.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -216,7 +231,7 @@ fun DsRow(
         ) {
             Text(
                 text = title,
-                fontFamily = FontFamily.SansSerif,
+                style = MaterialTheme.typography.titleSmall,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -250,10 +265,10 @@ fun DsRow(
             trailing()
         } else if (showArrow && onClick != null) {
             Icon(
-                Icons.Outlined.ChevronRight,
+                com.aibox.ui.components.AIBoxIcons.ChevronRight,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
             )
         }
     }
@@ -295,8 +310,22 @@ fun DsSegmented(
     ) {
         options.forEach { (id, label) ->
             val active = id == selected
-            val bg = if (active) MaterialTheme.colorScheme.surfaceContainerLowest
-                     else Color.Transparent
+            val bg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (active) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                animationSpec = androidx.compose.animation.core.tween(
+                    com.aibox.ui.theme.MotionSpec.shortMs,
+                    easing = com.aibox.ui.theme.MotionSpec.enterEasing
+                ),
+                label = "dsSegBg"
+            )
+            val fgColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = androidx.compose.animation.core.tween(
+                    com.aibox.ui.theme.MotionSpec.shortMs,
+                    easing = com.aibox.ui.theme.MotionSpec.enterEasing
+                ),
+                label = "dsSegFg"
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -320,8 +349,7 @@ fun DsSegmented(
                     text = label,
                     fontSize = 12.5.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = fgColor,
                     maxLines = 1
                 )
             }

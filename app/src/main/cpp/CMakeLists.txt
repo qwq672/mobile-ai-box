@@ -71,8 +71,26 @@ else()
     message(FATAL_ERROR "llama.cpp not found at ${LLAMA_DIR}")
 endif()
 
+# 原生 Jinja 模板渲染（minja）：直接用模型 GGUF 内嵌 Jinja 模板渲染 tools / tool_calls / enable_thinking，
+# 与 llama-server / PocketPal 的模板行为一致；源文件来自已 pin 的 llama.cpp common 目录，不引入外部依赖。
+set(AIBOX_JINJA_SOURCES "")
+if(EXISTS ${LLAMA_DIR}/common/jinja/runtime.cpp)
+    set(AIBOX_JINJA_SOURCES
+        ${LLAMA_DIR}/common/jinja/lexer.cpp
+        ${LLAMA_DIR}/common/jinja/parser.cpp
+        ${LLAMA_DIR}/common/jinja/runtime.cpp
+        ${LLAMA_DIR}/common/jinja/string.cpp
+        ${LLAMA_DIR}/common/jinja/value.cpp
+        ${LLAMA_DIR}/common/jinja/caps.cpp
+        ${LLAMA_DIR}/common/json.cpp
+        ${LLAMA_DIR}/common/unicode.cpp
+    )
+endif()
+
 add_library(aibox SHARED
     native_bridge.cpp
+    aibox_jinja.cpp
+    ${AIBOX_JINJA_SOURCES}
     bridge.cpp
     memory_pool.cpp
     thermals.cpp
@@ -81,6 +99,7 @@ add_library(aibox SHARED
 
 target_include_directories(aibox PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LLAMA_DIR}/common
     ${LLAMA_DIR}/include
     ${LLAMA_DIR}/ggml/include
     ${LLAMA_DIR}/tools/mtmd

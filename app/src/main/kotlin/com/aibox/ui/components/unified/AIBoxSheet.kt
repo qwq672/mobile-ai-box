@@ -80,6 +80,7 @@ fun AIBoxSheet(
                 ) {
                     Text(
                         text = title,
+                        fontFamily = com.aibox.ui.theme.NotoSerifScFamily,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = Colors.onSurface,
                         modifier = Modifier.weight(1f)

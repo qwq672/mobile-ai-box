@@ -4,9 +4,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -230,42 +233,60 @@ fun RoleplayScreen(
         ) {
             item(key = "top_actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { importOpen = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("在线搜索 / 导入角色卡（Chub · PNG · 链接）", fontSize = 13.5.sp)
+                    // 统一导入横幅卡：图标徽章 + 单行标题 + 副说明 + 右箭头，不再是大色块换行按钮
+                    com.aibox.ui.components.AIBoxCard(
+                        onClick = { importOpen = true },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(com.aibox.ui.theme.squircleShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(com.aibox.ui.components.AIBoxIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("导入角色卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text("Chub 在线搜索 · PNG 立绘卡 · 链接解析", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                            Icon(com.aibox.ui.components.AIBoxIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+                        }
                     }
-                    OutlinedTextField(
+                    com.aibox.ui.components.AIBoxTextField(
                         value = query,
                         onValueChange = { query = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("搜索角色、性格或世界观…", fontSize = 13.sp) },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        shape = RoundedCornerShape(10.dp)
+                        placeholder = "搜索角色、性格或世界观…",
+                        leadingIcon = com.aibox.ui.components.AIBoxIcons.Search
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenIdentity).padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenIdentity).padding(vertical = 4.dp, horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("默认身份「$defaultPersonaName」在 设置 → 我的身份 中管理与更换头像", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        Icon(com.aibox.ui.components.AIBoxIcons.Info, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("默认身份「$defaultPersonaName」可在 设置 → 我的身份 中管理与更换头像", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), lineHeight = 16.sp)
                     }
                 }
             }
 
             item(key = "section_header") {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("角色库", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("角色库", fontFamily = com.aibox.ui.theme.NotoSerifScFamily, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(8.dp))
-                    Text("${filtered.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    com.aibox.ui.components.AIBoxBadge("${filtered.size}")
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { editorTarget = blankCharacter() }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(2.dp))
-                        Text("手动新建", fontSize = 12.sp)
-                    }
+                    com.aibox.ui.components.AIBoxButton(
+                        text = "手动新建", onClick = { editorTarget = blankCharacter() },
+                        compact = true, style = com.aibox.ui.components.AIBoxButtonStyle.TONAL,
+                        leadingIcon = com.aibox.ui.components.AIBoxIcons.Add
+                    )
                 }
             }
 
@@ -309,11 +330,14 @@ private fun RolePosterCard(
 ) {
     val coverUri = character.cardImageUri.ifBlank { character.avatarImageUri }
     val bmp = rememberRoleplayBitmap(coverUri, maxDim = 900)
+    val cardShape = com.aibox.ui.theme.squircleShape(16.dp)
     Box(
         modifier = modifier
             .aspectRatio(3f / 4f)
-            .clip(RoundedCornerShape(14.dp))
+            .shadow(3.dp, cardShape)
+            .clip(cardShape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), cardShape)
             .clickable(onClick = onClick)
     ) {
         if (bmp != null) {
@@ -326,8 +350,33 @@ private fun RolePosterCard(
             )
         } else {
             val palette = MONAGRAM_GRADIENTS[(character.id.toInt() and 0x7fffffff) % MONAGRAM_GRADIENTS.size]
-            Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(palette)), contentAlignment = Alignment.Center) {
-                Text(character.name.trim().take(1).ifBlank { "角" }, fontSize = 48.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.82f))
+            Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(palette))) {
+                // 纸刊封面式衬线首字 + 细圆环水印，替代生硬的大字占位
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(92.dp)
+                        .offset(y = (-14).dp)
+                        .clip(CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        character.name.trim().take(1).ifBlank { "角" },
+                        fontFamily = com.aibox.ui.theme.NotoSerifScFamily,
+                        fontSize = 48.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.offset(y = (-2).dp)
+                    )
+                }
+                Text(
+                    "CHARACTER",
+                    fontSize = 9.sp,
+                    letterSpacing = 2.sp,
+                    color = Color.White.copy(alpha = 0.36f),
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 12.dp)
+                )
             }
         }
         Box(
@@ -341,18 +390,18 @@ private fun RolePosterCard(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .size(30.dp)
+                .padding(10.dp)
+                .size(28.dp)
                 .clip(CircleShape)
-                .background(Color(0x77000000))
+                .background(Color(0x66000000))
                 .clickable(onClick = onInfo),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Outlined.Info, contentDescription = "角色详情", modifier = Modifier.size(16.dp), tint = Color.White)
+            Icon(com.aibox.ui.components.AIBoxIcons.Info, contentDescription = "角色详情", modifier = Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.92f))
         }
 
         Column(modifier = Modifier.align(Alignment.BottomStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(character.name.ifBlank { "未命名" }, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(character.name.ifBlank { "未命名" }, fontFamily = com.aibox.ui.theme.NotoSerifScFamily, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = character.description.ifBlank { character.personality }
             if (sub.isNotBlank()) {
                 Text(sub, fontSize = 11.5.sp, color = Color(0xE0FFFFFF), maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)

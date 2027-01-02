@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aibox.ui.theme.Colors
 import com.aibox.ui.theme.DesignTokens
 
@@ -65,6 +66,7 @@ fun UnifiedModelCard(
     statusChip: String? = null,
     statusIsWarning: Boolean = false,
     loading: Boolean = false,
+    onInfo: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     actions: (@Composable () -> Unit)? = null
@@ -72,24 +74,24 @@ fun UnifiedModelCard(
     // 选中态不铺大面积暗红 primaryContainer，改纸卡底 + 赤陶细描边 + 图标淡染
     val container = Colors.surfaceContainerLow
     val onContainer = Colors.onSurface
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = com.aibox.ui.theme.squircleShape(16.dp)
     val borderStroke = BorderStroke(
-        1.dp,
-        if (isActive) Colors.primary.copy(alpha = 0.65f)
-        else Colors.outlineVariant.copy(alpha = 0.55f)
+        0.8.dp,
+        if (isActive) Colors.primary.copy(alpha = 0.55f)
+        else Colors.outlineVariant.copy(alpha = 0.4f)
     )
     val card = @Composable {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(88.dp)
+                .height(78.dp)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // ① 主图标盒 44dp
+            // ① 紧凑图标徽章 38dp（信息密度优先，不让大图标喧宾夺主）
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(38.dp)
                     // 图标盒跟随全局圆角（原 DesignTokens.shapeSmall 固定 4dp 显方）
                     .clip(MaterialTheme.shapes.medium)
                     .background(
@@ -103,18 +105,18 @@ fun UnifiedModelCard(
                         painter = iconPainter,
                         contentDescription = null,
                         tint = if (isActive) Colors.primary else Colors.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 } else {
                     Icon(
                         icon,
                         contentDescription = null,
                         tint = if (isActive) Colors.primary else Colors.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-            Spacer(Modifier.size(12.dp))
+            Spacer(Modifier.size(11.dp))
 
             // ②③ 标题 + 副信息，固定单行；④ 状态 chip 放副信息行，不独占行
             Column(
@@ -124,7 +126,8 @@ fun UnifiedModelCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = onContainer,
                         maxLines = 1,
@@ -154,11 +157,20 @@ fun UnifiedModelCard(
 
             Spacer(Modifier.size(8.dp))
 
-            // ⑤ 操作槽 / loading，固定宽度区
+            // ⑤ 信息详情入口（量化/架构/大小/视觉组件）+ 状态 + 操作
+            if (onInfo != null) {
+                AIBoxIconButton(
+                    icon = AIBoxIcons.Info,
+                    onClick = onInfo,
+                    contentDescription = "模型详情",
+                    boxSize = 32.dp,
+                    iconSize = 17.dp
+                )
+            }
             when {
                 loading -> CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.2.dp,
                     color = Colors.primary
                 )
                 isActive -> Icon(
@@ -181,7 +193,7 @@ fun UnifiedModelCard(
             shape = cardShape,
             colors = CardDefaults.cardColors(containerColor = container),
             border = borderStroke,
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) { card() }
     } else {
         Card(
@@ -189,7 +201,7 @@ fun UnifiedModelCard(
             shape = cardShape,
             colors = CardDefaults.cardColors(containerColor = container),
             border = borderStroke,
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) { card() }
     }
 }

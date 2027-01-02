@@ -61,7 +61,6 @@ import com.aibox.data.db.memberIds
  * 刻意压成一行：小模型上下文宝贵，长篇能力说明反而会提高复读 / 幻觉概率。
  * 同时对 choices 做了硬约束：只在真正需要二选一时用，且不能代替正文。
  */
-private const val UI_CAPABILITY_HINT = "回复用 Markdown。"
 
 /**
  * Beta：choices 选项卡片的提示词。
@@ -1719,15 +1718,19 @@ class ChatViewModel : ViewModel() {
                 container.toolRegistry.getActiveToolsForLLM(forCloud = isCloud).map { it.name }.toSet()
             }.getOrDefault(emptySet())
         }
-        // 本地小模型在纯寒暄/极短闲聊轮次不暴露工具协议：否则会把「工具列表」当成
-        // 必须展示的能力，连「你好」都先吐一个 aibox:tool 块。云端原生 function calling
-        // 与角色扮演的记忆写入不受此限制。
-        val lastUserTextForTools = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-        val exposeTools = isCloud || roleplay || shouldExposeToolsForLocalTurn(lastUserTextForTools)
-        val tools = if (!exposeTools || isCloud || toolAllowlist.isEmpty()) emptyList() else runCatching {
+        // 工具对所有本地轮次开放（不再靠关键词猜要不要给工具、也不再用关键词 nudge 补刀）：
+        // 模型原生 Jinja 模板负责渲染 <tools> 与 enable_thinking，是否调用由模型自己判断。
+        val tools = if (isCloud || toolAllowlist.isEmpty()) emptyList() else runCatching {
             container.toolRegistry.getActiveToolsForLLM(forCloud = false).filter { it.name in toolAllowlist }
         }.onFailure { LogSystem.warn("aibox.ui.chat", "读取工具列表失败: ${it.message}") }
             .getOrDefault(emptyList())
+        val localTemplateCaps = if (isCloud) null else runCatching {
+            org.json.JSONObject(engine.localChatTemplateInfo())
+        }.getOrNull()
+        // 原生 Jinja 模板支持 tools 时，tools schema 交给模板原生渲染，不再往 system 塞重复工具说明
+        val nativeToolJinja = !isCloud && tools.isNotEmpty() &&
+            localTemplateCaps?.let { it.optBoolean("native_jinja") && it.optBoolean("supports_tools") } == true
+        val openAiToolsJson = if (nativeToolJinja) buildOpenAiToolsJson(tools) else ""
         val toolStyle = if (isCloud) ToolProtocolStyle.QWEN else when (engine.localToolStyle()) {
             0 -> ToolProtocolStyle.QWEN
             1 -> ToolProtocolStyle.LLAMA
@@ -1735,10 +1738,12 @@ class ChatViewModel : ViewModel() {
             else -> ToolProtocolStyle.GENERIC
         }
         val toolPrompt = when {
-            tools.isEmpty() -> ""
+            tools.isEmpty() || nativeToolJinja -> ""
             roleplay -> buildToolPrompt(tools, toolStyle) + "\n仅在对方明确告诉你值得长期记住的偏好或重要事实时，才静默调用 memory_write；不要在正文中提及工具或记忆写入过程。"
             else -> buildToolPrompt(tools, toolStyle)
         }
+        // 原生 Jinja 工具循环附加元数据：conv 下标 -> Pair(toolCallsJson, toolCallId)
+        val nativeToolMeta = mutableMapOf<Int, Pair<String, String>>()
         // 「工具调用次数」上限（不是轮次）：prefs 沿用同一个键。
         // 云端默认 200 次；本地小模型默认收紧到 8 次，避免「调工具→拿到结果→再调工具」
         // 失控循环烧时间/电量。用户显式调过该设置则仍以设置为准，0 = 不限制。
@@ -1751,7 +1756,6 @@ class ChatViewModel : ViewModel() {
         var consecutiveToolOnlyRounds = 0
         var toolExecutedInPrevRound = false
         var toolEmptyNudges = 0
-        var toolNudgeDone = false
         // 工具预算耗尽后不直接硬停：下一轮撤掉工具协议，追加一条系统提示让模型用文字收尾。
         var toolBudgetExhausted = false
         // 轮次硬护栏同上：上限调大时不能被旧护栏提前截断。
@@ -1854,10 +1858,12 @@ class ChatViewModel : ViewModel() {
                         inFlightToolStartIndex = inFlightToolStartIdx,
                         hasActiveTools = tools.isNotEmpty() && !toolBudgetExhausted,
                         toolStyle = toolStyle,
-                        fewShotCalculatorExposed = tools.any { it.name == "calculator" },
-                        fewShotDateTimeExposed = tools.any { it.name == "datetime" }
+                        nativeToolJinja = nativeToolJinja,
+                        nativeToolMeta = nativeToolMeta
                     ),
                     thinkingMode = thinkingEnabled,
+                    localToolsJson = if (nativeToolJinja && !toolBudgetExhausted) openAiToolsJson else "",
+                    reasoningEffort = if (nativeToolJinja && _ui.value.thinkingLevel != "off") _ui.value.thinkingLevel else "",
                     toolMode = tools.isNotEmpty() && !toolBudgetExhausted,
                     onToken = { tok ->
                         if (firstTokMs == 0L) firstTokMs = System.currentTimeMillis()
@@ -1933,33 +1939,6 @@ class ChatViewModel : ViewModel() {
                 }
 
                 if (call == null) {
-                    // 确定性工具兜底（只针对时间/日期与纯算式，整轮最多一次）：
-                    // 本地非思考模式下小模型容易凭记忆直接编日期/算式结果，丢弃这段幻觉正文并明确要求调用工具。
-                    if (!isCloud && !roleplay && !toolBudgetExhausted && !toolNudgeDone &&
-                        !toolExecutedInPrevRound && failure == null && !run.cancelRequested && rounds < hardRoundCap
-                    ) {
-                        val lastRealUser = conv.lastOrNull {
-                            it.role == "user" && !it.content.startsWith("<tool_response>") &&
-                                !it.content.startsWith("[工具 ") && !it.content.startsWith("[系统工具提醒") &&
-                                !it.content.startsWith("[Tool result") && !it.content.startsWith("[工具 ")
-                        }?.content.orEmpty()
-                        val nudgeKind = missingToolNudge(lastRealUser, tools.map { it.name }.toSet())
-                        if (nudgeKind != null) {
-                            toolNudgeDone = true
-                            rawAll.setLength(roundBase.length)
-                            typewriter?.reset(roundBase.length, roundBase)
-                            publishStream(run, rawAll.toString(), parts.toList())
-                            conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
-                            conv += ChatMessage(
-                                role = "user",
-                                content = toolNudgeMessage(nudgeKind, toolStyle),
-                                sessionId = sid
-                            )
-                            rounds++
-                            LogSystem.info("aibox.ui.chat", "本地工具兜底 nudge 触发 kind=$nudgeKind round=$rounds")
-                            continue
-                        }
-                    }
                     // 刚执行完工具但模型空回复（小模型在 user/tool 角色后偶发立即吐 EOS）：自动补一条明确指令重试一轮，
                     // 最多重试 1 次；仍为空则由后面的兜底文案接住，不弹错误卡。
                     if (!isCloud && !toolBudgetExhausted && toolExecutedInPrevRound && toolEmptyNudges < 1 &&
@@ -2054,10 +2033,11 @@ class ChatViewModel : ViewModel() {
                     "\n[本轮工具已获取 ${images.size} 张图片，已在聊天里显示为图片卡片；" +
                         "本地模型无法看图，如需引用请让用户查看卡片或描述内容。$creditPart]"
                 } else ""
-                conv += ChatMessage(role = "assistant", content = roundText, sessionId = sid)
+                // 原生 Jinja 模式下：assistant 只存干净正文 + 结构化 tool_calls，工具结果以 role="tool" 回填，
+                // 由模型自带模板渲染成它训练时的格式（避免原始 <tool_call> 被模板渲染两次）。
+                val assistantForCtx = if (nativeToolJinja) stripExecutedToolBlocks(roundText) else roundText
+                conv += ChatMessage(role = "assistant", content = assistantForCtx, sessionId = sid)
                 if (inFlightToolStartIdx < 0) inFlightToolStartIdx = conv.size - 1
-                // Qwen 原生工具回填格式：<tool_response> 包在 user 消息里（与官方 chat template 把
-                // role=tool 渲染成 user 块的行为一致）。不再附加「不要再次调用工具」等干扰指令。
                 val toolRespBody = buildString {
                     if (roleplay && call.name == "memory_write") {
                         append("[后台记忆写入回执，剧情中无需提及：").append(output).append(']')
@@ -2066,11 +2046,18 @@ class ChatViewModel : ViewModel() {
                     }
                     append(imageNote)
                 }
-                conv += ChatMessage(
-                    role = "user",
-                    content = buildToolResultContent(call.name, toolRespBody, toolStyle, roleplay),
-                    sessionId = sid
-                )
+                if (nativeToolJinja) {
+                    val callId = "call_${sid}_${rounds}_${toolCallsUsed}"
+                    nativeToolMeta[conv.lastIndex] = Pair(buildSingleToolCallJson(callId, call), "")
+                    conv += ChatMessage(role = "tool", content = toolRespBody, sessionId = sid)
+                    nativeToolMeta[conv.lastIndex] = Pair("", callId)
+                } else {
+                    conv += ChatMessage(
+                        role = "user",
+                        content = buildToolResultContent(call.name, toolRespBody, toolStyle, roleplay),
+                        sessionId = sid
+                    )
+                }
                 toolExecutedInPrevRound = true
                 rounds++
                 // 工具执行完立刻检查取消：工具跑着的时候 interrupt 打不进去，这里是真正的出口。
@@ -3275,16 +3262,15 @@ class ChatViewModel : ViewModel() {
         inFlightToolStartIndex: Int = -1,
         hasActiveTools: Boolean = false,
         toolStyle: ToolProtocolStyle = ToolProtocolStyle.QWEN,
-        fewShotCalculatorExposed: Boolean = false,
-        fewShotDateTimeExposed: Boolean = false
+        nativeToolJinja: Boolean = false,
+        nativeToolMeta: Map<Int, Pair<String, String>> = emptyMap()
     ): List<NativeBridge.ChatMsg> {
         val roleplay = _ui.value.mode == MODE_ROLEPLAY
         val list = mutableListOf<NativeBridge.ChatMsg>()
-        val levelHint = if (roleplay) "" else when (_ui.value.thinkingLevel) {
-            "off" -> if (hasActiveTools) "请简洁作答，不要输出思考过程；若用户请求需要调用工具，直接输出工具调用块（这不算思考过程）。" else "请直接给出答案，不要输出思考过程。"
-            "low" -> "请先做简短思考（1~3 句）再给出结论，保持简洁。"
-            "medium" -> "请先进行适度的分步思考，再给出清晰结论，兼顾充分与简洁。"
-            "high" -> "请先进行深入、完整的推理，再给出清晰结论。"
+        // 原生 Jinja 模板已通过 enable_thinking 控制思考开关，不再叠加冗长的思考档位说教提示；
+        // 仅非原生兜底模板在「关闭思考」时给一句最简提示。
+        val levelHint = if (roleplay || nativeToolJinja) "" else when (_ui.value.thinkingLevel) {
+            "off" -> if (hasActiveTools) "需要工具时直接输出工具调用块，其余时间简洁作答。" else "请直接给出答案，不要输出思考过程。"
             else -> ""
         }
         val sys = if (roleplay) {
@@ -3295,10 +3281,8 @@ class ChatViewModel : ViewModel() {
             listOf(
                 systemPrompt.trim(),
                 levelHint,
-                UI_CAPABILITY_HINT,
                 if (_ui.value.choicesBeta && !hasActiveTools) CHOICES_BETA_HINT else "",
                 if (_ui.value.richAnswer && !hasActiveTools) RICH_ANSWER_HINT else "",
-                if (hasActiveTools) "" else IMAGE_AWARE_HINT_LOCAL,
                 com.aibox.domain.skill.SkillProvider.manager(AIBoxApp.instance).buildContextHint(_ui.value.sessionId),
                 extraSystem.trim(),
                 toolPrompt
@@ -3307,13 +3291,6 @@ class ChatViewModel : ViewModel() {
         if (sys.isNotBlank()) {
             list.add(NativeBridge.ChatMsg(role = "system", content = sys))
         }
-        if (hasActiveTools && !roleplay && toolPrompt.isNotBlank()) {
-            // 必须与本轮真实暴露给模型的 tools 一致：若用户禁用 calculator，不能演示调用它（会被白名单拦截空转）
-            val hasCalc = fewShotCalculatorExposed
-            for ((r, c) in toolFewShotMessages(toolStyle, hasCalc, hasDateTime = fewShotDateTimeExposed)) {
-                list.add(NativeBridge.ChatMsg(role = r, content = c))
-            }
-        }
         val charName = _ui.value.characterName
         val userName = _ui.value.personaName.ifBlank { "用户" }
         msgs.forEachIndexed { msgIndex, m ->
@@ -3321,36 +3298,45 @@ class ChatViewModel : ViewModel() {
             val inFlightToolMsg = inFlightToolStartIndex >= 0 && msgIndex >= inFlightToolStartIndex
             val textParts = m.attachments.filter { it.kind == "text" && it.text.isNotBlank() }
             val images = m.attachments.filter { it.kind == "image" }.map { it.uri }
+            val toolMeta = nativeToolMeta[msgIndex]
+            val msgRole = m.role
             val rawClean = stripTimelineMarkers(m.content)
             val roleplayClean = if (roleplay) applyRoleplayMacros(rawClean, charName, userName) else rawClean
-            // 跨会话历史消息：旧 <tool_call> 块已被工具摘要取代，剥掉以免每轮诱导调工具。
-            // 本次工具循环内的 assistant 调用块必须原样保留：否则会被剥成空串整条跳过，
-            // 形成连续两条 user 消息（用户问句 + 工具回执），模型在异常上下文里直接空输出结束。
-            val clean = if (m.role == "assistant" && !inFlightToolMsg) stripToolCallBlocks(roleplayClean) else roleplayClean
-            val content = if (textParts.isEmpty() && images.isEmpty() && m.attachments.isEmpty()) clean else buildString {
+            // 跨会话历史消息：旧 <tool_call> 块剥掉，工具摘要由 buildToolAndStopContextNote 简要提供。
+            // 本次工具循环内的原生 assistant 调用已由 toolCallsJson 结构化表达，正文不重复带 <tool_call>。
+            val clean = when {
+                msgRole == "tool" -> rawClean.trim()
+                m.role == "assistant" && toolMeta != null -> roleplayClean
+                m.role == "assistant" && !inFlightToolMsg -> stripToolCallBlocks(roleplayClean)
+                m.role == "assistant" && nativeToolJinja -> stripExecutedToolBlocks(roleplayClean)
+                else -> roleplayClean
+            }
+            val content = if (textParts.isEmpty() && m.attachments.isEmpty()) clean else buildString {
                 append(clean)
                 textParts.forEach { a ->
                     if (isNotEmpty()) append("\n\n")
                     append("[附件：").append(a.name).append("]")
-                    if (a.workspacePath.isNotBlank()) append("（原文件已存入工作区：").append(a.workspacePath).append("）")
+                    if (a.workspacePath.isNotBlank()) append("（原文件：").append(a.workspacePath).append("）")
                     append("\n").append(a.text)
                 }
                 m.attachments.filter { it.kind != "text" || it.text.isBlank() }.forEach { a ->
-                    if (isNotEmpty()) append("\n\n")
-                    append("[用户上传文件：").append(a.name).append("]")
-                    if (a.workspacePath.isNotBlank()) append("，已存入工作区：").append(a.workspacePath)
-                }
-                if (images.isNotEmpty()) {
-                    if (isNotEmpty()) append("\n\n")
-                    append("[用户附带了 ").append(images.size).append(" 张图片")
-                    m.attachments.filter { it.kind == "image" && it.workspacePath.isNotBlank() }
-                        .firstOrNull()?.let { append("，原图已存入工作区（如 ").append(it.workspacePath).append("）") }
-                    append("]")
+                    if (msgRole != "tool" && a.kind != "image") {
+                        if (isNotEmpty()) append("\n\n")
+                        append("[附件：").append(a.name).append("]")
+                    }
                 }
             }
             val extraNote = if (m.role == "assistant" && !inFlightToolMsg) buildToolAndStopContextNote(m.parts) else ""
-            if (m.role == "assistant" && content.isBlank() && extraNote.isBlank()) return@forEachIndexed
-            list.add(NativeBridge.ChatMsg(role = m.role, content = content + extraNote, images = images))
+            val toolCallsJson = toolMeta?.first.orEmpty()
+            val toolCallId = toolMeta?.second.orEmpty()
+            if (msgRole == "assistant" && content.isBlank() && extraNote.isBlank() && toolCallsJson.isBlank()) return@forEachIndexed
+            list.add(NativeBridge.ChatMsg(
+                role = msgRole,
+                content = content + extraNote,
+                images = images,
+                toolCallsJson = toolCallsJson,
+                toolCallId = toolCallId
+            ))
         }
         return list
     }

@@ -72,7 +72,10 @@ interface Backend : AutoCloseable {
         messages: List<com.aibox.infra.jni.NativeBridge.ChatMsg>,
         thinkingMode: Boolean,
         onToken: (String) -> Unit,
-        onStopReason: (String) -> Unit
+        onStopReason: (String) -> Unit,
+        localToolsJson: String = "",
+        reasoningEffort: String = "",
+        chatSessionId: Long = 0L
     )
 
     /** 中断当前生成 */

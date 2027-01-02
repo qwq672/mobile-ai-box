@@ -31,7 +31,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -177,21 +180,40 @@ fun MessageAttachments(
     }
 }
 
+private val thumbLruCache = object : android.util.LruCache<String, ImageBitmap>(32) {}
+
 @Composable
 private fun AttachmentImage(a: ChatAttachment, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = a.uri) {
-        value = withContext(Dispatchers.IO) {
+    val cached = remember(a.uri) { thumbLruCache.get(a.uri) }
+    var bmp by remember(a.uri) { androidx.compose.runtime.mutableStateOf<ImageBitmap?>(cached) }
+    LaunchedEffect(a.uri) {
+        if (bmp != null) return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
             runCatching {
-                val bitmap = if (a.uri.startsWith("content://")) {
-                    context.contentResolver.openInputStream(Uri.parse(a.uri))?.use {
-                        BitmapFactory.decodeStream(it)
+                val path = if (a.uri.startsWith("file://")) a.uri.removePrefix("file://") else a.uri
+                if (path.startsWith("content://")) {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(Uri.parse(path))?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    val sample = calcSampleSize(bounds.outWidth, bounds.outHeight, 512)
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    context.contentResolver.openInputStream(Uri.parse(path))?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
                     }
                 } else {
-                    BitmapFactory.decodeFile(a.uri)
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, bounds)
+                    val sample = calcSampleSize(bounds.outWidth, bounds.outHeight, 512)
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeFile(path, opts)
                 }
-                bitmap?.asImageBitmap()
-            }.getOrNull()
+            }.getOrNull()?.asImageBitmap()
+        }
+        if (decoded != null) {
+            thumbLruCache.put(a.uri, decoded)
+            bmp = decoded
         }
     }
     val image = bmp
@@ -203,7 +225,7 @@ private fun AttachmentImage(a: ChatAttachment, modifier: Modifier = Modifier) {
             contentScale = ContentScale.Crop
         )
     } else {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 Icons.Outlined.Image,
                 contentDescription = null,
@@ -212,4 +234,11 @@ private fun AttachmentImage(a: ChatAttachment, modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+private fun calcSampleSize(w: Int, h: Int, target: Int): Int {
+    if (w <= 0 || h <= 0) return 1
+    var s = 1
+    while (maxOf(w / s, h / s) > target * 2) s *= 2
+    return s
 }

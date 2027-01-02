@@ -55,8 +55,8 @@ fun InAppNoticeHost() {
         ) {
             AnimatedVisibility(
                 visible = notice != null,
-                enter = slideInVertically(animationSpec = tween(220)) { -it } + fadeIn(tween(160)),
-                exit = slideOutVertically(animationSpec = tween(160)) { -it } + fadeOut(tween(120))
+                enter = slideInVertically(animationSpec = tween(280, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { -it } + fadeIn(tween(210, easing = com.aibox.ui.theme.MotionSpec.enterEasing)),
+                exit = slideOutVertically(animationSpec = tween(210, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { -it } + fadeOut(tween(190, easing = com.aibox.ui.theme.MotionSpec.enterEasing))
             ) {
                 notice?.let { n ->
                     Surface(

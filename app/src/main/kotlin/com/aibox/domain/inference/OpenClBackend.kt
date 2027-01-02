@@ -72,7 +72,10 @@ class OpenClBackend(
         messages: List<NativeBridge.ChatMsg>,
         thinkingMode: Boolean,
         onToken: (String) -> Unit,
-        onStopReason: (String) -> Unit
+        onStopReason: (String) -> Unit,
+        localToolsJson: String,
+        reasoningEffort: String,
+        chatSessionId: Long
     ) = withContext(Dispatchers.Default) {
         if (!loaded) { onStopReason("no_model"); return@withContext }
         val tokCb = object : StringCallback {
@@ -81,7 +84,7 @@ class OpenClBackend(
         val stopCb = object : StringCallback {
             override fun onValue(value: String) { onStopReason(value) }
         }
-        native.llamaCompletionChat(messages.toTypedArray(), thinkingMode, tokCb, stopCb)
+        native.llamaCompletionChatEx(messages.toTypedArray(), thinkingMode, localToolsJson, reasoningEffort, chatSessionId, tokCb, stopCb)
     }
 
     override fun interrupt() = native.llamaInterrupt()

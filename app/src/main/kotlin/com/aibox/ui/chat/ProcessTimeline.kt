@@ -244,8 +244,8 @@ internal fun ProcessTimelineBlock(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(if (reduceMotion) 0 else 170)) + fadeIn(animationSpec = tween(if (reduceMotion) 0 else 150)),
-            exit = shrinkVertically(animationSpec = tween(if (reduceMotion) 0 else 150)) + fadeOut(animationSpec = tween(if (reduceMotion) 0 else 120))
+            enter = expandVertically(animationSpec = tween(if (reduceMotion) 0 else 240, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) + fadeIn(animationSpec = tween(if (reduceMotion) 0 else 210, easing = com.aibox.ui.theme.MotionSpec.enterEasing)),
+            exit = shrinkVertically(animationSpec = tween(if (reduceMotion) 0 else 210, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) + fadeOut(animationSpec = tween(if (reduceMotion) 0 else 190, easing = com.aibox.ui.theme.MotionSpec.enterEasing))
         ) {
             ProcessRailTimeline(
                 nodes = nodes,
@@ -432,7 +432,7 @@ private fun ProcessRailTimeline(
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val railColor = (if (isDarkSurface) Color(0xFFDABCAE) else Color(0xFF694A3E)).copy(alpha = if (isDarkSurface) 0.25f else 0.26f)
     val accent = processWarmAccent()
-    val animMs = if (reduceMotion) 0 else 160
+    val animMs = if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.shortMs
 
     Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
         nodes.forEachIndexed { ni, node ->

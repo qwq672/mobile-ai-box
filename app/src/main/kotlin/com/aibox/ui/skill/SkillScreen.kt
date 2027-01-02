@@ -1,41 +1,40 @@
 package com.aibox.ui.skill
 
 import com.aibox.ui.ds.DsTopBar
+import com.aibox.ui.components.AIBoxBadge
+import com.aibox.ui.components.AIBoxButton
+import com.aibox.ui.components.AIBoxButtonStyle
+import com.aibox.ui.components.AIBoxCard
+import com.aibox.ui.components.AIBoxIconButton
+import com.aibox.ui.components.AIBoxIcons
+import com.aibox.ui.components.AIBoxSwitch
+import com.aibox.ui.components.AIBoxTextField
+import com.aibox.ui.theme.NotoSerifScFamily
+import com.aibox.ui.theme.squircleShape
 
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aibox.domain.skill.SkillInfo
@@ -103,16 +103,24 @@ fun SkillScreen(onBack: () -> Unit) {
         topBar = {
             DsTopBar(
                 navigationIcon = {
-                    IconButton(onClick = { if (draft != null) draft = null else onBack() }) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                    }
+                    AIBoxIconButton(
+                        icon = AIBoxIcons.ArrowLeft,
+                        onClick = { if (draft != null) draft = null else onBack() },
+                        contentDescription = "返回"
+                    )
                 },
                 title = {
                     Column {
-                        Text(if (draft == null) "技能（Skills）" else "编辑技能", fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (draft == null) "SKILL.md 规范 · 渐进加载 · 脚本可在工作区运行" else "保存后立即生效",
-                            fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            if (draft == null) "技能" else "编辑技能",
+                            fontFamily = NotoSerifScFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp
+                        )
+                        Text(
+                            if (draft == null) "按需加载的手册与脚本" else "保存后立即生效",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
@@ -127,7 +135,7 @@ fun SkillScreen(onBack: () -> Unit) {
                                     { Toast.makeText(context, "保存失败：${it.message}", Toast.LENGTH_LONG).show() }
                                 )
                             }
-                        }) { Text("保存", fontFamily = FontFamily.SansSerif) }
+                        }) { Text("保存", color = MaterialTheme.colorScheme.primary) }
                     }
                 }
             )
@@ -136,118 +144,163 @@ fun SkillScreen(onBack: () -> Unit) {
         val d = draft
         if (d != null) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(16.dp),
+                modifier = Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedTextField(
+                AIBoxTextField(
                     value = d.name, onValueChange = { draft = d.copy(name = it) },
-                    label = { Text("技能名称", fontFamily = FontFamily.SansSerif) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    label = "技能名称", modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AIBoxTextField(
                     value = d.description, onValueChange = { draft = d.copy(description = it) },
-                    label = { Text("一句话描述（决定模型何时选用它）", fontFamily = FontFamily.SansSerif) },
-                    modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 3
+                    label = "一句话描述（决定模型何时选用它）",
+                    singleLine = false, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth()
                 )
-                Text("SKILL.md 正文（Markdown 操作手册，脚本路径在容器内为 /skills/<slug>/...）", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
+                Text("SKILL.md 正文", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AIBoxTextField(
                     value = d.body, onValueChange = { draft = d.copy(body = it) },
-                    modifier = Modifier.fillMaxWidth().height(420.dp),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 19.sp)
+                    singleLine = false, minLines = 14, maxLines = 40,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp),
+                    modifier = Modifier.fillMaxWidth().height(400.dp)
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(24.dp))
             }
             return@Scaffold
         }
 
         Column(
-            modifier = Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                "技能 = 可复用的 Markdown 操作手册 + 可选脚本/参考资料。平时只给模型一行索引（或手动挂载正文），命中时才通过 skill_load 工具拉取全文，不占额外后台进程。",
-                fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // 说明卡：比纯灰小字段落更有层次，篇幅克制
+            AIBoxCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp)) {
+                Text("技能 = 可复用的 Markdown 操作手册 + 可选脚本。", fontFamily = NotoSerifScFamily, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "平时只给模型一行索引，命中时再按需拉取全文，不占额外后台进程。",
+                    fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { zipLauncher.launch(arrayOf("application/zip", "*/*")) }, enabled = !importing) {
-                    Text("导入 zip", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+            // 2x2 均衡网格：四个动作全部完整落在屏幕内，不再横向溢出裁切
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AIBoxButton(
+                        text = "导入 zip", onClick = { zipLauncher.launch(arrayOf("application/zip", "*/*")) },
+                        enabled = !importing, compact = true,
+                        style = AIBoxButtonStyle.PRIMARY, leadingIcon = AIBoxIcons.Download,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AIBoxButton(
+                        text = "导入 .md", onClick = { mdLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
+                        enabled = !importing, compact = true,
+                        style = AIBoxButtonStyle.SECONDARY,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                OutlinedButton(onClick = { mdLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) }, enabled = !importing) {
-                    Text("导入 .md", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AIBoxButton(
+                        text = "从链接导入", onClick = { urlInput = ""; urlDialog = true },
+                        enabled = !importing, compact = true,
+                        style = AIBoxButtonStyle.SECONDARY,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AIBoxButton(
+                        text = "新建技能", onClick = {
+                            draft = SkillEditorDraft(null, "", "", "# 技能标题\n\n在这里写清晰的分步规则、约束与输出格式……\n")
+                        },
+                        compact = true, style = AIBoxButtonStyle.TONAL, leadingIcon = AIBoxIcons.Add,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                OutlinedButton(onClick = { urlInput = ""; urlDialog = true }, enabled = !importing) {
-                    Text("从链接导入", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
-                }
-                OutlinedButton(onClick = {
-                    draft = SkillEditorDraft(null, "", "", "# 技能标题\n\n在这里写清晰的分步规则、约束与输出格式……\n")
-                }) { Text("新建技能", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
             }
 
             if (importing) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("正在导入并解析 SKILL.md…", fontFamily = FontFamily.SansSerif, fontSize = 12.sp)
+                    Text("正在导入并解析 SKILL.md…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("共 ${skills.size} 个技能 · ${skills.count { it.enabled }} 个已启用", fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { scope.launch { manager.refresh() } }) { Text("刷新", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "角色库外 · 共 ${skills.size} 个技能 · ${skills.count { it.enabled }} 已启用".replace("角色库外 · ", ""),
+                    fontFamily = NotoSerifScFamily, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f)
+                )
+                AIBoxIconButton(
+                    icon = AIBoxIcons.Refresh,
+                    onClick = { scope.launch { manager.refresh() } },
+                    contentDescription = "刷新", boxSize = 30.dp, iconSize = 17.dp
+                )
             }
 
             skills.forEach { s ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AIBoxCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(s.name, fontFamily = FontFamily.SansSerif, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text("目录：${s.slug}" + if (s.builtin) " · 内置" else "", fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("目录 ${s.slug}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    if (s.builtin) AIBoxBadge("内置")
+                                }
                             }
-                            Switch(checked = s.enabled, onCheckedChange = { scope.launch { manager.setEnabled(s.slug, it) } })
+                            Spacer(Modifier.width(10.dp))
+                            AIBoxSwitch(checked = s.enabled, onCheckedChange = { scope.launch { manager.setEnabled(s.slug, it) } })
                         }
-                        Text(s.description, fontFamily = FontFamily.SansSerif, fontSize = 12.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(s.description, fontSize = 12.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (s.bundledFiles.size > 1) {
-                            Text("附带文件：${s.bundledFiles.filter { it != "SKILL.md" }.joinToString("、")}", fontFamily = FontFamily.SansSerif, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "附带文件：${s.bundledFiles.filter { it != "SKILL.md" }.joinToString("、")}",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                draft = SkillEditorDraft(s.slug, s.name, s.description, s.body)
-                            }) { Text("编辑手册", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AIBoxButton(
+                                text = "编辑手册", onClick = {
+                                    draft = SkillEditorDraft(s.slug, s.name, s.description, s.body)
+                                }, compact = true, style = AIBoxButtonStyle.SECONDARY
+                            )
                             if (s.bundledFiles.size > 1) {
-                                OutlinedButton(onClick = {
-                                    val firstRel = s.bundledFiles.firstOrNull { it != "SKILL.md" } ?: "SKILL.md"
-                                    val f = manager.resolveSkillFile(s.slug, firstRel)
-                                    val content = f?.let { runCatching { it.readText(Charsets.UTF_8).take(20_000) }.getOrDefault("") } ?: ""
-                                    filePreview = "$firstRel（/skills/${s.slug}/$firstRel）" to content
-                                }) { Text("查看附带脚本/文件", fontFamily = FontFamily.SansSerif, fontSize = 12.sp) }
+                                AIBoxButton(
+                                    text = "附带文件", onClick = {
+                                        val firstRel = s.bundledFiles.firstOrNull { it != "SKILL.md" } ?: "SKILL.md"
+                                        val f = manager.resolveSkillFile(s.slug, firstRel)
+                                        val content = f?.let { runCatching { it.readText(Charsets.UTF_8).take(20_000) }.getOrDefault("") } ?: ""
+                                        filePreview = "$firstRel（/skills/${s.slug}/$firstRel）" to content
+                                    }, compact = true, style = AIBoxButtonStyle.TONAL
+                                )
                             }
-                            TextButton(onClick = { deleteTarget = s }) {
-                                Text("删除", fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                            }
+                            Spacer(Modifier.weight(1f))
+                            AIBoxButton(
+                                text = "删除", onClick = { deleteTarget = s },
+                                compact = true, style = AIBoxButtonStyle.GHOST
+                            )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
         }
     }
 
     if (urlDialog) {
         AlertDialog(
             onDismissRequest = { urlDialog = false },
-            title = { Text("从链接导入 SKILL.md 或技能 zip", fontFamily = FontFamily.SansSerif) },
+            title = { Text("从链接导入 SKILL.md 或技能 zip", fontFamily = NotoSerifScFamily, fontSize = 17.sp) },
             text = {
-                OutlinedTextField(
+                AIBoxTextField(
                     value = urlInput, onValueChange = { urlInput = it },
-                    placeholder = { Text("https://.../SKILL.md 或 https://.../skill.zip", fontSize = 12.sp) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    placeholder = "https://.../SKILL.md 或 skill.zip",
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
@@ -267,7 +320,7 @@ fun SkillScreen(onBack: () -> Unit) {
     deleteTarget?.let { s ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("删除技能「${s.name}」？") },
+            title = { Text("删除技能「${s.name}」？", fontFamily = NotoSerifScFamily, fontSize = 17.sp) },
             text = { Text(if (s.builtin) "内置技能删除后不会再自动恢复；仅删除本地手册与脚本，不影响工作区文件。" else "将删除本地技能目录（含附带脚本），不影响工作区文件。") },
             confirmButton = {
                 TextButton(onClick = {
@@ -282,7 +335,7 @@ fun SkillScreen(onBack: () -> Unit) {
     filePreview?.let { (title, content) ->
         AlertDialog(
             onDismissRequest = { filePreview = null },
-            title = { Text(title, fontFamily = FontFamily.SansSerif, fontSize = 13.sp) },
+            title = { Text(title, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(content, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)

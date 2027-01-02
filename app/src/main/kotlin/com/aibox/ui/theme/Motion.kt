@@ -28,38 +28,38 @@ val LocalReduceMotion = staticCompositionLocalOf { false }
  */
 object MotionSpec {
     /** 按压/轻反馈 140ms（Emil：button press feedback 100–160ms）。 */
-    const val pressMs = 140
+    const val pressMs = 160
     /** 短过渡 150ms。 */
-    const val shortMs = 150
+    const val shortMs = 210
     /** 常规 UI 过渡 200ms（出场用同一节奏）。 */
-    const val mediumMs = 200
+    const val mediumMs = 280
     /** 强调入场 260ms（UI 动画保持 < 300ms）。 */
-    const val emphasisMs = 260
+    const val emphasisMs = 320
     /** 抽屉/大容器 300ms（Emil：modals/drawers 200–500ms）。 */
     const val drawerMs = 300
     /** 兼容旧引用。 */
     const val longMs = 360
 
     /** 强 ease-out：cubic-bezier(0.23, 1, 0.32, 1)，入场/出场/交互反馈默认曲线。 */
-    val enterEasing: Easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+    val enterEasing: Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     /** 强 ease-in-out：cubic-bezier(0.77, 0, 0.175, 1)，屏幕内移动/形变（输入区胶囊↔卡片等）。 */
-    val moveEasing: Easing = CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
+    val moveEasing: Easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
     /** iOS 式抽屉曲线：cubic-bezier(0.32, 0.72, 0, 1)。 */
     val drawerEasing: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
     /** 退场同样用 ease-out，配合更短时长（200ms）。 */
     val exitEasing: Easing = enterEasing
     /** 兼容旧引用。 */
-    val standardEasing: Easing = enterEasing
+    val standardEasing: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
     /** 按压反馈缩放（Emil：0.95–0.98，取 0.97，克制不夸张）。 */
     const val pressScale = 0.97f
 
     /** 输入区形变（胶囊↔卡片）：可被打断的跟手弹簧，轻微弹性不抖键盘。 */
     fun <T> morphSpring(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)
+        spring(dampingRatio = 0.88f, stiffness = 320f)
 
     fun <T> expandSpring(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)
+        spring(dampingRatio = 0.88f, stiffness = 320f)
 
     fun <T> pressTween(): AnimationSpec<T> = tween(pressMs, easing = enterEasing)
 

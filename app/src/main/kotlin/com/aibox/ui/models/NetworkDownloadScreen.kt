@@ -450,7 +450,8 @@ private fun DownloadFileCard(
     onStop: () -> Unit
 ) {
     val name = file.path.substringAfterLast('/')
-    val quant = quantizationOf(name)
+    val isMmproj = com.aibox.domain.inference.MmprojStore.looksLikeMmproj(name)
+    val quant = if (isMmproj) null else quantizationOf(name)
     val state = task?.state ?: DownloadViewModel.TaskState.IDLE
     val pct = task?.percent ?: 0
 
@@ -489,6 +490,9 @@ private fun DownloadFileCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (isMmproj) {
+                    com.aibox.ui.components.AIBoxBadge("视觉组件", accent = true)
+                }
                 if (quant != null) {
                     QuantBadge(quant)
                 }
@@ -499,6 +503,13 @@ private fun DownloadFileCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+            if (isMmproj) {
+                Text(
+                    "mmproj 视觉投影器：下载后请在对应视觉模型的「详情」中绑定使用，不单独作为对话模型加载",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             when (state) {
                 DownloadViewModel.TaskState.RUNNING -> {

@@ -53,8 +53,8 @@ fun TaskBarHost() {
                 tasks.forEach { task ->
                     AnimatedVisibility(
                         visible = true,
-                        enter = slideInVertically(animationSpec = tween(200)) { -it } + fadeIn(tween(150)),
-                        exit = slideOutVertically(animationSpec = tween(150)) { -it } + fadeOut(tween(120))
+                        enter = slideInVertically(animationSpec = tween(280, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { -it } + fadeIn(tween(210, easing = com.aibox.ui.theme.MotionSpec.enterEasing)),
+                        exit = slideOutVertically(animationSpec = tween(210, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { -it } + fadeOut(tween(190, easing = com.aibox.ui.theme.MotionSpec.enterEasing))
                     ) {
                         Surface(
                             shape = squircleShape(12.dp),

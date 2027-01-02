@@ -57,7 +57,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -104,7 +107,7 @@ fun AppDrawerSheet(
 
     ModalDrawerSheet(
         modifier = Modifier.width(drawerWidth),
-        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+        drawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp),
         drawerContainerColor = MaterialTheme.colorScheme.background,
         drawerContentColor = MaterialTheme.colorScheme.onSurface,
         drawerTonalElevation = 0.dp,
@@ -123,9 +126,43 @@ fun AppDrawerSheet(
         var renameText by remember { mutableStateOf("") }
         var deleteTarget by remember { mutableStateOf<SessionEntity?>(null) }
 
+        val isDarkDrawer = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val drawerTopColor = MaterialTheme.colorScheme.surfaceContainerLow
+        val drawerMidColor = MaterialTheme.colorScheme.background
+        val drawerGlowColor = MaterialTheme.colorScheme.primary
+        val drawerDotBase = MaterialTheme.colorScheme.onSurfaceVariant
         Column(
             Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(drawerTopColor, drawerMidColor, drawerTopColor)
+                        )
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(drawerGlowColor.copy(alpha = if (isDarkDrawer) 0.10f else 0.09f), Color.Transparent),
+                            center = androidx.compose.ui.geometry.Offset(w * 0.88f, h * 0.10f),
+                            radius = w * 0.95f
+                        ),
+                        center = androidx.compose.ui.geometry.Offset(w * 0.88f, h * 0.10f),
+                        radius = w * 0.95f
+                    )
+                    val dotColor = drawerDotBase.copy(alpha = if (isDarkDrawer) 0.07f else 0.055f)
+                    val stepPx = 24.dp.toPx()
+                    var yy = stepPx
+                    while (yy < h) {
+                        var xx = stepPx * 0.5f
+                        while (xx < w) {
+                            drawCircle(color = dotColor, radius = 0.85.dp.toPx(), center = androidx.compose.ui.geometry.Offset(xx, yy))
+                            xx += stepPx
+                        }
+                        yy += stepPx
+                    }
+                }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(top = 4.dp, bottom = 6.dp)
@@ -134,10 +171,17 @@ fun AppDrawerSheet(
             Column(Modifier.padding(start = 22.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)) {
                 Text(
                     "AIBox",
-                    fontFamily = LocalReadingFontFamily.current,
-                    fontSize = 25.sp,
+                    fontFamily = com.aibox.ui.theme.NotoSerifScFamily,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "纸感 · 本地与云端工作台",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    letterSpacing = 0.5.sp,
+                    modifier = Modifier.padding(top = 1.dp)
                 )
             }
 
@@ -160,7 +204,7 @@ fun AppDrawerSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (selected) MaterialTheme.colorScheme.surfaceContainerHigh
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
                                 else Color.Transparent
                             )
                             .clickable {
@@ -175,15 +219,14 @@ fun AppDrawerSheet(
                             item.icon,
                             contentDescription = null,
                             modifier = Modifier.size(19.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             item.label,
-                            fontFamily = FontFamily.SansSerif,
                             fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }

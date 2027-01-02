@@ -100,7 +100,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
-            Modifier.padding(16.dp),
+            Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,30 +131,23 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Arch 选择（横向滚动）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            // 架构选择：五个版本号紧凑平铺一行，全部可见不裁切
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 QnnRuntimeManager.SUPPORTED_ARCHS.forEach { a ->
-                    val label = when (a) {
-                        75 -> "v75 (8 Gen 3)"
-                        79 -> "v79 (8 Elite)"
-                        73 -> "v73 (8 Gen 2)"
-                        81 -> "v81"
-                        69 -> "v69"
-                        else -> "v$a"
-                    }
-                    FilterChip(
+                    com.aibox.ui.components.AIBoxChip(
+                        text = "v$a",
                         selected = qnn.arch == a,
                         onClick = { vm.qnnSelectArch(a) },
                         enabled = !qnn.busy,
-                        label = { Text(label) }
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
+            Text(
+                "当前 v${qnn.arch} · v75=8 Gen 3，v79=8 Elite，v73=8 Gen 2",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             if (qnn.busy || qnn.progress in 1..99) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -173,31 +166,19 @@ fun QnnPanelCard(vm: ModelsViewModel) {
             }
 
             // 运行时导入按钮
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = { vm.qnnDownloadRuntime() },
-                    enabled = !qnn.busy,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("下载运行时", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    onClick = { pickRuntimeZip.launch(arrayOf("*/*")) },
-                    enabled = !qnn.busy,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("导入 ZIP", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.aibox.ui.components.AIBoxButton(
+                    text = "下载运行时", onClick = { vm.qnnDownloadRuntime() },
+                    enabled = !qnn.busy, compact = true, style = com.aibox.ui.components.AIBoxButtonStyle.TONAL,
+                    leadingIcon = Icons.Outlined.CloudDownload, modifier = Modifier.weight(1f)
+                )
+                com.aibox.ui.components.AIBoxButton(
+                    text = "导入 ZIP", onClick = { pickRuntimeZip.launch(arrayOf("*/*")) },
+                    enabled = !qnn.busy, compact = true, style = com.aibox.ui.components.AIBoxButtonStyle.SECONDARY,
+                    leadingIcon = Icons.Outlined.Download, modifier = Modifier.weight(1f)
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { pickRuntimeTree.launch(null) },
                     enabled = !qnn.busy,
@@ -216,7 +197,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                     Text("预填充强制 s1 逐 token", style = MaterialTheme.typography.bodyMedium)
                     Text("跳过 s64 预填充图（重载模型生效）；关闭为自动，卡死/超时自动回退 s1", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(
+                com.aibox.ui.components.AIBoxSwitch(
                     checked = forceStepPrefill,
                     onCheckedChange = { v ->
                         forceStepPrefill = v
@@ -229,7 +210,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                     Text("强制 greedy 自检（temperature=0）", style = MaterialTheme.typography.bodyMedium)
                     Text("即时生效；排除采样随机性干扰，配合 greedy 对照输出", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(
+                com.aibox.ui.components.AIBoxSwitch(
                     checked = forceGreedy,
                     onCheckedChange = { v ->
                         forceGreedy = v
@@ -246,7 +227,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { pickModelTree.launch(null) },
                     enabled = !qnn.busy,
@@ -258,7 +239,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                     modifier = Modifier.weight(1f)
                 ) { Text("导入模型 ZIP", style = MaterialTheme.typography.labelMedium) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { pickSingleBin.launch(arrayOf("*/*")) },
                     enabled = !qnn.busy,
@@ -271,27 +252,19 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 ) { Text("补充分词器", style = MaterialTheme.typography.labelMedium) }
             }
 
-            // 执行模式 chips（横向滚动）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "auto" to "模式: 自动(智能识别)",
-                    "genie" to "模式: Genie",
-                    "graph" to "模式: 原生Graph"
-                ).forEach { (id, label) ->
-                    FilterChip(
+            Text("执行模式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("auto" to "自动", "genie" to "Genie", "graph" to "原生 Graph").forEach { (id, label) ->
+                    com.aibox.ui.components.AIBoxChip(
+                        text = label,
                         selected = qnn.mode == id,
                         onClick = { vm.qnnSetMode(id) },
-                        label = { Text(label) }
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("HTP Burst 性能扩展", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(
@@ -300,13 +273,14 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(checked = qnn.burst, onCheckedChange = { vm.qnnSetBurst(it) })
+                Spacer(Modifier.width(10.dp))
+                com.aibox.ui.components.AIBoxSwitch(checked = qnn.burst, onCheckedChange = { vm.qnnSetBurst(it) })
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             // 图签名 inspect
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { pickInspectBins.launch(arrayOf("*/*")) },
                     enabled = !qnn.busy,
@@ -331,7 +305,7 @@ fun QnnPanelCard(vm: ModelsViewModel) {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { pickProbeBins.launch(arrayOf("*/*")) },
                     enabled = !qnn.busy && qnn.runtimeReady,

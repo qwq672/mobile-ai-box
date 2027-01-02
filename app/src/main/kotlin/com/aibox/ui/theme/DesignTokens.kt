@@ -88,13 +88,13 @@ object DesignTokens {
 
     // ---------- 动画时长（毫秒） ----------
     /** 150ms。短动画，用于 ripple / state 切换。 */
-    const val durationShort: Int = 150
+    const val durationShort: Int = 200
     /** 250ms。中等动画，用于展开 / 折叠。 */
-    const val durationMedium: Int = 250
+    const val durationMedium: Int = 280
     /** 400ms。长动画，用于页面过渡。 */
     const val durationLong: Int = 400
     /** 340ms。概念稿统一动效时长（只入一次、终点即终态），用于 chip / 卡片 / 容器入场。 */
-    const val durationEmphasis: Int = 340
+    const val durationEmphasis: Int = 320
 
     // ---------- 圆角（概念稿：交互控件胶囊、内容块 18dp） ----------
     /** 全胶囊圆角：仅用于 50% 半圆控件（Switch 轨道 / SegmentedButton），不参与 squircle。 */
@@ -115,7 +115,7 @@ object DesignTokens {
     /** 加速缓动，用于退场。 */
     val easingAccelerate: Easing = CubicBezierEasing(0.3f, 0.0f, 1.0f, 1.0f)
     /** 概念稿统一 ease-out 曲线（easeOutQuad），配合 [durationEmphasis]。 */
-    val easingOut: Easing = CubicBezierEasing(0.25f, 0.46f, 0.45f, 0.94f)
+    val easingOut: Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 }
 
 /**

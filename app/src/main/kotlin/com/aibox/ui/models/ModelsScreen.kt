@@ -117,6 +117,8 @@ fun ModelsScreen(
 
     val settingsRepo = remember { com.aibox.AIBoxApp.instance.container.settingsRepository }
     val scope = rememberCoroutineScope()
+    var localInfoTarget by remember { mutableStateOf<ModelInfo?>(null) }
+    var providerInfoTarget by remember { mutableStateOf<Pair<String, List<com.aibox.data.repo.CloudModelProfile>>?>(null) }
 
     var addSheetOpen by remember { mutableStateOf(false) }
 
@@ -172,10 +174,10 @@ fun ModelsScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                        Icon(com.aibox.ui.components.AIBoxIcons.Menu, contentDescription = "菜单")
                     }
                 },
-                title = { Text("模型", style = MaterialTheme.typography.titleLarge, fontFamily = com.aibox.ui.theme.LocalReadingFontFamily.current, fontWeight = FontWeight.SemiBold) },
+                title = { Text("模型", fontFamily = com.aibox.ui.theme.NotoSerifScFamily, fontSize = 21.sp, fontWeight = FontWeight.SemiBold) },
                 actions = {
                     if (!manageMode) {
                         IconButton(onClick = { addSheetOpen = true }) {
@@ -320,6 +322,7 @@ fun ModelsScreen(
                             balanceStates["${it.providerId}|${it.baseUrl.trim()}"]?.lowBadge
                         },
                         onOpenPicker = { modelPickerProvider = providerName },
+                        onInfo = { providerInfoTarget = providerName to profiles },
                         onEdit = { profiles.firstOrNull()?.let { onEditCloudModel(it.id) } },
                         onDelete = { cloudDeleteGroup = providerName to profiles }
                     )
@@ -407,17 +410,14 @@ fun ModelsScreen(
                         UnifiedModelCard(
                             title = m.name,
                             subtitle = buildString {
-                                append(listOfNotNull(m.params, m.quant, formatSize(m.sizeMb)).joinToString(" · "))
-                                ui.visionCompanions[m.id]?.let { bytes ->
-                                    append(" · 附带视觉组件 ")
-                                    append(formatSize(bytes / (1024L * 1024L)))
-                                    append("（GPU 编码）")
-                                }
+                                append(listOfNotNull(m.arch?.takeIf { it.isNotBlank() }, m.quant?.uppercase(), m.params, formatSize(m.sizeMb)).joinToString(" · "))
                             },
                             icon = com.aibox.ui.components.ModelFunctionIcons.local((m.arch ?: "") + " " + m.name),
                             isActive = active,
                             familyChip = com.aibox.ui.components.detectModelFamily(m.name, m.arch),
+                            statusChip = if (ui.visionCompanions.containsKey(m.id)) "视觉组件" else null,
                             loading = ui.loading && ui.activeId == m.id,
+                            onInfo = { localInfoTarget = m },
                             onClick = { vm.activate(m.id) },
                             onLongClick = { renameTarget = m; renameText = m.name },
                             actions = {
@@ -749,9 +749,31 @@ fun ModelsScreen(
         }
     }
 
+    localInfoTarget?.let { target ->
+        LocalModelInfoDialog(model = target, onDismiss = { localInfoTarget = null })
+    }
+    providerInfoTarget?.let { (pname, list) ->
+        AlertDialog(
+            onDismissRequest = { providerInfoTarget = null },
+            title = { Text(pname, fontFamily = com.aibox.ui.theme.NotoSerifScFamily, fontSize = 18.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val first = list.firstOrNull()
+                    Text("共 ${list.size} 个已配置模型 · ${list.count { it.visible }} 个已显示", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (first != null) {
+                        Text("协议：${first.protocol}", fontSize = 12.5.sp)
+                        Text("接口：${first.baseUrl}", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text("模型列表：" + list.take(6).joinToString("、") { it.model } + if (list.size > 6) " 等" else "", fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { providerInfoTarget = null }) { Text("关闭") } }
+        )
+    }
+
     // 云端供应商整组删除确认
     cloudDeleteGroup?.let { (providerName, profiles) ->
-        AlertDialog(
+    AlertDialog(
             onDismissRequest = { cloudDeleteGroup = null },
             title = { Text("删除供应商「$providerName」？") },
             text = {
@@ -1174,6 +1196,7 @@ private fun CloudProviderCard(
     activeCloudId: Long,
     lowBalanceText: String? = null,
     onOpenPicker: () -> Unit,
+    onInfo: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1209,6 +1232,7 @@ private fun CloudProviderCard(
         statusChip = status,
         statusIsWarning = lowBalanceText != null,
         onClick = onOpenPicker,
+        onInfo = onInfo,
         onLongClick = onDelete,
         actions = {
             IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {

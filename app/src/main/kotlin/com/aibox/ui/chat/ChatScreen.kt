@@ -318,31 +318,50 @@ fun ChatScreen(
         (if (ui.streaming && !hasStreamItem) 1 else 0) +
         (if (ui.errorMessage != null) 1 else 0) +
         1 // 最后一项是底部 spacer
-    // 会话切换后首次拿到消息：瞬时落到最新一条（不走动画，避免进页看到飞滚）。
+    // 底部跟随状态机：用户一旦向上滑离底部即置 false，推理逐 token 期间绝不强行拉回；
+    // 只有当用户主动回滚到底部附近或点击「回到底部」时才恢复跟随。
+    var followBottom by remember(ui.sessionId) { mutableStateOf(true) }
+    LaunchedEffect(listState, ui.sessionId) {
+        var lastIdx = listState.firstVisibleItemIndex
+        var lastOff = listState.firstVisibleItemScrollOffset
+        androidx.compose.runtime.snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
+        }.collect { (idx, off, _) ->
+            val movedUp = idx < lastIdx || (idx == lastIdx && off < lastOff)
+            val movedDown = idx > lastIdx || (idx == lastIdx && off > lastOff)
+            lastIdx = idx
+            lastOff = off
+            if (movedUp) {
+                followBottom = false
+            } else if (movedDown) {
+                val info = listState.layoutInfo
+                val lastVis = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (info.totalItemsCount > 0 && lastVis >= info.totalItemsCount - 2) followBottom = true
+            }
+        }
+    }
+    // 结构变化（新消息落库 / 工具卡增删）：仅在用户处于底部跟随时平滑落位一次
     LaunchedEffect(listItemCount) {
-        if (pendingJumpToBottom && listItemCount > 1 && ui.messages.isNotEmpty()) {
-            listState.scrollToItem(listItemCount - 1)
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val nearBottom = lastVisible >= info.totalItemsCount - 2 || !listState.canScrollForward
+        if (listItemCount > 1 && followBottom && (nearBottom || pendingJumpToBottom) && !findOpen) {
+            if (pendingJumpToBottom || ui.reduceMotion || ui.streaming) {
+                listState.scrollToItem(listItemCount - 1)
+            } else {
+                listState.animateScrollToItem(listItemCount - 1)
+            }
             pendingJumpToBottom = false
         }
     }
-    // D：区分「流式逐 token 跟随」与「新增一条消息」。前者打字机每 20ms 推进，必须瞬时跟随
-    // （动画会被反复打断反而更抖）；后者是一次性跳动，用短 tween 平滑落位。减弱动态时一律瞬时。
-    var lastKnownItemCount by remember { mutableIntStateOf(listItemCount) }
-    LaunchedEffect(listItemCount, ui.currentStream.length, ui.streamParts.size) {
-        val structuralChange = listItemCount != lastKnownItemCount
-        // 无论是否真的滚动都更新基线，避免用户上滑期间跳过的变化在回到底部后误触发动画
-        lastKnownItemCount = listItemCount
+    // 流式逐字推进：不做动画、不重启旧 effect 队列，仅在仍在底部跟随时轻量钉住底部
+    LaunchedEffect(ui.currentStream.length, ui.streamParts.size, followBottom) {
+        if (listItemCount <= 1 || !followBottom || findOpen) return@LaunchedEffect
+        if (listState.isScrollInProgress) return@LaunchedEffect
         val info = listState.layoutInfo
         val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-        // 用户主动往上翻时不要抢滚动；在底部附近（或首次）才自动跟随
-        val nearBottom = lastVisible >= info.totalItemsCount - 2
-        if (listItemCount > 0 && !listState.isScrollInProgress && nearBottom && !findOpen) {
-            if (structuralChange && !ui.reduceMotion && !ui.streaming) {
-                // 该 Compose 版本的 animateScrollToItem 无 animationSpec 参数，用默认动画即可
-                listState.animateScrollToItem(listItemCount - 1)
-            } else {
-                listState.scrollToItem(listItemCount - 1)
-            }
+        if (lastVisible >= info.totalItemsCount - 3 || !listState.canScrollForward) {
+            listState.scrollToItem(listItemCount - 1)
         }
     }
     // 页内查找：命中游标或当前命中项变化时，把该项滚到可视区中部。
@@ -915,14 +934,10 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .animateItem()
                                         .graphicsLayer {
                                             alpha = enterAlpha.value
-                                            // 减弱动态时只保留透明度淡入，不做位移/缩放
-                                            translationY = if (ui.reduceMotion) 0f else enterOffset.value * 18.dp.toPx()
-                                            val sc = if (ui.reduceMotion) 1f else 0.985f + 0.015f * enterAlpha.value
-                                            scaleX = sc
-                                            scaleY = sc
+                                            // 减弱动态时只保留透明度淡入，不做位移
+                                            translationY = if (ui.reduceMotion) 0f else enterOffset.value * 16.dp.toPx()
                                         }
                                 ) {
                                 MessageItem(
@@ -1100,6 +1115,7 @@ fun ChatScreen(
                                     )
                                     .clickable {
                                         scope.launch {
+                                            followBottom = true
                                             if (ui.reduceMotion) listState.scrollToItem(listItemCount - 1)
                                             else listState.animateScrollToItem(listItemCount - 1)
                                         }
@@ -1118,8 +1134,8 @@ fun ChatScreen(
 
                     AnimatedVisibility(
                         visible = ui.streaming,
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(150))
+                        enter = fadeIn(tween(com.aibox.ui.theme.MotionSpec.shortMs, easing = com.aibox.ui.theme.MotionSpec.enterEasing)),
+                        exit = fadeOut(tween(com.aibox.ui.theme.MotionSpec.shortMs, easing = com.aibox.ui.theme.MotionSpec.enterEasing))
                     ) {
                         StatusPill(
                             tokensPerSecond = ui.tokensPerSecond,

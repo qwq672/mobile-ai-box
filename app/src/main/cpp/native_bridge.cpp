@@ -45,6 +45,7 @@
 #endif
 #include "memory_pool.h"
 #include "bridge.h"
+#include "aibox_jinja.h"
 
 #define TAG "AIBox-Native"
 
@@ -91,6 +92,7 @@ static void native_log(int priority, const char* tag, const char* fmt, ...) {
 
 #define LOGI(...) native_log(ANDROID_LOG_INFO,  TAG, __VA_ARGS__)
 #define LOGE(...) native_log(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#define LOGW(...) native_log(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 
 // 把 ggml / llama 的日志也接进 LogSystem，方便用户日志里直接看到
 // hexagon 后端初始化失败的原因（libcdsprpc、skel、unsigned PD 等）。
@@ -131,6 +133,7 @@ static std::vector<llama_token> g_kv_tokens;
 // 文本/生成 token 存 token id；图片位置存 (图片哈希 + 位置) 编码，用于跨轮精确 LCP 复用。
 // 与 g_kv_tokens 互斥维护：多模态路径运行时清空 g_kv_tokens，纯文本路径运行时清空本数组。
 static std::vector<uint64_t> g_mm_pos_keys;
+static jlong g_kv_session_id = -1; // 当前 KV/位置镜像归属的会话 id（跨会话禁止复用）
 // 本地工具协议模式：开启后 <tool_call> 未闭合段使用无重复惩罚采样，并在 </tool_call> 完成后立即收尾。
 static std::atomic<bool> g_tool_mode{false};
 // 本地工具协议家族：0=QWEN/ChatML, 1=LLAMA3, 2=MISTRAL, 3=GENERIC
@@ -436,26 +439,36 @@ static mtmd_context* g_mtmd = nullptr;
 
 // 视觉塔输出 embedding 缓存：键 = 解码后 RGB 像素哈希（存为 bitmap id，贯穿 mtmd chunk id）。
 // 命中时跳过视觉塔，直接把缓存 embd 交给 mtmd_helper_decode_image_chunk 灌入 KV。
+// 缓存官方编码批次 mtmd_batch 与独立拷贝的 chunk：
+// 解码统一走 mtmd_helper_decode_batch_chunk（内部 mtmd_batch_transfer_output 支持 host/device tensor
+// 与 deepstack state，绝不像裸 float* 那样在设备输出或宽行布局下失效/错位）。
 struct MmEmbdEntry {
-    std::vector<float> embd;
-    uint64_t n_tokens = 0;
+    mtmd_batch* mb = nullptr;
+    mtmd_input_chunk* chunk = nullptr;
+    size_t nbytes = 0;
+    size_t n_tokens = 0;
     uint64_t last_used_ms = 0;
 };
-static std::map<std::string, MmEmbdEntry> g_mm_embd_cache; // std::map 节点地址稳定，存取引用安全
+static std::map<std::string, MmEmbdEntry> g_mm_embd_cache; // std::map 节点地址稳定，存取指针安全
 static size_t g_mm_embd_bytes = 0;
 static constexpr size_t MM_EMBD_CACHE_MAX_BYTES = 256ULL * 1024 * 1024; // 256MB 容量上限（LRU 淘汰）
 
 static void clear_mm_embd_cache() {
+    for (auto& kv : g_mm_embd_cache) {
+        if (kv.second.mb) mtmd_batch_free(kv.second.mb);
+        if (kv.second.chunk) mtmd_input_chunk_free(kv.second.chunk);
+    }
     g_mm_embd_cache.clear();
     g_mm_embd_bytes = 0;
 }
 
 static void release_mtmd() {
+    // 必须先释放依赖 g_mtmd 的缓存 batch，再释放 g_mtmd 本体，避免析构访问悬空 ctx
+    clear_mm_embd_cache();
     if (g_mtmd) {
         mtmd_free(g_mtmd);
         g_mtmd = nullptr;
     }
-    clear_mm_embd_cache();
 }
 #endif
 
@@ -478,6 +491,7 @@ static void cleanup_context_threadpools_and_model() {
     g_kv_tokens.clear();
     g_mm_pos_keys.clear();
     g_ctx_used.store(0);
+    g_kv_session_id = -1;
 }
 
 // 基于 CPU 后端 proc_address 创建并挂载大核线程池。
@@ -1326,6 +1340,7 @@ Java_com_aibox_infra_jni_NativeBridge_llamaLoad(
     g_kv_tokens.clear();
     g_mm_pos_keys.clear();
     g_ctx_used.store(0);
+    g_kv_session_id = -1;
 
     g_tool_style.store(compute_tool_style(g_model, arch));
     LOGI("llamaLoad: toolStyle=%d", (int)g_tool_style.load());
@@ -1385,7 +1400,8 @@ Java_com_aibox_infra_jni_NativeBridge_mmprojLoad(JNIEnv* env, jclass, jstring jp
         p.device = nullptr;
         // 动态分辨率 VLM 一张高分辨率截图可能切出数千 vision token，
         // 端侧会造成几十秒等待与 KV 暴涨；限制默认上限，清晰度/耗时由该值平衡。
-        p.image_max_tokens = 1536;
+        const int curCtx = g_ctx ? (int)llama_n_ctx(g_ctx) : 8192;
+        p.image_max_tokens = std::max(512, std::min(1280, curCtx / 8));
         p.batch_max_tokens = 1024;
         if (prefer_gpu) {
 #if defined(POCKET_VULKAN)
@@ -1406,6 +1422,12 @@ Java_com_aibox_infra_jni_NativeBridge_mmprojLoad(JNIEnv* env, jclass, jstring jp
         LOGI("mmprojLoad: Vulkan 视觉编码初始化失败，回退 CPU");
         g_mtmd = try_init(false);
     }
+    // 视觉组件更换/重新挂载后，旧 KV 中的视觉 embedding 不再可信：统一清空 KV 与镜像
+    if (g_ctx && llama_get_memory(g_ctx)) llama_memory_clear(llama_get_memory(g_ctx), true);
+    g_kv_tokens.clear();
+    g_mm_pos_keys.clear();
+    g_ctx_used.store(0);
+    g_kv_session_id = -1;
     if (!g_mtmd) {
         set_last_error("mmprojLoad: 无法加载 mmproj: " + path);
         return JNI_FALSE;
@@ -1425,6 +1447,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_aibox_infra_jni_NativeBridge_mmprojUnload(JNIEnv*, jclass) {
 #if defined(AIBOX_MTMD)
     std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_ctx && llama_get_memory(g_ctx)) llama_memory_clear(llama_get_memory(g_ctx), true);
+    g_kv_tokens.clear();
+    g_mm_pos_keys.clear();
+    g_ctx_used.store(0);
+    g_kv_session_id = -1;
     release_mtmd();
 #endif
 }
@@ -1607,7 +1634,7 @@ struct ToolBlockTracker {
 
 // 前置条件：已持有 g_mutex
 static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_special,
-                                  jobject tokenCb, jobject stopCb) {
+                                  jobject tokenCb, jobject stopCb, jlong chatSessionId = 0) {
     if (!g_ctx || !g_model || !g_vocab) {
         call_string_cb(env, stopCb, "no_model");
         return;
@@ -1617,7 +1644,15 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
         return;
     }
     g_interrupt.store(false);
-    g_mm_pos_keys.clear(); // 纯文本路径接管 KV 镜像，多模态位置镜像失效
+    // 从多模态路径切回纯文本，或切换到另一个会话时：必须同步清空底层 KV 内存与两套镜像，
+    // 绝不允许只清数组而留下旧会话/旧图片的 KV 单元。
+    if (!g_mm_pos_keys.empty() || (chatSessionId > 0 && chatSessionId != g_kv_session_id)) {
+        if (g_ctx && llama_get_memory(g_ctx)) llama_memory_clear(llama_get_memory(g_ctx), true);
+        g_kv_tokens.clear();
+        g_ctx_used.store(0);
+    }
+    g_mm_pos_keys.clear();
+    g_kv_session_id = chatSessionId;
     const bool tool_mode_on = g_tool_mode.load();
     g_tool_mode.store(false); // 单次消费：避免工具模式残留到后续直接调用 native 的轮次
 
@@ -1720,6 +1755,9 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
         if (rc != 0) {
             if (rc == 2 || g_interrupt.load() || g_unloading.load()) {
                 stop_reason = "interrupted";
+            } else if (rc == 1) {
+                stop_reason = "context_full";
+                set_last_error("prefill KV slot allocation failed (context_full)");
             } else {
                 stop_reason = "decode_failed";
                 set_last_error("prefill decode failed rc=" + std::to_string(rc));
@@ -1818,7 +1856,8 @@ static void run_completion_locked(JNIEnv* env, const std::string& sp, bool add_s
                     rc = -99;
                 }
                 if (rc != 0) {
-                    stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted" : "decode_failed";
+                    stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted"
+                                  : (rc == 1 ? "context_full" : "decode_failed");
                     clear_kv_state();
                     break;
                 }
@@ -1907,17 +1946,16 @@ static std::string mm_bitmap_cache_key(const mtmd_bitmap* b) {
     return std::string(buf);
 }
 
-static uint64_t mm_hex_hash_from_key(const std::string& key) {
-    // 键格式为 "img_<16hex>"
-    const char* p = key.c_str() + (key.size() >= 4 ? 4 : 0);
-    return (uint64_t)strtoull(p, nullptr, 16);
+// 纯文本 token 位置键：高两位 01；图片位置键：高两位 10。索引本身即绝对 KV 位置 pos，
+// 因此图片键不需要再嵌入 pos（避免 M-RoPE 位移或分块偏移造成伪分歧）。
+static uint64_t mm_text_pos_key(llama_token t) {
+    return 0x4000000000000000ULL | (uint64_t)(uint32_t)t;
 }
-
-static uint64_t mm_image_pos_key(uint64_t img_hash, llama_pos pos) {
-    // bit63 = 1 标识图像位置；bit24..62 存图像哈希低 39 位；bit0..23 存绝对 pos（16M 上限）
-    return 0x8000000000000000ULL
-         | ((img_hash & 0x7FFFFFFFFFULL) << 24)
-         | ((uint64_t)pos & 0xFFFFFFULL);
+static uint64_t mm_image_pos_key_from_cid(const std::string& cid, size_t sliceOrdinal) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : cid) { h ^= c; h *= 1099511628211ULL; }
+    h ^= (sliceOrdinal + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2));
+    return 0x8000000000000000ULL | (h & 0x7FFFFFFFFFFFFFFFULL);
 }
 
 static void evict_mm_embd_if_needed(const std::string& protect_key) {
@@ -1928,59 +1966,107 @@ static void evict_mm_embd_if_needed(const std::string& protect_key) {
             if (oldest == g_mm_embd_cache.end() || it->second.last_used_ms < oldest->second.last_used_ms) oldest = it;
         }
         if (oldest == g_mm_embd_cache.end()) break;
-        g_mm_embd_bytes -= oldest->second.embd.size() * sizeof(float);
+        g_mm_embd_bytes -= oldest->second.nbytes;
+        if (oldest->second.mb) mtmd_batch_free(oldest->second.mb);
+        if (oldest->second.chunk) mtmd_input_chunk_free(oldest->second.chunk);
         g_mm_embd_cache.erase(oldest);
     }
 }
 
-// 命中 embd 缓存则返回缓存指针（跳过视觉塔）；未命中则跑视觉塔编码并写入缓存。
-// 返回的 float* 指向 std::map 节点内 vector，调用期间持 g_mutex 且保护自身不被驱逐，地址稳定。
-static float* mm_get_or_encode_embd(const mtmd_input_chunk* chunk, const std::string& key,
-                                    double* encode_ms_acc, int* hit_cnt, int* miss_cnt) {
+// 命中缓存批次则复用；未命中则编码并保存 batch + chunk 拷贝（所有权入缓存，LRU/卸载时释放）。
+static MmEmbdEntry* mm_get_or_encode_batch(const mtmd_input_chunk* chunk, const std::string& key,
+                                           double* encode_ms_acc, int* hit_cnt, int* miss_cnt) {
     const uint64_t now_ms = now_wall_ms();
+    const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
     auto it = g_mm_embd_cache.find(key);
-    if (it != g_mm_embd_cache.end()) {
+    if (it != g_mm_embd_cache.end() && it->second.mb && it->second.chunk &&
+        it->second.n_tokens == n_tokens) {
         it->second.last_used_ms = now_ms;
         if (hit_cnt) ++(*hit_cnt);
-        return it->second.embd.data();
+        return &it->second;
     }
+    // 键冲突但 token 数不同（极端防御）：先删旧项再重新编码
+    if (it != g_mm_embd_cache.end()) {
+        if (it->second.mb) mtmd_batch_free(it->second.mb);
+        if (it->second.chunk) mtmd_input_chunk_free(it->second.chunk);
+        g_mm_embd_bytes = (g_mm_embd_bytes >= it->second.nbytes) ? (g_mm_embd_bytes - it->second.nbytes) : 0;
+        g_mm_embd_cache.erase(it);
+    }
+
     const auto t0 = std::chrono::steady_clock::now();
     mtmd_batch* mb = mtmd_batch_init(g_mtmd);
     if (!mb) { if (miss_cnt) ++(*miss_cnt); return nullptr; }
     int32_t rc = mtmd_batch_add_chunk(mb, chunk);
     if (rc == 0) rc = mtmd_batch_encode(mb);
-    const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
-    const size_t n_embd = (size_t)llama_model_n_embd_inp(g_model);
-    float* out = (rc == 0) ? mtmd_batch_get_output_embd(mb, chunk) : nullptr;
-    std::vector<float> copied;
-    if (out && n_tokens > 0 && n_embd > 0) copied.assign(out, out + n_tokens * n_embd);
-    mtmd_batch_free(mb);
-    if (miss_cnt) ++(*miss_cnt);
+    if (rc != 0) {
+        LOGE("multimodal: mtmd_batch_encode 失败 rc=%d key=%s", (int)rc, key.c_str());
+        mtmd_batch_free(mb);
+        if (miss_cnt) ++(*miss_cnt);
+        return nullptr;
+    }
     if (encode_ms_acc) {
         *encode_ms_acc += std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
     }
-    if (copied.empty()) return nullptr;
-
+    mtmd_input_chunk* chunk_copy = mtmd_input_chunk_copy(chunk);
+    if (!chunk_copy) {
+        mtmd_batch_free(mb);
+        if (miss_cnt) ++(*miss_cnt);
+        return nullptr;
+    }
+    const size_t n_embd = (size_t)llama_model_n_embd_inp(g_model);
     MmEmbdEntry entry;
-    entry.embd = std::move(copied);
+    entry.mb = mb;
+    entry.chunk = chunk_copy;
     entry.n_tokens = n_tokens;
+    entry.nbytes = n_tokens * n_embd * sizeof(float);
     entry.last_used_ms = now_ms;
-    const size_t bytes = entry.embd.size() * sizeof(float);
+    if (miss_cnt) ++(*miss_cnt);
     auto ins = g_mm_embd_cache.emplace(key, std::move(entry));
-    g_mm_embd_bytes += bytes;
+    g_mm_embd_bytes += ins.first->second.nbytes;
     evict_mm_embd_if_needed(key);
-    return ins.first->second.embd.data();
+    return &ins.first->second;
 }
 
-// 多模态 chat（增量游标 + 视觉 embd 缓存）：
-// 1) 不再每轮清 KV；把 tokenize 后的 chunks 展开为按绝对位置索引的键序列，与 g_mm_pos_keys 求 LCP；
-// 2) 纯追加直接续；前缀分歧在非 hybrid 模型走 llama_memory_seq_rm，hybrid 保守全清重建；
-// 3) 图片 chunk 命中 embd 缓存则跳过视觉塔直接灌 embd，未命中才编码并写缓存；
-// 4) decode 循环与文本路径一致（支持工具块采样/早停），生成 token 同步写入位置镜像供下一轮续用。
+// 使用 llama_batch_ext / llama_process 解码文本段（与 mtmd_helper_decode_image_chunk 内部路径一致，
+// 避免 legacy llama_batch 与 batch_ext 混用在 IMROPE/hybrid 模型上的图复用与状态问题）。
+static int32_t mm_decode_text_tokens(llama_batch_ext* eb, const llama_token* tk, size_t n,
+                                     llama_pos start_pos, llama_pos& io_pos, bool last_logits,
+                                     size_t n_batch) {
+    size_t off = 0;
+    while (off < n) {
+        const int cur = (int)std::min(n_batch, n - off);
+        llama_batch_ext_clear(eb);
+        for (int j = 0; j < cur; ++j) {
+            int32_t idx = llama_batch_ext_add_token(eb, 0, tk[off + (size_t)j]);
+            if (idx < 0) return -10;
+            llama_pos p = io_pos + (llama_pos)j;
+            llama_batch_ext_set_pos(eb, idx, &p);
+            bool wantLogits = last_logits && (off + (size_t)j + 1 == n);
+            llama_batch_ext_set_output_logits(eb, idx, wantLogits);
+        }
+        int32_t rc = llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, eb);
+        if (rc != 0) return rc;
+        io_pos += (llama_pos)cur;
+        off += (size_t)cur;
+    }
+    return 0;
+}
+
+static int32_t mm_decode_one_token(llama_batch_ext* eb, llama_token tok, llama_pos pos) {
+    llama_batch_ext_clear(eb);
+    int32_t idx = llama_batch_ext_add_token(eb, 0, tok);
+    if (idx < 0) return -10;
+    llama_pos p = pos;
+    llama_batch_ext_set_pos(eb, idx, &p);
+    llama_batch_ext_set_output_logits(eb, idx, true);
+    return llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, eb);
+}
+
 static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
                                        const std::vector<std::string>& image_paths,
-                                       bool add_special, jobject tokenCb, jobject stopCb) {
+                                       bool add_special, jobject tokenCb, jobject stopCb,
+                                       jlong chatSessionId = 0) {
     if (!g_ctx || !g_model || !g_vocab || !g_mtmd) {
         call_string_cb(env, stopCb, "no_model");
         return;
@@ -1995,7 +2081,19 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
 
     const int maxCtx = (int)llama_n_ctx(g_ctx);
     llama_memory_t mem = llama_get_memory(g_ctx);
-    g_kv_tokens.clear(); // 多模态路径使用 g_mm_pos_keys 位置镜像
+    auto clear_mm_kv = [&]() {
+        if (mem) llama_memory_clear(mem, true);
+        g_kv_tokens.clear();
+        g_mm_pos_keys.clear();
+        g_ctx_used.store(0);
+    };
+    // 关键修复：只要上一轮是纯文本路径（g_kv_tokens 非空）、会话发生变化、或位置镜像为空，
+    // 一律物理清空底层 KV，杜绝旧会话/旧图片残留 KV 被新提示词当作前缀复用（跨会话串图根因）。
+    if (!g_kv_tokens.empty() || g_mm_pos_keys.empty() || (chatSessionId > 0 && chatSessionId != g_kv_session_id)) {
+        clear_mm_kv();
+    }
+    g_kv_tokens.clear();
+    g_kv_session_id = chatSessionId;
     llama_perf_context_reset(g_ctx);
 
     // 图片解码（Wuffs 格式解码，不含视觉塔前向）
@@ -2033,6 +2131,7 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
     if (!chunks || tok_rc != 0) {
         LOGE("multimodal: mtmd_tokenize 失败 rc=%d", (int)tok_rc);
         if (chunks) mtmd_input_chunks_free(chunks);
+        clear_mm_kv();
         set_last_error("multimodal: mtmd_tokenize 失败 rc=" + std::to_string(tok_rc));
         call_string_cb(env, stopCb, "vision_tokenize_failed");
         return;
@@ -2041,8 +2140,10 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
     const size_t n_chunks = mtmd_input_chunks_size(chunks);
     std::vector<llama_pos> chunk_start(n_chunks, 0);
     std::vector<llama_pos> chunk_npos(n_chunks, 0);
+    std::vector<std::string> chunk_cache_keys(n_chunks);
     std::vector<uint64_t> new_pos_keys;
     llama_pos total_pos = 0;
+    size_t n_img_chunks_total = 0;
     for (size_t i = 0; i < n_chunks; ++i) {
         const mtmd_input_chunk* ch = mtmd_input_chunks_get(chunks, i);
         const llama_pos np = mtmd_input_chunk_get_n_pos(ch);
@@ -2051,21 +2152,32 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
         if (mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
             size_t nt = 0;
             const llama_token* tk = mtmd_input_chunk_get_tokens_text(ch, &nt);
-            for (llama_pos j = 0; j < np && (size_t)j < nt; ++j) new_pos_keys.push_back((uint64_t)tk[j]);
+            for (llama_pos j = 0; j < np && (size_t)j < nt; ++j) new_pos_keys.push_back(mm_text_pos_key(tk[j]));
         } else {
-            const char* cid = mtmd_input_chunk_get_id(ch);
-            const uint64_t ih = cid ? mm_hex_hash_from_key(cid) : 0;
-            for (llama_pos p = 0; p < np; ++p) new_pos_keys.push_back(mm_image_pos_key(ih, total_pos + p));
+            const char* cid_c = mtmd_input_chunk_get_id(ch);
+            const std::string cid = cid_c ? cid_c : std::string();
+            // 同一切图（UHD/tiling）会产生多个共享同一 cid 的 image chunk：按出现序号区分切片缓存键与位置键
+            size_t sliceOrd = 0;
+            for (size_t prev = 0; prev < i; ++prev) {
+                const mtmd_input_chunk* pch = mtmd_input_chunks_get(chunks, prev);
+                if (mtmd_input_chunk_get_type(pch) == MTMD_INPUT_CHUNK_TYPE_TEXT) continue;
+                const char* pcid = mtmd_input_chunk_get_id(pch);
+                if ((pcid ? pcid : "") == cid) ++sliceOrd;
+            }
+            chunk_cache_keys[i] = (cid.empty() ? ("anon_" + std::to_string(n_img_chunks_total)) : cid)
+                                  + "#slice" + std::to_string(sliceOrd);
+            for (llama_pos p = 0; p < np; ++p) {
+                new_pos_keys.push_back(mm_image_pos_key_from_cid(cid.empty() ? chunk_cache_keys[i] : cid, sliceOrd));
+            }
+            ++n_img_chunks_total;
         }
         total_pos += np;
     }
 
     if (total_pos <= 0 || total_pos >= maxCtx - 4) {
         mtmd_input_chunks_free(chunks);
-        if (mem) llama_memory_clear(mem, true);
-        g_mm_pos_keys.clear();
-        g_ctx_used.store(0);
-        call_string_cb(env, stopCb, "length");
+        clear_mm_kv();
+        call_string_cb(env, stopCb, "context_full");
         return;
     }
 
@@ -2073,7 +2185,7 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
     size_t lcp = 0;
     const size_t common_max = std::min(g_mm_pos_keys.size(), new_pos_keys.size());
     while (lcp < common_max && g_mm_pos_keys[lcp] == new_pos_keys[lcp]) ++lcp;
-    llama_pos reuse_pos = (llama_pos)std::min(lcp, new_pos_keys.size() - 1); // 至少重算末 token 拿采样 logits
+    llama_pos reuse_pos = (llama_pos)std::min(lcp, new_pos_keys.size() - 1);
     for (size_t i = 0; i < n_chunks; ++i) {
         const mtmd_input_chunk* ch = mtmd_input_chunks_get(chunks, i);
         if (mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_TEXT) continue;
@@ -2081,16 +2193,10 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
         if (cs < reuse_pos && reuse_pos < ce) reuse_pos = cs;
     }
 
-    auto clear_mm_kv = [&]() {
-        if (mem) llama_memory_clear(mem, true);
-        g_mm_pos_keys.clear();
-        g_ctx_used.store(0);
-    };
-    if (reuse_pos <= 0 || g_mm_pos_keys.empty()) {
-        if (!g_mm_pos_keys.empty()) clear_mm_kv();
+    if (reuse_pos <= 0) {
+        clear_mm_kv(); // 无条件清真实 KV 内存（原实现镜像为空时会漏清）
         reuse_pos = 0;
     } else if ((size_t)reuse_pos < g_mm_pos_keys.size()) {
-        // 非纯追加回滚：hybrid/recurrent（如 Qwen3.5 GDN）不支持任意位置回滚，保守全清重建（仍有 embd 缓存兜底）
         if (g_hybrid_arch || !mem) {
             clear_mm_kv();
             reuse_pos = 0;
@@ -2107,17 +2213,18 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
 
     llama_pos pos = reuse_pos;
     const size_t reused_pos = (size_t)reuse_pos;
-    const int n_batch = g_n_ubatch_cfg > 0
-        ? std::max(64, std::min(g_n_ubatch_cfg, 2048)) : 512;
+    const size_t n_batch = (size_t)(g_n_ubatch_cfg > 0 ? std::max(64, std::min(g_n_ubatch_cfg, 1024)) : 512);
 
     const auto prefill_t0 = std::chrono::steady_clock::now();
     double encode_ms = 0.0;
     int embd_hit = 0, embd_miss = 0, n_text_chunks_eval = 0, n_img_chunks_eval = 0;
     std::string stop_reason = "stop";
-    ExplicitBatch pb;
-    bool prefill_ok = true;
+    llama_batch_ext* textEb = llama_batch_ext_init(g_ctx);
+    bool prefill_ok = (textEb != nullptr);
 
-    for (size_t i = 0; i < n_chunks && prefill_ok; ++i) {
+    size_t ci = 0;
+    while (ci < n_chunks && prefill_ok) {
+        const size_t i = ci;
         if (g_interrupt.load() || g_unloading.load()) {
             stop_reason = "interrupted";
             prefill_ok = false;
@@ -2125,7 +2232,7 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
         }
         const mtmd_input_chunk* ch = mtmd_input_chunks_get(chunks, i);
         const llama_pos cs = chunk_start[i], ce = cs + chunk_npos[i];
-        if (ce <= reuse_pos) continue; // 已在 KV 中，直接跳过
+        if (ce <= reuse_pos) { ++ci; continue; } // 已在 KV 中，直接跳过
 
         const auto ctype = mtmd_input_chunk_get_type(ch);
         if (ctype == MTMD_INPUT_CHUNK_TYPE_TEXT) {
@@ -2133,47 +2240,50 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
             const llama_token* tk = mtmd_input_chunk_get_tokens_text(ch, &nt);
             size_t off = (pos > cs) ? (size_t)(pos - cs) : 0;
             if (off > nt) off = nt;
-            size_t done = 0, rem = nt - off;
+            size_t rem = nt - off;
+            if (rem == 0) { ++ci; continue; }
             ++n_text_chunks_eval;
-            while (done < rem && prefill_ok) {
-                const int n = (int)std::min((size_t)n_batch, rem - done);
-                const bool last_sub = (i == n_chunks - 1) && (done + (size_t)n == rem);
-                llama_batch b = pb.make(const_cast<llama_token*>(tk + off + done), n, pos, last_sub);
-                int rc = 0;
-                try { rc = llama_decode(g_ctx, b); }
-                catch (const std::exception& e) { set_last_error(std::string("mm prefill decode: ") + e.what()); rc = -99; }
-                catch (...) { set_last_error("mm prefill decode: unknown exception"); rc = -99; }
-                if (rc != 0) {
-                    stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted" : "decode_failed";
-                    prefill_ok = false;
-                    break;
-                }
-                for (int j = 0; j < n; ++j) g_mm_pos_keys.push_back((uint64_t)tk[off + done + (size_t)j]);
-                pos += n;
-                done += (size_t)n;
-                g_ctx_used.store((int)pos);
+            llama_pos beforePos = pos;
+            int rc = 0;
+            try {
+                rc = mm_decode_text_tokens(textEb, tk + off, rem, pos, pos,
+                                           (i == n_chunks - 1), n_batch);
+            } catch (const std::exception& e) { set_last_error(std::string("mm prefill decode: ") + e.what()); rc = -99; }
+            catch (...) { set_last_error("mm prefill decode: unknown exception"); rc = -99; }
+            if (rc != 0) {
+                stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted"
+                              : (rc == 1 ? "context_full" : "decode_failed");
+                prefill_ok = false;
+                break;
             }
+            const size_t decodedN = (size_t)(pos - beforePos);
+            for (size_t k = 0; k < decodedN && off + k < nt; ++k) {
+                g_mm_pos_keys.push_back(mm_text_pos_key(tk[off + k]));
+            }
+            g_ctx_used.store((int)pos);
         } else {
-            // 图片 chunk：pos 已与 chunk_start 对齐（部分重叠已回退到 cs）
             if (pos < cs) {
-                while (pos < cs) { g_mm_pos_keys.push_back(0); ++pos; }
+                // 防御性对齐（正常不应发生）：全清后从 chunk 0 完整重评，绝不跳位续写
+                clear_mm_kv();
+                reuse_pos = 0;
+                pos = 0;
+                ci = 0;
+                continue;
             }
-            const char* cid_c = mtmd_input_chunk_get_id(ch);
-            const std::string cid = cid_c ? std::string(cid_c) : std::string();
-            float* embd = mm_get_or_encode_embd(ch, cid, &encode_ms, &embd_hit, &embd_miss);
-            if (!embd) {
+            ++n_img_chunks_eval;
+            MmEmbdEntry* entry = mm_get_or_encode_batch(ch, chunk_cache_keys[i], &encode_ms, &embd_hit, &embd_miss);
+            if (!entry || !entry->mb || !entry->chunk) {
                 LOGE("multimodal: 视觉编码失败 chunk=%zu", i);
                 set_last_error("multimodal: 视觉编码失败");
                 stop_reason = "vision_encode_failed";
                 prefill_ok = false;
                 break;
             }
-            ++n_img_chunks_eval;
             llama_pos new_pos = pos;
             int32_t drc = 0;
             try {
-                drc = mtmd_helper_decode_image_chunk(
-                    g_mtmd, g_ctx, ch, embd, pos, 0, n_batch, &new_pos, nullptr, nullptr);
+                drc = mtmd_helper_decode_batch_chunk(
+                    g_mtmd, g_ctx, entry->chunk, entry->mb, pos, 0, (int)n_batch, &new_pos, nullptr, nullptr);
             } catch (const std::exception& e) {
                 set_last_error(std::string("mm image decode: ") + e.what());
                 drc = -99;
@@ -2182,16 +2292,27 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
                 drc = -99;
             }
             if (drc != 0) {
-                stop_reason = g_interrupt.load() ? "interrupted" : "vision_eval_failed";
+                stop_reason = (g_interrupt.load() || g_unloading.load()) ? "interrupted"
+                              : (drc == 1 ? "context_full" : "vision_eval_failed");
+                if (drc != 1) set_last_error("mm image batch decode failed rc=" + std::to_string(drc));
                 prefill_ok = false;
                 break;
             }
-            const uint64_t ih = cid.empty() ? 0 : mm_hex_hash_from_key(cid);
-            for (llama_pos p = pos; p < new_pos; ++p) g_mm_pos_keys.push_back(mm_image_pos_key(ih, p));
+            const char* cid_c = mtmd_input_chunk_get_id(ch);
+            const std::string cid = cid_c ? cid_c : std::string();
+            const std::string& ckey = chunk_cache_keys[i];
+            size_t sliceOrd = 0;
+            { auto hp = ckey.rfind("#slice"); if (hp != std::string::npos) sliceOrd = (size_t)strtoull(ckey.c_str() + hp + 6, nullptr, 10); }
+            for (llama_pos p = pos; p < new_pos; ++p) {
+                g_mm_pos_keys.push_back(mm_image_pos_key_from_cid(cid.empty() ? ckey : cid, sliceOrd));
+            }
             pos = new_pos;
             g_ctx_used.store((int)pos);
         }
+        ++ci;
     }
+    if (textEb) llama_batch_ext_free(textEb);
+    llama_batch_ext* genEb = nullptr;
 
     const double prefill_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - prefill_t0).count();
@@ -2203,6 +2324,10 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
     if (!prefill_ok) {
         clear_mm_kv();
         mtmd_input_chunks_free(chunks);
+        if (stop_reason == "decode_failed" || stop_reason == "vision_eval_failed") {
+            const std::string lastErr = get_last_error();
+            if (!lastErr.empty()) LOGW("multimodal prefill failed: %s", lastErr.c_str());
+        }
         call_string_cb(env, stopCb, stop_reason);
         return;
     }
@@ -2215,6 +2340,7 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
     if ((int)pos >= maxCtx - 1) {
         stop_reason = "length";
     } else {
+        genEb = llama_batch_ext_init(g_ctx);
         llama_sampler* s = bridge_build_sampler();
         llama_sampler* ts = tool_mode_on ? build_tool_sampler() : nullptr;
         ToolBlockTracker tb;
@@ -2222,11 +2348,10 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
         utf8_pending.reserve(128);
         std::vector<llama_token> recent;
         recent.reserve(24);
-        ExplicitBatch db;
         int max_gen = std::min((int)g_max_gen_tokens.load(), std::max(1, maxCtx - (int)pos - 1));
         bool close_tool_block = false;
 
-        for (int i = 0; i < max_gen; ++i) {
+        for (int i = 0; i < max_gen && genEb != nullptr; ++i) {
             if (g_interrupt.load() || g_unloading.load()) { stop_reason = "interrupted"; break; }
             llama_token id = llama_sampler_sample((tool_mode_on && tb.open && ts) ? ts : s, g_ctx, -1);
             if (llama_vocab_is_eog(g_vocab, id)) { stop_reason = "stop"; break; }
@@ -2263,19 +2388,18 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
                 stop_reason = "stop";
                 break;
             }
-            llama_token dec = id;
-            llama_batch dbatch = db.make(&dec, 1, pos, true);
             int rc = 0;
-            try { rc = llama_decode(g_ctx, dbatch); }
-            catch (const std::exception& e) { set_last_error(std::string("gen decode: ") + e.what()); rc = -99; }
-            catch (...) { set_last_error("gen decode: unknown exception"); rc = -99; }
+            try { rc = mm_decode_one_token(genEb, id, pos); }
+            catch (const std::exception& e) { set_last_error(std::string("mm gen decode: ") + e.what()); rc = -99; }
+            catch (...) { set_last_error("mm gen decode: unknown exception"); rc = -99; }
             if (rc != 0) {
-                stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted" : "decode_failed";
+                stop_reason = (rc == 2 || g_interrupt.load() || g_unloading.load()) ? "interrupted"
+                              : (rc == 1 ? "context_full" : "decode_failed");
                 clear_mm_kv();
                 break;
             }
             ++pos;
-            g_mm_pos_keys.push_back((uint64_t)id);
+            g_mm_pos_keys.push_back(mm_text_pos_key(id));
             g_ctx_used.store((int)pos);
             ++gen_count;
             const size_t clen = utf8_complete_prefix_len(utf8_pending);
@@ -2293,6 +2417,7 @@ static void run_multimodal_chat_locked(JNIEnv* env, const std::string& sp,
         }
         llama_sampler_free(s);
         if (ts) llama_sampler_free(ts);
+        if (genEb) llama_batch_ext_free(genEb);
     }
     const double decode_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - decode_t0).count();
@@ -2361,7 +2486,7 @@ Java_com_aibox_infra_jni_NativeBridge_llamaPreencodeImages(JNIEnv* env, jclass, 
             mtmd_helper_bitmap_init_from_file(g_mtmd, p.c_str(), false, hopt);
         if (!w.bitmap) continue;
         const std::string key = mm_bitmap_cache_key(w.bitmap);
-        if (g_mm_embd_cache.find(key) != g_mm_embd_cache.end()) {
+        if (g_mm_embd_cache.find(key + "#slice0") != g_mm_embd_cache.end()) {
             mtmd_bitmap_free(w.bitmap);
             continue;
         }
@@ -2380,8 +2505,8 @@ Java_com_aibox_infra_jni_NativeBridge_llamaPreencodeImages(JNIEnv* env, jclass, 
             }
         }
         if (img_chunk) {
-            float* embd = mm_get_or_encode_embd(img_chunk, key, nullptr, nullptr, nullptr);
-            if (embd) ++newly_encoded;
+            MmEmbdEntry* ent = mm_get_or_encode_batch(img_chunk, key + "#slice0", nullptr, nullptr, nullptr);
+            if (ent && ent->mb) ++newly_encoded;
         }
         if (chs) mtmd_input_chunks_free(chs);
         mtmd_bitmap_free(w.bitmap);
@@ -2408,12 +2533,24 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletion(
 }
 
 // ---------- chat template 版补全 ----------
-extern "C" JNIEXPORT void JNICALL
-Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
-    JNIEnv* env, jclass,
-    jobjectArray jMessages, jboolean jThinkingMode,
-    jobject tokenCb, jobject stopCb)
-{
+static std::string vocab_token_piece(llama_token id) {
+    if (id == LLAMA_TOKEN_NULL || !g_vocab) return "";
+    char buf[64];
+    int n = llama_token_to_piece(g_vocab, id, buf, sizeof(buf), 0, true);
+    if (n < 0) return "";
+    if (n <= (int)sizeof(buf)) return std::string(buf, n);
+    std::string out((size_t)n, '\0');
+    int n2 = llama_token_to_piece(g_vocab, id, out.data(), n, 0, true);
+    if (n2 < 0) return "";
+    out.resize((size_t)n2);
+    return out;
+}
+
+static void runChatCompletionImpl(
+    JNIEnv* env, jobjectArray jMessages, jboolean jThinkingMode,
+    jstring jToolsJson, jstring jReasoningEffort, jlong jChatSessionId,
+    jobject tokenCb, jobject stopCb
+) {
     if (!jMessages) { call_string_cb(env, stopCb, "empty_messages"); return; }
     jsize n_msg = env->GetArrayLength(jMessages);
     if (n_msg <= 0) { call_string_cb(env, stopCb, "empty_messages"); return; }
@@ -2436,19 +2573,36 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
     }
     jfieldID imagesFid = env->GetFieldID(msgCls, "images", "Ljava/util/List;");
     if (env->ExceptionCheck()) { env->ExceptionClear(); imagesFid = nullptr; }
+    jfieldID tcJsonFid = env->GetFieldID(msgCls, "toolCallsJson", "Ljava/lang/String;");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); tcJsonFid = nullptr; }
+    jfieldID tcIdFid = env->GetFieldID(msgCls, "toolCallId", "Ljava/lang/String;");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); tcIdFid = nullptr; }
 
-    std::vector<std::pair<std::string, std::string>> strings;
-    std::vector<std::vector<std::string>> msg_images;
-    strings.reserve(n_msg);
-    msg_images.reserve(n_msg);
-    for (jsize i = 0; i < n_msg; i++) {
+    auto readJStringField = [&](jobject obj, jfieldID fid) -> std::string {
+        if (!fid) return "";
+        jstring js = (jstring)env->GetObjectField(obj, fid);
+        std::string out;
+        if (js) {
+            const char* c = env->GetStringUTFChars(js, nullptr);
+            if (c) { out = c; env->ReleaseStringUTFChars(js, c); }
+            env->DeleteLocalRef(js);
+        }
+        return out;
+    };
+
+    std::vector<aibox::JinjaMessage> jmsgs;
+    std::vector<std::string> msg_images_flat_all;
+    jmsgs.reserve(n_msg);
+    std::vector<std::vector<std::string>> msg_images(n_msg);
+    bool lastUserHasImages = false;
+    bool anyImages = false;
+    size_t lastUserIdx = SIZE_MAX;
+    for (jsize i = 0; i < n_msg; i++) if (true) {
         jobject msg = env->GetObjectArrayElement(jMessages, i);
         if (!msg) continue;
-        jstring jrole = (jstring) env->GetObjectField(msg, roleFid);
-        jstring jcontent = (jstring) env->GetObjectField(msg, contentFid);
-        std::string role = "user", content;
-        if (jrole) { const char* r = env->GetStringUTFChars(jrole, nullptr); if (r) { role = r; env->ReleaseStringUTFChars(jrole, r); } }
-        if (jcontent) { const char* c = env->GetStringUTFChars(jcontent, nullptr); if (c) { content = c; env->ReleaseStringUTFChars(jcontent, c); } }
+        std::string role = readJStringField(msg, roleFid);
+        std::string content = readJStringField(msg, contentFid);
+        if (role.empty()) role = "user";
         std::vector<std::string> imgs;
         if (imagesFid) {
             jobject jlist = env->GetObjectField(msg, imagesFid);
@@ -2471,78 +2625,201 @@ Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
                 env->DeleteLocalRef(jlist);
             }
         }
-#if defined(AIBOX_MTMD)
-        // 有视觉组件时，把每张图对应的 media marker 放在该消息文本最前面；
-        // mtmd_tokenize 按 marker 数量切分并生成模型专属的图片 token。
-        if (!imgs.empty() && g_mtmd && mtmd_support_vision(g_mtmd)) {
-            std::string markers;
-            const char* mk = mtmd_default_marker();
-            if (mk) for (size_t k = 0; k < imgs.size(); ++k) markers += mk;
-            content = markers + content;
+        if (role == "user") lastUserIdx = jmsgs.size();
+        aibox::JinjaMessage jm;
+        jm.role = role;
+        jm.content = std::move(content);
+        jm.toolCallsJson = readJStringField(msg, tcJsonFid);
+        jm.toolCallId = readJStringField(msg, tcIdFid);
+        jmsgs.push_back(std::move(jm));
+        msg_images[jmsgs.size() - 1] = std::move(imgs);
+        if (!msg_images.back().empty()) {
+            anyImages = true;
+            msg_images_flat_all.insert(msg_images_flat_all.end(), msg_images.back().begin(), msg_images.back().end());
         }
-#endif
-        strings.emplace_back(std::move(role), std::move(content));
-        msg_images.push_back(std::move(imgs));
-        if (jrole) env->DeleteLocalRef(jrole);
-        if (jcontent) env->DeleteLocalRef(jcontent);
         env->DeleteLocalRef(msg);
     }
     env->DeleteLocalRef(msgCls);
-    if (strings.empty()) { call_string_cb(env, stopCb, "empty_messages"); return; }
-
-    std::vector<llama_chat_message> chat;
-    chat.reserve(strings.size());
-    for (auto& p : strings) chat.push_back({p.first.c_str(), p.second.c_str()});
-
-    const char* tmpl = llama_model_chat_template(g_model, nullptr);
-    if (!tmpl) {
-        call_string_cb(env, stopCb, "no_chat_template");
-        return;
+    if (jmsgs.empty()) { call_string_cb(env, stopCb, "empty_messages"); return; }
+    if (lastUserIdx != SIZE_MAX && lastUserIdx < msg_images.size()) {
+        lastUserHasImages = !msg_images[lastUserIdx].empty();
     }
 
-    std::vector<char> buf(8192);
-    int32_t needed = llama_chat_apply_template(tmpl, chat.data(), chat.size(), true, buf.data(), (int32_t)buf.size());
-    if (needed < 0) { call_string_cb(env, stopCb, "template_failed"); return; }
-    if (needed > (int32_t)buf.size()) {
-        buf.resize(needed + 1);
-        needed = llama_chat_apply_template(tmpl, chat.data(), chat.size(), true, buf.data(), (int32_t)buf.size());
-        if (needed < 0) { call_string_cb(env, stopCb, "template_failed"); return; }
-    }
-    std::string sp(buf.data(), needed);
-
+    std::string toolsJson;
+    std::string reasoningEffort;
+    if (jToolsJson) { const char* s = env->GetStringUTFChars(jToolsJson, nullptr); if (s) { toolsJson = s; env->ReleaseStringUTFChars(jToolsJson, s); } }
+    if (jReasoningEffort) { const char* s = env->GetStringUTFChars(jReasoningEffort, nullptr); if (s) { reasoningEffort = s; env->ReleaseStringUTFChars(jReasoningEffort, s); } }
+    const jlong chatSessionId = jChatSessionId;
     const bool thinkingMode = (jThinkingMode == JNI_TRUE);
-    const bool template_supports_thinking =
-        strstr(tmpl, "no_think") != nullptr || strstr(tmpl, "enable_thinking") != nullptr || strstr(tmpl, "think") != nullptr;
-    if (!thinkingMode && template_supports_thinking) {
-        const std::string tail = sp.size() > 32 ? sp.substr(sp.size() - 32) : sp;
-        if (tail.find("</think>") == std::string::npos && tail.find("<|/think|>") == std::string::npos) {
-            if (!sp.empty() && sp.back() != '\n') sp += "\n";
-            sp += "<think>\n\n</think>\n\n";
+
+    const char* tmpl_c = llama_model_chat_template(g_model, nullptr);
+    std::string tmpl = tmpl_c ? tmpl_c : "";
+
+    // 若开启了视觉组件则把 media marker 放在对应消息文本前，mtmd_tokenize 按 marker 数量切分
+    {
+        std::string mk;
+#if defined(AIBOX_MTMD)
+        if (g_mtmd && mtmd_support_vision(g_mtmd) && mtmd_default_marker()) mk = mtmd_default_marker();
+#endif
+        if (!mk.empty()) {
+            for (size_t i = 0; i < jmsgs.size(); ++i) {
+                if (!msg_images[i].empty()) {
+                    std::string markers;
+                    for (size_t k = 0; k < msg_images[i].size(); ++k) markers += mk;
+                    jmsgs[i].content = markers + jmsgs[i].content;
+                }
+            }
         }
     }
 
-    const bool prompt_has_bos =
-        sp.rfind("<s>", 0) == 0 || sp.rfind("<bos>", 0) == 0 ||
-        sp.rfind("<|begin_of_text|>", 0) == 0 || sp.rfind("<|startoftext|>", 0) == 0 ||
-        sp.rfind("<|im_start|>", 0) == 0 || sp.rfind("<|start_header_id|>", 0) == 0 ||
-        sp.rfind("<|start|>", 0) == 0;
+    std::string sp;
+    bool usedJinja = false;
+    bool jinjaRenderedTools = false;
+
+    if (!tmpl.empty()) {
+        aibox::JinjaCapsInfo caps = aibox::jinjaCaps(tmpl);
+        const bool toolsNonEmpty = !toolsJson.empty() && toolsJson != "[]";
+        // 仅当模型 Jinja 模板本身支持 tools 时才把 tools 交给模板原生渲染；
+        // 不支持 tools 的模板由 Kotlin 在 system 里追加紧凑 toolPrompt，此处避免重复注入。
+        const bool passTools = toolsNonEmpty && caps.supportsTools;
+        std::string bos = vocab_token_piece(llama_vocab_bos(g_vocab));
+        std::string eos = vocab_token_piece(llama_vocab_eos(g_vocab));
+        aibox::RenderedPrompt rendered;
+        std::string jerr;
+        if (aibox::renderJinjaTemplate(tmpl, jmsgs, passTools ? toolsJson : std::string(""),
+                                       thinkingMode, reasoningEffort, bos, eos, rendered, jerr)) {
+            sp = std::move(rendered.full);
+            usedJinja = true;
+            jinjaRenderedTools = passTools;
+        } else {
+            LOGW("jinja render failed, fallback to builtin apply_template: %s", jerr.c_str());
+        }
+    }
+
+    const bool prompt_has_bos = [&]() -> bool {
+        std::string bos = vocab_token_piece(llama_vocab_bos(g_vocab));
+        if (!bos.empty() && sp.rfind(bos, 0) == 0) return true;
+        return sp.rfind("<s>", 0) == 0 || sp.rfind("<bos>", 0) == 0 ||
+               sp.rfind("<|begin_of_text|>", 0) == 0 || sp.rfind("<|startoftext|>", 0) == 0;
+    }();
+
+    if (!usedJinja) {
+        // 内置 C++ 模板兜底（非 Jinja 的极简 GGUF 或 minja 执行失败）
+        std::vector<std::pair<std::string, std::string>> strings;
+        strings.reserve(jmsgs.size());
+        for (auto& m : jmsgs) strings.emplace_back(m.role, m.content);
+        auto buildPromptBuiltin = [&](const std::string& extraSysSuffix, std::string& outSp) -> bool {
+            std::vector<std::pair<std::string, std::string>> st = strings;
+            if (!extraSysSuffix.empty()) {
+                bool foundSys = false;
+                for (auto& kv : st) if (kv.first == "system") { kv.second += "\n\n" + extraSysSuffix; foundSys = true; break; }
+                if (!foundSys) st.insert(st.begin(), {"system", extraSysSuffix});
+            }
+            std::vector<llama_chat_message> chat;
+            chat.reserve(st.size());
+            for (auto& kv : st) chat.push_back({kv.first.c_str(), kv.second.c_str()});
+            std::vector<char> buf(16384);
+            int32_t needed = llama_chat_apply_template(tmpl.c_str(), chat.data(), chat.size(), true, buf.data(), (int32_t)buf.size());
+            if (needed < 0) return false;
+            if (needed > (int32_t)buf.size()) {
+                buf.resize((size_t)needed + 1);
+                needed = llama_chat_apply_template(tmpl.c_str(), chat.data(), chat.size(), true, buf.data(), (int32_t)buf.size());
+                if (needed < 0) return false;
+            }
+            outSp.assign(buf.data(), (size_t)needed);
+            return true;
+        };
+        std::string extraToolsFallback;
+        if (!toolsJson.empty() && toolsJson != "[]" && !aibox::jinjaCaps(tmpl).supportsTools) {
+            // minja 不支持或执行失败时的兜底工具块（紧凑格式）
+            aibox::JinjaCapsInfo cps = aibox::jinjaCaps(tmpl);
+            if (!cps.parsed || !cps.supportsTools) {
+                extraToolsFallback = ""; // Kotlin 非原生模板时已在 system 注入紧凑 toolPrompt
+            }
+        }
+        if (!buildPromptBuiltin(extraToolsFallback, sp) || sp.empty()) {
+            call_string_cb(env, stopCb, tmpl.empty() ? "no_chat_template" : "template_failed");
+            return;
+        }
+        // 内置模板不支持 enable_thinking 参数，手动注入非思考空块
+        const bool template_supports_thinking =
+            tmpl.find("no_think") != std::string::npos || tmpl.find("enable_thinking") != std::string::npos || tmpl.find("think") != std::string::npos;
+        if (!thinkingMode && template_supports_thinking) {
+            const std::string tail = sp.size() > 32 ? sp.substr(sp.size() - 32) : sp;
+            if (tail.find("</think>") == std::string::npos && tail.find("<|/think|>") == std::string::npos) {
+                if (!sp.empty() && sp.back() != '\n') sp += "\n";
+                sp += "<think>\n\n</think>\n\n";
+            }
+        }
+    }
 
 #if defined(AIBOX_MTMD)
     {
-        std::vector<std::string> flat_images;
-        for (auto& v : msg_images) {
-            flat_images.insert(flat_images.end(), v.begin(), v.end());
-        }
-        if (!flat_images.empty() && g_mtmd && mtmd_support_vision(g_mtmd)) {
+        bool hasVision = (g_mtmd && mtmd_support_vision(g_mtmd));
+        // 最新一条用户消息带图但当前没有可用视觉组件：明确报 no_vision_mmproj，绝不静默走纯文本让模型假装看图。
+        if (lastUserHasImages && !hasVision) {
             std::lock_guard<std::mutex> lk(g_mutex);
-            run_multimodal_chat_locked(env, sp, flat_images, !prompt_has_bos, tokenCb, stopCb);
+            if (g_ctx && llama_get_memory(g_ctx)) llama_memory_clear(llama_get_memory(g_ctx), true);
+            g_kv_tokens.clear();
+            g_mm_pos_keys.clear();
+            g_ctx_used.store(0);
+            g_kv_session_id = -1;
+            set_last_error("user attached images but no bound vision mmproj is loaded");
+            call_string_cb(env, stopCb, "no_vision_mmproj");
+            return;
+        }
+        if (!msg_images_flat_all.empty() && hasVision) {
+            std::lock_guard<std::mutex> lk(g_mutex);
+            // 跨会话 KV 严格隔离（双保险：多模态函数内部也检查一次）
+            if (chatSessionId > 0 && chatSessionId != g_kv_session_id && g_ctx && llama_get_memory(g_ctx)) {
+                llama_memory_clear(llama_get_memory(g_ctx), true);
+                g_kv_tokens.clear();
+                g_mm_pos_keys.clear();
+                g_ctx_used.store(0);
+            }
+            run_multimodal_chat_locked(env, sp, msg_images_flat_all, !prompt_has_bos, tokenCb, stopCb, chatSessionId);
             return;
         }
     }
 #endif
 
     std::lock_guard<std::mutex> lk(g_mutex);
-    run_completion_locked(env, sp, !prompt_has_bos, tokenCb, stopCb);
+    run_completion_locked(env, sp, !prompt_has_bos, tokenCb, stopCb, chatSessionId);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChat(
+    JNIEnv* env, jclass,
+    jobjectArray jMessages, jboolean jThinkingMode,
+    jobject tokenCb, jobject stopCb)
+{
+    runChatCompletionImpl(env, jMessages, jThinkingMode, nullptr, nullptr, 0L, tokenCb, stopCb);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaCompletionChatEx(
+    JNIEnv* env, jclass,
+    jobjectArray jMessages, jboolean jThinkingMode,
+    jstring jToolsJson, jstring jReasoningEffort, jlong jChatSessionId,
+    jobject tokenCb, jobject stopCb)
+{
+    runChatCompletionImpl(env, jMessages, jThinkingMode, jToolsJson, jReasoningEffort, jChatSessionId, tokenCb, stopCb);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_aibox_infra_jni_NativeBridge_llamaChatTemplateInfo(JNIEnv* env, jclass) {
+    std::string tmpl;
+    if (g_model) {
+        const char* t = llama_model_chat_template(g_model, nullptr);
+        if (t) tmpl = t;
+    }
+    aibox::JinjaCapsInfo cps = tmpl.empty() ? aibox::JinjaCapsInfo{} : aibox::jinjaCaps(tmpl);
+    bool nativeJinja = !tmpl.empty() && cps.parsed;
+    std::string json = std::string("{\"native_jinja\":") + (nativeJinja ? "true" : "false")
+        + ",\"supports_tools\":" + (nativeJinja && cps.supportsTools ? "true" : "false")
+        + ",\"supports_tool_calls\":" + (nativeJinja && cps.supportsToolCalls ? "true" : "false")
+        + "}";
+    return env->NewStringUTF(json.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2641,6 +2918,7 @@ Java_com_aibox_infra_jni_NativeBridge_llamaClearKv(JNIEnv*, jclass) {
     g_kv_tokens.clear();
     g_mm_pos_keys.clear();
     g_ctx_used.store(0);
+    g_kv_session_id = -1;
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -134,6 +134,7 @@ import com.aibox.ui.theme.hairlineBrush
 import com.aibox.ui.theme.squircleCardShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import com.aibox.ui.components.unified.cardListItemColors
 
@@ -191,7 +192,7 @@ fun SettingsScreen(
                 navigationIcon = {
                     if (subPage == 0) {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                            Icon(com.aibox.ui.components.AIBoxIcons.Menu, contentDescription = "菜单")
                         }
                     } else {
                         IconButton(onClick = {
@@ -293,58 +294,58 @@ fun SettingsScreen(
                         QuickEntryRow(
                             title = "外观",
                             value = "$colorLabel · $themeLabel",
-                            icon = Icons.Outlined.Palette,
+                            icon = com.aibox.ui.components.AIBoxIcons.Sliders,
                             onClick = { subPage = 1 }
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "对话",
                             value = thinkLabel,
-                            icon = Icons.Outlined.ChatBubbleOutline,
+                            icon = com.aibox.ui.components.AIBoxIcons.Chat,
                             onClick = { subPage = 2 }
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "我的身份",
                             value = "角色扮演用户形象",
-                            icon = Icons.Outlined.Psychology,
+                            icon = com.aibox.ui.components.AIBoxIcons.Mask,
                             onClick = { subPage = 4 }
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "总记忆",
                             value = "通用长期记忆",
-                            icon = Icons.Outlined.Memory,
+                            icon = com.aibox.ui.components.AIBoxIcons.Brain,
                             onClick = { subPage = 5 }
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "推理参数与采样",
-                            icon = Icons.Outlined.Tune,
+                            icon = com.aibox.ui.components.AIBoxIcons.SlidersCircle,
                             onClick = onOpenInferenceParams
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "推理优化与电量",
-                            icon = Icons.Outlined.Bolt,
+                            icon = com.aibox.ui.components.AIBoxIcons.Thermometer,
                             onClick = onOpenOptimization
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "推理框架与运行库",
-                            icon = Icons.Outlined.Memory,
+                            icon = com.aibox.ui.components.AIBoxIcons.Chip,
                             onClick = onOpenFrameworks
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "工具与联网",
-                            icon = Icons.Outlined.Build,
+                            icon = com.aibox.ui.components.AIBoxIcons.Wrench,
                             onClick = onOpenToolSettings
                         )
                         CardDivider(startIndent = 48.dp)
                         QuickEntryRow(
                             title = "模型与云端",
-                            icon = Icons.Outlined.Layers,
+                            icon = com.aibox.ui.components.AIBoxIcons.Hub,
                             onClick = onOpenModels
                         )
                     }
@@ -482,6 +483,8 @@ fun SettingsScreen(
                                     HelpText("顶栏与底部导航坞使用渐进模糊并延伸至状态栏/导航栏；静态卡片不做模糊以省 GPU 与保持正文对比度。")
                                 }
                                 DsDivider(indented = false)
+                                DsDivider(indented = false)
+                                HomeBackgroundSettingRow()
                                 SwitchRow(
                                     title = "减弱动态效果",
                                     subtitle = "关闭打字机缓冲、呼吸光标与过渡动画，回复逐 token 直出",
@@ -621,7 +624,7 @@ fun SettingsScreen(
                             supportingContent = { Text(
                                 "开启后助手回复不带气泡，正文直接铺在背景上（类似 ChatGPT / Claude），长回答更好读。" +
                                 "关闭则用户与助手都使用气泡。") },
-                            trailingContent = { Switch(checked = ui.chatDocStyle, onCheckedChange = vm::onChatDocStyleChange) },
+                            trailingContent = { com.aibox.ui.components.AIBoxSwitch(checked = ui.chatDocStyle, onCheckedChange = vm::onChatDocStyleChange) },
                             leadingContent = { Icon(Icons.AutoMirrored.Outlined.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
@@ -631,7 +634,7 @@ fun SettingsScreen(
                             supportingContent = { Text(
                                 "关闭（默认）：回车换行，发送只走输入框右侧按钮；开启：回车直接发送。"
                             ) },
-                            trailingContent = { Switch(checked = ui.enterToSend, onCheckedChange = vm::onEnterToSendChange) },
+                            trailingContent = { com.aibox.ui.components.AIBoxSwitch(checked = ui.enterToSend, onCheckedChange = vm::onEnterToSendChange) },
                             leadingContent = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
@@ -642,7 +645,7 @@ fun SettingsScreen(
                                 "仅云端模型：新建会话的第一条消息发出后，用模型按内容生成一句短标题。" +
                                 "只在新建时生成一次，失败自动用默认标题，绝不会覆盖你手动改过的标题。"
                             ) },
-                            trailingContent = { Switch(checked = ui.aiAutoTitle, onCheckedChange = vm::onAiAutoTitleChange) },
+                            trailingContent = { com.aibox.ui.components.AIBoxSwitch(checked = ui.aiAutoTitle, onCheckedChange = vm::onAiAutoTitleChange) },
                             leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
@@ -653,7 +656,7 @@ fun SettingsScreen(
                                 "根据节假日（春节、端午、中秋等）、周末、最近会话与本地使用统计，" +
                                     "调整主页问候/轻建议和聊天空态建议。统计只保存在本机、不上传；关闭后恢复按时段随机。"
                             ) },
-                            trailingContent = { Switch(checked = ui.greetingPersonalization, onCheckedChange = vm::onGreetingPersonalizationChange) },
+                            trailingContent = { com.aibox.ui.components.AIBoxSwitch(checked = ui.greetingPersonalization, onCheckedChange = vm::onGreetingPersonalizationChange) },
                             leadingContent = { Icon(Icons.Outlined.WbSunny, contentDescription = null, modifier = Modifier.size(24.dp)) },
                             colors = cardListItemColors()
                         )
@@ -712,7 +715,7 @@ fun SettingsScreen(
                 ) {
                     QuickEntryRow(
                         title = "开发者选项",
-                        icon = Icons.Outlined.Build,
+                        icon = com.aibox.ui.components.AIBoxIcons.Wrench,
                         onClick = { subPage = 3 }
                     )
                 }
@@ -722,7 +725,7 @@ fun SettingsScreen(
             if (subPage == 3) {
             /* ============== 设备状态（A2 ThermalMonitorCard + 综合状态） ============== */
             item(key = "sec_device") {
-                SectionHeader(icon = Icons.Outlined.Memory, title = "设备状态")
+                SectionHeader(icon = com.aibox.ui.components.AIBoxIcons.Brain, title = "设备状态")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = squircleCardShape(),
@@ -764,7 +767,7 @@ fun SettingsScreen(
              * 按用户要求去掉防回退的红边/警告样式：它只是个调度开关，
              * 且"关"才是发热治理推荐态，用 errorContainer 会误导为"出错/危险"。 */
             item {
-                SectionHeader(icon = Icons.Outlined.Bolt, title = "热管理与性能")
+                SectionHeader(icon = com.aibox.ui.components.AIBoxIcons.Thermometer, title = "热管理与性能")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = squircleCardShape(),
@@ -800,7 +803,7 @@ fun SettingsScreen(
                                 )
                             },
                             trailingContent = {
-                                Switch(
+                                com.aibox.ui.components.AIBoxSwitch(
                                     checked = cfg.antiRollback,
                                     onCheckedChange = { vm.update(cfg.copy(antiRollback = it)) }
                                 )
@@ -1090,14 +1093,14 @@ fun SettingsScreen(
                         ListItem(
                             headlineContent = { Text("通过 AIBox 提问", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium) },
                             supportingContent = { Text("选中文字时出现（含系统文本选择菜单与消息「选取文字」工具条）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                            trailingContent = { Switch(checked = ui.textSelectAsk, onCheckedChange = vm::onTextSelectAskChange) },
+                            trailingContent = { com.aibox.ui.components.AIBoxSwitch(checked = ui.textSelectAsk, onCheckedChange = vm::onTextSelectAskChange) },
                             colors = cardListItemColors()
                         )
                         CardDivider(startIndent = 20.dp)
                         ListItem(
                             headlineContent = { Text("通过 AIBox 翻译", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium) },
                             supportingContent = { Text("选中文字后一键跳转翻译页并自动翻译；关闭后系统选词菜单不再显示", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                            trailingContent = { Switch(checked = ui.textSelectTranslate, onCheckedChange = vm::onTextSelectTranslateChange) },
+                            trailingContent = { com.aibox.ui.components.AIBoxSwitch(checked = ui.textSelectTranslate, onCheckedChange = vm::onTextSelectTranslateChange) },
                             colors = cardListItemColors()
                         )
                     }
@@ -1312,8 +1315,77 @@ private fun QuickEntryRow(
 private fun CardDivider(startIndent: androidx.compose.ui.unit.Dp = 16.dp) {
     HorizontalDivider(
         modifier = Modifier.padding(start = startIndent, end = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
     )
+}
+
+@Composable
+private fun HomeBackgroundSettingRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val repo = remember { com.aibox.AIBoxApp.instance.container.settingsRepository }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val bgPath by repo.homeBackgroundPath.collectAsStateWithLifecycle(initialValue = "")
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val ok = runCatching {
+                    val dir = java.io.File(context.filesDir, "home_wallpapers").apply { mkdirs() }
+                    val dest = java.io.File(dir, "wall_${System.currentTimeMillis()}.img")
+                    val tmp = java.io.File(dir, "wall_tmp.img")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+                    } ?: return@runCatching false
+                    if (tmp.length() == 0L) { tmp.delete(); return@runCatching false }
+                    tmp.renameTo(dest)
+                    val old: String? = repo.homeBackgroundPath.first()
+                    repo.setHomeBackgroundPath(dest.absolutePath)
+                    if (!old.isNullOrBlank() && old != dest.absolutePath && old.contains("home_wallpapers")) {
+                        runCatching { java.io.File(old).delete() }
+                    }
+                    true
+                }.getOrDefault(false)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        context,
+                        if (ok) "主页背景图已更新" else "背景图导入失败，请换一张图片重试",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("主页背景图", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    if (bgPath.isBlank()) "默认：主题自适应纸感纹理与暖光" else "自定义：已启用图片壁纸（带纸色柔纱）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.aibox.ui.components.AIBoxButton(
+                text = "选择图片", onClick = { launcher.launch(arrayOf("image/*")) },
+                compact = true, style = com.aibox.ui.components.AIBoxButtonStyle.TONAL
+            )
+            if (bgPath.isNotBlank()) {
+                com.aibox.ui.components.AIBoxButton(
+                    text = "恢复默认", onClick = {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val old = bgPath
+                            repo.setHomeBackgroundPath("")
+                            if (old.contains("home_wallpapers")) runCatching { java.io.File(old).delete() }
+                        }
+                    },
+                    compact = true, style = com.aibox.ui.components.AIBoxButtonStyle.GHOST
+                )
+            }
+        }
+    }
 }
 
 /* ---------------- Section Header ---------------- */
@@ -1323,8 +1395,8 @@ private fun SectionHeader(icon: ImageVector? = null, title: String, muted: Boole
     // 参考成熟浅色设置面板：无图标、无赤陶竖条，浅灰黑体小字标题，拉开分组层级而不抢视线。
     Text(
         text = title,
-        fontFamily = FontFamily.SansSerif,
-        fontSize = 13.sp,
+        fontFamily = com.aibox.ui.theme.NotoSerifScFamily,
+        fontSize = 13.5.sp,
         fontWeight = FontWeight.Medium,
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (muted) 0.8f else 1f),
         modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 8.dp)

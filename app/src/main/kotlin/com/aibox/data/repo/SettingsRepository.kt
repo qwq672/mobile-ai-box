@@ -58,6 +58,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_MODEL_ID   = intPreferencesKey("last_model_id")
         // 外观 & 日志
         val DYNAMIC_COLOR   = booleanPreferencesKey("dynamic_color")
+        val HOME_BG_PATH    = stringPreferencesKey("home_bg_path")
         val DARK_THEME      = stringPreferencesKey("dark_theme") // "system" / "light" / "dark"
         // 中性/黑白主题：纯灰阶底色 + 彩色点缀，强制忽略动态取色
         val NEUTRAL_THEME   = booleanPreferencesKey("neutral_theme")
@@ -373,6 +374,13 @@ class SettingsRepository(private val context: Context) {
                 if (cur.isNullOrBlank() || cur == "dynamic") p[Keys.ACCENT_COLOR] = "#B84A32"
             }
         }
+    }
+
+    /** 主页自定义背景图路径（空字符串 = 默认程序化纸感壁纸）。 */
+    val homeBackgroundPath: Flow<String> = context.dataStore.data.map { it[Keys.HOME_BG_PATH] ?: "" }
+
+    suspend fun setHomeBackgroundPath(path: String) = context.dataStore.edit {
+        if (path.isBlank()) it.remove(Keys.HOME_BG_PATH) else it[Keys.HOME_BG_PATH] = path
     }
 
     suspend fun setFontStyle(style: String) = context.dataStore.edit {

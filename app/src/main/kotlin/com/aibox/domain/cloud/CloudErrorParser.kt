@@ -206,6 +206,31 @@ object CloudErrorParser {
                 model = model, providerMessage = r,
                 suggestion = "模型推理过程中解码/回调异常中断，可尝试重新加载模型或降低上下文长度后重试。"
             )
+            r == "no_vision_mmproj" -> FailureInfo(
+                kind = FailureInfo.Kind.NO_MODEL, title = "当前模型未绑定可用视觉组件",
+                model = model, providerMessage = r,
+                suggestion = "该模型未绑定视觉组件（mmproj）或不支持视觉。请在「模型」页模型卡片的「详情」中绑定对应视觉组件，或切换支持视觉的模型。"
+            )
+            r == "context_full" -> FailureInfo(
+                kind = FailureInfo.Kind.UNKNOWN, title = "上下文窗口不足",
+                model = model, providerMessage = r,
+                suggestion = "图片与历史对话超出当前上下文容量（KV 不足）。可调大上下文长度、减少同时发送的图片数或新建会话后重试。"
+            )
+            r == "vision_eval_failed" -> FailureInfo(
+                kind = FailureInfo.Kind.UNKNOWN, title = "视觉特征写入失败",
+                model = model, providerMessage = r,
+                suggestion = "图片嵌入向量写入 KV 失败，常见于显存/内存紧张或视觉组件与模型不匹配。请确认绑定的是本模型配套 mmproj 并重新加载模型。"
+            )
+            r == "vision_encode_failed" || r == "vision_tokenize_failed" -> FailureInfo(
+                kind = FailureInfo.Kind.UNKNOWN, title = "图片编码失败",
+                model = model, providerMessage = r,
+                suggestion = "视觉编码器未能处理该图片，请确认视觉组件与模型配套、图片为清晰 JPG/PNG，或重新加载模型后重试。"
+            )
+            r == "image_decode_failed" -> FailureInfo(
+                kind = FailureInfo.Kind.UNKNOWN, title = "图片文件读取失败",
+                model = model, providerMessage = r,
+                suggestion = "本地图片文件无法解码（可能已删除或格式特殊），请重新选择图片发送。"
+            )
             r == "oom" -> FailureInfo(
                 kind = FailureInfo.Kind.UNKNOWN, title = "设备内存不足（OOM）",
                 model = model,

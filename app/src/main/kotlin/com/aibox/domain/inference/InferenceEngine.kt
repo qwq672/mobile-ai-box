@@ -246,6 +246,8 @@ class InferenceEngine(
                 // 视觉组件（mmproj）：模型加载成功后同目录自动挂载；视觉编码走 Vulkan，失败由 native 回退 CPU。
                 // QNN AOT 包不走 llama/mtmd，跳过。
                 if (loadedType != BackendType.QNN) {
+                    // 先卸载上一模型残留的 mmproj，防止纯文本模型误用上一模型的视觉组件
+                    runCatching { nativeBridge.mmprojUnload() }
                     val mm = runCatching { MmprojStore.resolveForModel(appContext, modelPath) }.getOrNull()
                     if (mm != null) {
                         val ok = runCatching { nativeBridge.mmprojLoad(mm.absolutePath, true) }.getOrDefault(false)
@@ -292,6 +294,11 @@ class InferenceEngine(
         return runCatching { nativeBridge.llamaPreencodeImages(paths.toTypedArray()) }.getOrDefault(0)
     }
 
+    /** 本地模型模板能力 JSON：{"native_jinja":bool,"supports_tools":bool,...} */
+    fun localChatTemplateInfo(): String = runCatching {
+        if (isCloudActive()) "{\"native_jinja\":false,\"supports_tools\":false}" else nativeBridge.llamaChatTemplateInfo()
+    }.getOrDefault("{\"native_jinja\":false,\"supports_tools\":false}")
+
     /** 本地模型工具协议风格（0=Qwen,1=Llama3,2=Mistral,3=通用）；非本地返回 0。 */
     fun localToolStyle(): Int = runCatching {
         if (isCloudActive()) 0 else nativeBridge.llamaToolStyle()
@@ -312,6 +319,9 @@ class InferenceEngine(
         disableNativeWeb: Boolean = false,
         /** 本地工具协议轮：开启 <tool_call> 内免重复惩罚采样与 </tool_call> 早停（云端忽略）。 */
         toolMode: Boolean = false,
+        /** 传给模型原生 Jinja 模板的 OpenAI tools JSON（模板原生支持 tools 时使用）。 */
+        localToolsJson: String = "",
+        reasoningEffort: String = "",
     ) {
         // 云端模式优先：工具循环在 CloudChatService 内完成，本地后端完全不动
         val cloud = cloudService
@@ -368,7 +378,7 @@ class InferenceEngine(
         thermalGovernor.beforeCompletion(backend)
         withInferenceBoost {
             try {
-                backend.completionChat(messages, thinkingMode, onToken, onStop)
+                backend.completionChat(messages, thinkingMode, onToken, onStop, localToolsJson, reasoningEffort, chatSessionId)
             } catch (t: Throwable) {
                 LogSystem.error("aibox.inference.engine", "completionChat threw", t)
                 onStop("exception: ${t.message ?: t.javaClass.simpleName}")

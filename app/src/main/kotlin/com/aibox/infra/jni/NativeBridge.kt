@@ -121,6 +121,20 @@ class NativeBridge {
         stopCallback: StringCallback
     )
 
+    /** 增强版 chat 补全：支持把原生 tools JSON 交给模型自带 Jinja 模板渲染、原生 role=tool 回填与按会话隔离 KV。 */
+    external fun llamaCompletionChatEx(
+        messages: Array<ChatMsg>,
+        thinkingMode: Boolean,
+        toolsJson: String,
+        reasoningEffort: String,
+        chatSessionId: Long,
+        tokenCallback: StringCallback,
+        stopCallback: StringCallback
+    )
+
+    /** 查询当前已加载模型模板的 Jinja/tools 支持情况：{"native_jinja":bool,"supports_tools":bool,"supports_tool_calls":bool} */
+    external fun llamaChatTemplateInfo(): String
+
     /**
      * 一条 chat 消息（给 llamaCompletionChat 用）。
      *
@@ -129,7 +143,9 @@ class NativeBridge {
     data class ChatMsg(
         val role: String,
         val content: String,
-        val images: List<String> = emptyList()
+        val images: List<String> = emptyList(),
+        val toolCallsJson: String = "",
+        val toolCallId: String = ""
     )
 
     external fun llamaInterrupt()

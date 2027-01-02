@@ -54,6 +54,7 @@ internal fun GreetingHeader(
             Text(
                 text = text,
                 style = Type.headingMedium,
+                fontFamily = com.aibox.ui.theme.NotoSerifScFamily,
                 color = Colors.onSurface,
                 fontWeight = FontWeight.Bold
             )

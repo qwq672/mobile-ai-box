@@ -397,7 +397,10 @@ class QnnHtpBackend(private val appContext: Context?) : Backend {
         messages: List<NativeBridge.ChatMsg>,
         thinkingMode: Boolean,
         onToken: (String) -> Unit,
-        onStopReason: (String) -> Unit
+        onStopReason: (String) -> Unit,
+        localToolsJson: String,
+        reasoningEffort: String,
+        chatSessionId: Long
     ) = withContext(Dispatchers.Default) {
         val tok = tokenizer
         if (!isLoaded() || tok == null) {

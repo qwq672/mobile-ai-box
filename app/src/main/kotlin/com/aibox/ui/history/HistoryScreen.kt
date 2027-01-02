@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aibox.data.db.SessionEntity
@@ -89,21 +90,23 @@ fun HistoryScreen(
             DsTopBar(
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "菜单")
+                        Icon(com.aibox.ui.components.AIBoxIcons.Menu, contentDescription = "菜单")
                     }
                 },
-                title = { Text("历史话题", style = MaterialTheme.typography.titleLarge) }
+                title = { Text("历史话题", fontFamily = com.aibox.ui.theme.NotoSerifScFamily, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                text = { Text("新建话题") },
-                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+            com.aibox.ui.components.AIBoxButton(
+                text = "新建话题",
                 onClick = {
                     vm.createSession("新话题 - ${System.currentTimeMillis() % 100000}", null) { id ->
                         onCreateSession(id)
                     }
-                }
+                },
+                style = com.aibox.ui.components.AIBoxButtonStyle.PRIMARY,
+                leadingIcon = com.aibox.ui.components.AIBoxIcons.Add,
+                modifier = Modifier.padding(bottom = 8.dp, end = 4.dp)
             )
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
@@ -114,23 +117,23 @@ fun HistoryScreen(
                 .padding(inner)
         ) {
             // 搜索框
-            OutlinedTextField(
+            com.aibox.ui.components.AIBoxTextField(
                 value = ui.searchQuery,
                 onValueChange = vm::onSearchQueryChange,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = { Text("搜索话题标题或消息内容") },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                placeholder = "搜索话题标题或消息内容",
+                leadingIcon = com.aibox.ui.components.AIBoxIcons.Search,
                 trailingIcon = {
                     if (ui.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { vm.onSearchQueryChange("") }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "清除")
-                        }
+                        com.aibox.ui.components.AIBoxIconButton(
+                            icon = com.aibox.ui.components.AIBoxIcons.Close,
+                            onClick = { vm.onSearchQueryChange("") },
+                            contentDescription = "清除"
+                        )
                     }
-                },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small
+                }
             )
 
             if (ui.searchMode) {
@@ -263,20 +266,13 @@ private fun SessionCard(
     onStop: () -> Unit
 ) {
     val formatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    com.aibox.ui.components.AIBoxCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -367,22 +363,21 @@ private fun SessionCard(
                     }
                 }
             }
-            IconButton(onClick = onRename) {
-                Icon(
-                    Icons.Outlined.Edit,
-                    contentDescription = "重命名",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = "删除",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.error
-                )
-            }
+            com.aibox.ui.components.AIBoxIconButton(
+                icon = com.aibox.ui.components.AIBoxIcons.Edit,
+                onClick = onRename,
+                contentDescription = "重命名",
+                boxSize = 32.dp,
+                iconSize = 17.dp
+            )
+            com.aibox.ui.components.AIBoxIconButton(
+                icon = com.aibox.ui.components.AIBoxIcons.Trash,
+                onClick = onDelete,
+                contentDescription = "删除",
+                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                boxSize = 32.dp,
+                iconSize = 17.dp
+            )
         }
     }
 }

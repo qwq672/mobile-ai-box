@@ -7,6 +7,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 /**
  * 本地模型文本工具协议回归测试。
@@ -144,12 +147,14 @@ class LocalToolProtocolTest {
     }
 
     @Test
-    fun localToolExposureGating() {
-        assertTrue(shouldExposeToolsForLocalTurn("查一下明天北京天气"))
-        assertTrue(shouldExposeToolsForLocalTurn("现在几点了"))
-        assertTrue(shouldExposeToolsForLocalTurn("帮我算一下 123*456"))
-        assertFalse(shouldExposeToolsForLocalTurn("你好"))
-        assertFalse(shouldExposeToolsForLocalTurn("谢谢"))
+    fun openAiToolsJsonHasFunctionSchemaObjectsAndSortedOrder() {
+        val json = buildOpenAiToolsJson(sampleTools)
+        val arr = kotlinx.serialization.json.Json.parseToJsonElement(json) as kotlinx.serialization.json.JsonArray
+        assertEquals(2, arr.size)
+        val first = arr[0].jsonObject["function"]!!.jsonObject
+        assertEquals("calculator", first["name"]!!.jsonPrimitive.content)
+        assertTrue(first["parameters"] is kotlinx.serialization.json.JsonObject)
+        assertTrue(json.indexOf("calculator") < json.indexOf("get_time"))
     }
 
     private val sampleTools = listOf(
@@ -237,48 +242,16 @@ class LocalToolProtocolTest {
     }
 
     @Test
-    fun fewShotOnlyForQwenWithCalculator() {
-        assertEquals(4, toolFewShotMessages(ToolProtocolStyle.QWEN, hasCalculator = true).size)
-        assertTrue(toolFewShotMessages(ToolProtocolStyle.LLAMA, hasCalculator = true).isEmpty())
-        assertTrue(toolFewShotMessages(ToolProtocolStyle.QWEN, hasCalculator = false).isEmpty())
-    }
-
-    @Test
-    fun whyQuestionExposesToolsNow() {
-        assertTrue(shouldExposeToolsForLocalTurn("为什么"))
-        assertTrue(shouldExposeToolsForLocalTurn("现在几点"))
-        assertFalse(shouldExposeToolsForLocalTurn("你好"))
-        assertFalse(shouldExposeToolsForLocalTurn("晚安"))
-    }
-
-
-    @Test
-    fun missingToolNudgeTriggersOnDateAndMathOnly() {
-        val ids = setOf("datetime", "calculator")
-        assertEquals(ToolNudgeKind.TIME, missingToolNudge("今天多少号", ids))
-        assertEquals(ToolNudgeKind.TIME, missingToolNudge("现在几点了？", ids))
-        assertEquals(ToolNudgeKind.TIME, missingToolNudge("今天星期几", ids))
-        assertEquals(ToolNudgeKind.CALC, missingToolNudge("128*46=", ids))
-        assertEquals(ToolNudgeKind.CALC, missingToolNudge("12+34", ids))
-        // 不误伤闲聊
-        assertNull(missingToolNudge("你好", ids))
-        assertNull(missingToolNudge("帮我写一首关于秋天的诗", ids))
-        assertNull(missingToolNudge("为什么天空是蓝色的", ids))
-        // 用户明确不要工具时不触发
-        assertNull(missingToolNudge("不要调用工具，直接告诉我今天几号", ids))
-        // 未提供工具时不触发
-        assertNull(missingToolNudge("今天多少号", setOf("calculator")))
-        assertNull(missingToolNudge("12+34", setOf("datetime")))
-    }
-
-    @Test
-    fun datetimeFewShotGeneratedAndStylesRespected() {
-        val fs = toolFewShotMessages(ToolProtocolStyle.QWEN, hasCalculator = true, hasDateTime = true)
-        assertEquals(8, fs.size)
-        assertTrue(fs[1].second.contains("\"name\":\"datetime\""))
-        assertTrue(fs[5].second.contains("\"name\":\"calculator\""))
-        val nudgeMsg = toolNudgeMessage(ToolNudgeKind.TIME, ToolProtocolStyle.QWEN)
-        assertTrue(nudgeMsg.contains("<tool_call>") && nudgeMsg.contains("datetime"))
+    fun singleToolCallJsonIsOpenAiCompatible() {
+        val call = extractToolCall("<tool_call>{\"name\":\"calculator\",\"arguments\":{\"expression\":\"128*46\"}}</tool_call>")!!
+        val json = buildSingleToolCallJson("call_1", call)
+        val arr = kotlinx.serialization.json.Json.parseToJsonElement(json).jsonArray
+        val tc = arr[0].jsonObject
+        assertEquals("call_1", tc["id"]!!.jsonPrimitive.content)
+        assertEquals("function", tc["type"]!!.jsonPrimitive.content)
+        val fn = tc["function"]!!.jsonObject
+        assertEquals("calculator", fn["name"]!!.jsonPrimitive.content)
+        assertTrue(fn["arguments"]!!.jsonPrimitive.content.contains("128*46"))
     }
 
 }

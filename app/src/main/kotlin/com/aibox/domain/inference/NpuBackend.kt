@@ -122,11 +122,11 @@ class NpuBackend(
         native.llamaCompletion(prompt, tokCb, stopCb)
     }
 
-    override suspend fun completionChat(messages: List<NativeBridge.ChatMsg>, thinkingMode: Boolean, onToken: (String) -> Unit, onStopReason: (String) -> Unit) = withContext(Dispatchers.Default) {
+    override suspend fun completionChat(messages: List<NativeBridge.ChatMsg>, thinkingMode: Boolean, onToken: (String) -> Unit, onStopReason: (String) -> Unit, localToolsJson: String, reasoningEffort: String, chatSessionId: Long) = withContext(Dispatchers.Default) {
         if (!loaded) { onStopReason("no_model"); return@withContext }
         val tokCb = object : StringCallback { override fun onValue(value: String) { onToken(value) } }
         val stopCb = object : StringCallback { override fun onValue(value: String) { onStopReason(value) } }
-        native.llamaCompletionChat(messages.toTypedArray(), thinkingMode, tokCb, stopCb)
+        native.llamaCompletionChatEx(messages.toTypedArray(), thinkingMode, localToolsJson, reasoningEffort, chatSessionId, tokCb, stopCb)
     }
 
     override fun interrupt() = native.llamaInterrupt()
