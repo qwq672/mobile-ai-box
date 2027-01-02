@@ -1144,6 +1144,41 @@ fun SettingsScreen(
                             },
                             colors = cardListItemColors()
                         )
+                        CardDivider(startIndent = 48.dp)
+                        ListItem(
+                            modifier = Modifier.clickable { vm.replayOnboarding() },
+                            leadingContent = {
+                                Icon(
+                                    com.aibox.ui.components.AIBoxIcons.Sparkle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    "重新体验欢迎页",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    "重新查看新手引导：推荐模型、外观与圆角、云端与工具配置",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            trailingContent = {
+                                Icon(
+                                    com.aibox.ui.components.AIBoxIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = cardListItemColors()
+                        )
                     }
                 }
             }

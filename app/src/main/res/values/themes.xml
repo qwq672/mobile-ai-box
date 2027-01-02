@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 冷启动窗口背景：用与纸感浅色主题一致的近白（非纯白），避免白色闪屏 -->
     <style name="Theme.AIBox" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/paper_window_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
     <style name="Theme.AIBox.Splash" parent="Theme.AIBox">
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">@color/paper_window_bg</item>
     </style>
 </resources>

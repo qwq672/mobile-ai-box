@@ -414,6 +414,11 @@ class SettingsViewModel : ViewModel() {
         }
     }
 
+    /** 重新播放新手欢迎页（置 onboarding_done=false，AppNav 会立即切回欢迎页）。 */
+    fun replayOnboarding() {
+        viewModelScope.launch { container.settingsRepository.setOnboardingDone(false) }
+    }
+
     fun onCornerScaleChange(scale: Float) {
         viewModelScope.launch { container.settingsRepository.setCornerScale(scale) }
     }

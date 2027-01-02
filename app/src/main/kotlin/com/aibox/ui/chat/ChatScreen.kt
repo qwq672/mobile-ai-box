@@ -865,9 +865,11 @@ fun ChatScreen(
                                 key = { index, m -> itemStableKey(m, index) }
                             ) { index, m ->
                                 val mKey = itemStableKey(m, index)
-                                val playEnter = (baselineKeys.value?.let { base -> mKey !in base } == true) && !consumedNewKeys.contains(mKey) && !ui.reduceMotion
+                                val isFreshMessage = (baselineKeys.value?.let { base -> mKey !in base } == true) && !consumedNewKeys.contains(mKey)
+                                val playEnter = isFreshMessage && !ui.reduceMotion
+                                val playFadeOnly = isFreshMessage && ui.reduceMotion
                                 val enterAlpha = androidx.compose.runtime.remember(mKey) {
-                                    androidx.compose.animation.core.Animatable(if (playEnter) 0f else 1f)
+                                    androidx.compose.animation.core.Animatable(if (playEnter || playFadeOnly) 0f else 1f)
                                 }
                                 val enterOffset = androidx.compose.runtime.remember(mKey) {
                                     androidx.compose.animation.core.Animatable(if (playEnter) 1f else 0f)
@@ -880,20 +882,29 @@ fun ChatScreen(
                                                 enterAlpha.animateTo(
                                                     1f,
                                                     androidx.compose.animation.core.tween(
-                                                        280, easing = com.aibox.ui.theme.MotionSpec.enterEasing
+                                                        com.aibox.ui.theme.MotionSpec.emphasisMs,
+                                                        easing = com.aibox.ui.theme.MotionSpec.enterEasing
                                                     )
                                                 )
                                             }
                                             launch {
                                                 enterOffset.animateTo(
                                                     0f,
-                                                    androidx.compose.animation.core.spring(
-                                                        dampingRatio = 0.92f,
-                                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                                    androidx.compose.animation.core.tween(
+                                                        com.aibox.ui.theme.MotionSpec.emphasisMs,
+                                                        easing = com.aibox.ui.theme.MotionSpec.enterEasing
                                                     )
                                                 )
                                             }
                                         }
+                                    } else if (playFadeOnly) {
+                                        enterAlpha.animateTo(
+                                            1f,
+                                            androidx.compose.animation.core.tween(
+                                                com.aibox.ui.theme.MotionSpec.shortMs,
+                                                easing = com.aibox.ui.theme.MotionSpec.enterEasing
+                                            )
+                                        )
                                     } else if (enterAlpha.value != 1f) {
                                         enterAlpha.snapTo(1f)
                                         enterOffset.snapTo(0f)
@@ -905,8 +916,9 @@ fun ChatScreen(
                                         .animateItem()
                                         .graphicsLayer {
                                             alpha = enterAlpha.value
-                                            translationY = enterOffset.value * 26.dp.toPx()
-                                            val sc = 0.985f + 0.015f * enterAlpha.value
+                                            // 减弱动态时只保留透明度淡入，不做位移/缩放
+                                            translationY = if (ui.reduceMotion) 0f else enterOffset.value * 18.dp.toPx()
+                                            val sc = if (ui.reduceMotion) 1f else 0.985f + 0.015f * enterAlpha.value
                                             scaleX = sc
                                             scaleY = sc
                                         }
@@ -3204,9 +3216,9 @@ private fun Composer(
         } else {
             expandAnim.animateTo(
                 target,
-                animationSpec = androidx.compose.animation.core.spring(
-                    dampingRatio = 0.95f,
-                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                animationSpec = androidx.compose.animation.core.tween(
+                    com.aibox.ui.theme.MotionSpec.emphasisMs,
+                    easing = com.aibox.ui.theme.MotionSpec.moveEasing
                 )
             )
         }
@@ -3510,8 +3522,11 @@ private fun ComposerPlusButton(enabled: Boolean, onClick: () -> Unit) {
     val interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = androidx.compose.animation.core.Spring.StiffnessHigh),
+        targetValue = if (pressed) com.aibox.ui.theme.MotionSpec.pressScale else 1f,
+        animationSpec = androidx.compose.animation.core.tween(
+            com.aibox.ui.theme.MotionSpec.pressMs,
+            easing = com.aibox.ui.theme.MotionSpec.enterEasing
+        ),
         label = "plusPressScale"
     )
     Box(
@@ -3560,7 +3575,7 @@ private fun ComposerActionButton(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val colorSpec = androidx.compose.animation.core.tween<androidx.compose.ui.graphics.Color>(
-        durationMillis = if (reduceMotion) 0 else 200,
+        durationMillis = if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.mediumMs,
         easing = com.aibox.ui.theme.MotionSpec.enterEasing
     )
     val container by androidx.compose.animation.animateColorAsState(
@@ -3572,9 +3587,10 @@ private fun ComposerActionButton(
     val interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (pressed) 0.9f else 1f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.55f, stiffness = androidx.compose.animation.core.Spring.StiffnessHigh
+        targetValue = if (pressed) com.aibox.ui.theme.MotionSpec.pressScale else 1f,
+        animationSpec = androidx.compose.animation.core.tween(
+            com.aibox.ui.theme.MotionSpec.pressMs,
+            easing = com.aibox.ui.theme.MotionSpec.enterEasing
         ),
         label = "composerActionScale"
     )
@@ -3603,7 +3619,7 @@ private fun ComposerActionButton(
                 canSend -> 1
                 else -> 2
             },
-            animationSpec = tween(if (reduceMotion) 0 else 180),
+            animationSpec = tween(if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.shortMs, easing = com.aibox.ui.theme.MotionSpec.enterEasing),
             label = "composerAction"
         ) { mode ->
             when (mode) {

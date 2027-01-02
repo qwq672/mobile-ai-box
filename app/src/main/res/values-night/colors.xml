@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色模式冷启动背景：近纯黑（非纯黑），与纸感暗色主题一致，避免白闪造成的亮度跳动 -->
+    <color name="paper_window_bg">#0A0908</color>
+</resources>

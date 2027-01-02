@@ -41,18 +41,18 @@ fun Modifier.homeBackdrop(): Modifier = composed {
         if (isDark) {
             // 深色纸感应是安静的中性暖炭，而非粉棕晚霞：
             // 大幅降低暖光与粉色余温，弧线只留极淡纹理
-            baseTop = Color(0xFF181715)
-            baseMid = Color(0xFF141312)
-            baseBottom = Color(0xFF121110)
+            baseTop = Color(0xFF0B0A09)
+            baseMid = Color(0xFF090908)
+            baseBottom = Color(0xFF070706)
             warm = Color(0xFFFF8A5C).copy(alpha = 0.04f)
             warmFade = Color(0xFFC94F6D).copy(alpha = 0f)
             cool = Color(0xFF6E829E).copy(alpha = 0.03f)
             ridge = Color(0xFFFFB094).copy(alpha = 0.012f)
             ridgeLine = Color(0xFFFFB094).copy(alpha = 0.045f)
         } else {
-            baseTop = Color(0xFFFBF7F2)
-            baseMid = Color(0xFFF5EFE9)
-            baseBottom = Color(0xFFEDE7E0)
+            baseTop = Color(0xFFFDFBF8)
+            baseMid = Color(0xFFFAF7F3)
+            baseBottom = Color(0xFFF6F2EC)
             warm = Color(0xFFFF8A5C).copy(alpha = 0.15f)
             warmFade = Color(0xFFC94F6D).copy(alpha = 0.06f)
             cool = Color(0xFF7A8BA8).copy(alpha = 0.06f)

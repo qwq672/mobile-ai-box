@@ -163,10 +163,7 @@ fun AppDrawerSheet(
                                 if (selected) MaterialTheme.colorScheme.surfaceContainerHigh
                                 else Color.Transparent
                             )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
+                            .clickable {
                                 onDismiss()
                                 onNavigateRoute(item.route)
                             }

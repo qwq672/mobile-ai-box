@@ -163,39 +163,44 @@ val LocalDrawerState = staticCompositionLocalOf<androidx.compose.material3.Drawe
 @Composable
 fun AppNav() {
     val container = com.aibox.AIBoxApp.instance.container
-    val onboardingDone by androidx.compose.runtime.produceState<Boolean?>(initialValue = null) {
-        value = runCatching { container.settingsRepository.onboardingDone.first() }.getOrDefault(true)
-    }
-    var locallyDone by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    // 持续观察：首次安装为 false 显示引导；设置里「重新体验欢迎页」置回 false 时也立即切回欢迎页。
+    val onboardingDone: Boolean? by container.settingsRepository.onboardingDone.collectAsState(initial = null)
+    var pendingRoute by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    if (!locallyDone && onboardingDone == false) {
-        com.aibox.ui.onboarding.WelcomeScreen(
-            onDone = {
-                locallyDone = true
+    when (onboardingDone) {
+        null -> androidx.compose.foundation.layout.Box(Modifier.fillMaxSize())
+        false -> com.aibox.ui.onboarding.WelcomeScreen(
+            onDone = { route ->
+                pendingRoute = route
                 scope.launch {
                     runCatching { container.settingsRepository.setOnboardingDone(true) }
                 }
             }
         )
-        return
+        true -> MainNav(
+            initialRoute = pendingRoute,
+            onInitialRouteConsumed = { pendingRoute = null }
+        )
     }
-    if (onboardingDone == null && !locallyDone) {
-        // DataStore 首次读取期间留白（启动图仍在上层），避免闪一下主页再跳欢迎页
-        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize())
-        return
-    }
-    MainNav()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainNav() {
+private fun MainNav(initialRoute: String? = null, onInitialRouteConsumed: () -> Unit = {}) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    // 欢迎页「去模型页 / 去工具设置」完成后落地到对应页面。
+    LaunchedEffect(initialRoute) {
+        if (!initialRoute.isNullOrBlank()) {
+            onInitialRouteConsumed()
+            nav.navigate(initialRoute) { launchSingleTop = true }
+        }
+    }
 
     // 本地使用统计：记录各功能入口打开次数（仅聚合计数，用于主页/聊天空态的偏好建议）。
     LaunchedEffect(currentRoute) {
@@ -283,7 +288,10 @@ private fun MainNav() {
         // 抽屉打开时底层界面缩小 3.2%（克制的一丢丢，保持方角纸面边缘，不做大圆角卡片化）
         val drawerScaleProgress by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (drawerState.targetValue == DrawerValue.Open) 1f else 0f,
-            animationSpec = tween(if (reduceMotion) 0 else 240, easing = com.aibox.ui.theme.MotionSpec.enterEasing),
+            animationSpec = tween(
+                if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.drawerMs,
+                easing = com.aibox.ui.theme.MotionSpec.drawerEasing
+            ),
             label = "mainDrawerScale"
         )
         Box(
@@ -300,22 +308,22 @@ private fun MainNav() {
                 navController = nav,
                 startDestination = Dest.Home.route,
                 enterTransition = {
-                    val ms = if (reduceMotion) 0 else 280
+                    val ms = if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.emphasisMs
                     fadeIn(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) +
                         slideInHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { it / 9 }
                 },
                 exitTransition = {
-                    val ms = if (reduceMotion) 0 else 220
+                    val ms = if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.mediumMs
                     fadeOut(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) +
                         slideOutHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) { -it / 14 }
                 },
                 popEnterTransition = {
-                    val ms = if (reduceMotion) 0 else 280
+                    val ms = if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.emphasisMs
                     fadeIn(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) +
                         slideInHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.enterEasing)) { -it / 9 }
                 },
                 popExitTransition = {
-                    val ms = if (reduceMotion) 0 else 220
+                    val ms = if (reduceMotion) 0 else com.aibox.ui.theme.MotionSpec.mediumMs
                     fadeOut(tween(if (reduceMotion) 120 else ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) +
                         slideOutHorizontally(tween(ms, easing = com.aibox.ui.theme.MotionSpec.exitEasing)) { it / 14 }
                 }

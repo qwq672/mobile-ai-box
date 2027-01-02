@@ -2,7 +2,7 @@ package com.aibox.ui.theme
 
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -10,45 +10,65 @@ import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
  * 全局「减弱动态效果」开关（由 [AIBoxThemeFromSettings] 从 SettingsRepository 提供）。
- * 任何页面/组件在决定动画 spec 前都应先读它：开启时全部退化为瞬时（或极短纯淡入）。
+ * 开启时：位移/缩放类动画全部去掉，必要的状态变化只保留短暂透明度过渡。
  */
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
 /**
- * 统一运动规范：收口此前散落在各页面的 120~400ms 十几种硬编码 tween 与 FastOutSlowIn 混用。
- * - 入场用减速（easeOut / decelerate），退场用加速，避免「起步黏、收尾拖」。
- * - 跟手展开/形态切换用低刚度弹簧（无过冲或轻微过冲），不跳动。
+ * 统一运动规范。
+ *
+ * 参考 Emil Kowalski (emilkowalski/skills) 的设计工程规则落地：
+ * - 入场/出场一律 ease-out（起步快、立刻响应），绝不用 ease-in；
+ * - 移动/形变（位置、尺寸、圆角曲度变化）用对称 ease-in-out 强曲线；
+ * - 抽屉/大容器用 iOS 式 drawer 曲线；
+ * - 时长：按压反馈 100~160ms，常规 UI < 300ms（抽屉/弹层可到 300ms）；
+ *   出场比入场更快（enter 260 / exit 200）；
+ * - 按压反馈 scale(0.97)（绝不用 scale(0)），140ms ease-out，不用弹簧（避免抖动）；
+ * - 弹簧只用于可被中途打断/跟手的形变（如输入区胶囊↔卡片）。
  */
 object MotionSpec {
+    /** 按压/轻反馈 140ms（Emil：button press feedback 100–160ms）。 */
+    const val pressMs = 140
+    /** 短过渡 150ms。 */
     const val shortMs = 150
-    const val mediumMs = 250
-    const val emphasisMs = 300
+    /** 常规 UI 过渡 200ms（出场用同一节奏）。 */
+    const val mediumMs = 200
+    /** 强调入场 260ms（UI 动画保持 < 300ms）。 */
+    const val emphasisMs = 260
+    /** 抽屉/大容器 300ms（Emil：modals/drawers 200–500ms）。 */
+    const val drawerMs = 300
+    /** 兼容旧引用。 */
     const val longMs = 360
 
-    /** 入场曲线：easeOutQuart 变体，落位干净不拖尾。 */
-    val enterEasing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
-    /** 退场曲线：加速离场，给新内容让位。 */
-    val exitEasing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
-    /** 形态变化：对称柔和。 */
-    val standardEasing = FastOutSlowInEasing
+    /** 强 ease-out：cubic-bezier(0.23, 1, 0.32, 1)，入场/出场/交互反馈默认曲线。 */
+    val enterEasing: Easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+    /** 强 ease-in-out：cubic-bezier(0.77, 0, 0.175, 1)，屏幕内移动/形变（输入区胶囊↔卡片等）。 */
+    val moveEasing: Easing = CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
+    /** iOS 式抽屉曲线：cubic-bezier(0.32, 0.72, 0, 1)。 */
+    val drawerEasing: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+    /** 退场同样用 ease-out，配合更短时长（200ms）。 */
+    val exitEasing: Easing = enterEasing
+    /** 兼容旧引用。 */
+    val standardEasing: Easing = enterEasing
 
-    /** 折叠/展开：稍弹的弹簧（与 ActivityFeed 一致的手感）。 */
-    fun <T> expandSpring(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+    /** 按压反馈缩放（Emil：0.95–0.98，取 0.97，克制不夸张）。 */
+    const val pressScale = 0.97f
 
-    /** 输入区形态变化：阻尼 0.86 轻微弹性，刚度 MediumLow，绝不抖键盘。 */
+    /** 输入区形变（胶囊↔卡片）：可被打断的跟手弹簧，轻微弹性不抖键盘。 */
     fun <T> morphSpring(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+        spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)
+
+    fun <T> expandSpring(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)
+
+    fun <T> pressTween(): AnimationSpec<T> = tween(pressMs, easing = enterEasing)
+
+    fun <T> tweenShort(reduceMotion: Boolean = false): AnimationSpec<T> =
+        if (reduceMotion) tween(0) else tween(shortMs, easing = enterEasing)
 
     fun <T> tweenMedium(reduceMotion: Boolean = false): AnimationSpec<T> =
         if (reduceMotion) tween(0) else tween(mediumMs, easing = enterEasing)
 
-    fun <T> tweenShort(reduceMotion: Boolean = false): AnimationSpec<T> =
-        if (reduceMotion) tween(0) else tween(shortMs, easing = standardEasing)
-
     fun <T> tweenEmphasis(reduceMotion: Boolean = false): AnimationSpec<T> =
         if (reduceMotion) tween(0) else tween(emphasisMs, easing = enterEasing)
 }
-
-/** 包装 FiniteAnimationSpec 的轻类型别名，避免调用点引入复杂泛型推断。 */
-typealias SpringSpecCompat<T> = androidx.compose.animation.core.FiniteAnimationSpec<T>
